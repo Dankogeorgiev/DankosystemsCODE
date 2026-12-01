@@ -2037,7 +2037,7 @@ function erpCOIsMechLine(l) {
 async function erpCOMechView(v, onBack) {
   v = v || erpView();
   if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
-  // Рецептите/каталогът трябват за групата „Италия" (търси се В РЕЦЕПТАТА).
+  // Рецептите/каталогът трябват за групата „Италия“ (търси се В РЕЦЕПТАТА).
   try { if (typeof erpEnsureLoaded === "function") await erpEnsureLoaded(); } catch (e) {}
   const left = l => { const q = erpToNum(l.qty) || 0; return Math.max(0, q - Math.min(Math.max(0, Number(l.delivered) || 0), q)); };
   const current = (erpCOList || []).filter(o => !erpCODoneish(o));
@@ -2098,8 +2098,8 @@ async function erpCOMechView(v, onBack) {
     m.clients[r.client] = (m.clients[r.client] || 0) + r.qty;
     [r.model, r.rawName, r.prodName].forEach(t => { if (t) m.texts.add(String(t)); });
   });
-  // ГРУПИ (Данко, 01.12.2026): „Италия" = в РЕЦЕПТАТА има възел/материал
-  // „заготовка Италия" (не по името на механизма!); „45 градуса" = изброените
+  // ГРУПИ (Данко, 01.12.2026): „Италия“ = в РЕЦЕПТАТА има възел/материал
+  // „заготовка Италия“ (не по името на механизма!); „45 градуса“ = изброените
   // кодове + „45 градуса" в името; „МПК"; „Други".
   const ITALY_RX = /заготовка[\s‐-―-]*италия/;
   const hasItalyBlank = pid => {
