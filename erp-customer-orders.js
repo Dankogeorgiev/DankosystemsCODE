@@ -2031,7 +2031,7 @@ async function erpCOTracking(o) {
 function erpCOIsMechLine(l) {
   const p = (l.productId && typeof ERP !== "undefined" && ERP.prodById) ? (ERP.prodById[l.productId] || {}) : {};
   const txt = `${l.name || ""} ${l.code || ""} ${p.name || ""} ${p.group_name || ""}`.toLowerCase();
-  // Бележка: \b не работи с кирилица в JS — затова „мпк" е без граници.
+  // Бележка: \b не работи с кирилица в JS — затова „мпк“ е без граници.
   return /механиз|mechanis|мпк|\bmpk\b/.test(txt);
 }
 async function erpCOMechView(v, onBack) {
@@ -2095,7 +2095,7 @@ async function erpCOMechView(v, onBack) {
     m.clients[r.client] = (m.clients[r.client] || 0) + r.qty;
     [r.model, r.rawName, r.prodName].forEach(t => { if (t) m.texts.add(String(t)); });
   });
-  // ГРУПИ (Данко, 01.12.2026): Италия (със „заготовка Италия" в името),
+  // ГРУПИ (Данко, 01.12.2026): Италия (със „заготовка Италия“ в името),
   // 45 градуса (изброените кодове + „45 градуса" в името), МПК, Други.
   const MECH45 = new Set(["101102", "101003", "101104", "101101"]);
   const mechGroupOf = (code, texts) => {
