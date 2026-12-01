@@ -1347,6 +1347,76 @@ async function erpCloseOrderTasks(orderId) {
 // Маха поръчка от поточните серии (при триене на заявка). Изпразнените серии
 // се трият (готовото им ОСТАВА в склада — виж erpFlowDropSeries); частично
 // споделените се обновяват (количество/клиент/срок).
+/* ---------- ЗАВЪРШЕНА заявка → чисти задачите ѝ от Цеховете ----------
+   (Данко, 01.12.2026). РАЗЛИКАТА от erpFlowRemoveOrder („Изтегли от
+   производство"): тук НИЩО не се връща в склада и движенията остават —
+   заявката е ИЗПЪЛНЕНА, само редовете по цеховете не трябва да висят.
+   • серия САМО за тази заявка → done (пази историята и времената, изчезва
+     от Цехове); • серия, СПОДЕЛЕНА с други заявки → сваля се само приносът
+     на завършената, другите продължават; • старите непоточни задачи → done. */
+async function erpFlowOpenCount(sampleId) {
+  const sid = String(sampleId);
+  let n = 0;
+  try {
+    const old = await erpSelectAll("tasks", "id,done,data", "data->source->>sampleId", sid);
+    n += (old.data || []).filter(r => !r.done).length;
+  } catch (e) {}
+  try {
+    const { data } = await erpSelectAll("tasks", "id,done,data", "data->source->>flow", "true");
+    (data || []).forEach(r => {
+      const src = (r.data || {}).source || {};
+      if (src.kind !== "series" || r.done) return;
+      if ((src.orders || []).some(o => String(o.id) === sid)) n++;
+    });
+  } catch (e) {}
+  return n;
+}
+async function erpFlowFinishOrder(sampleId) {
+  const sid = String(sampleId);
+  const stamp = new Date().toISOString();
+  let closed = 0, shared = 0;
+  try {
+    const old = await erpSelectAll("tasks", "id,done,data", "data->source->>sampleId", sid);
+    for (const r of (old.data || [])) {
+      if (r.done) continue;
+      closed++;
+      await sb.from("tasks").update({ done: true, updated_at: stamp }).eq("id", r.id);
+    }
+  } catch (e) {}
+  const { data } = await erpSelectAll("tasks", "id,done,data", "data->source->>flow", "true");
+  const jobs = [];
+  for (const r of (data || [])) {
+    const d = r.data || {}, src = d.source || {};
+    if (src.kind !== "series") continue;
+    const orders = (src.orders || []).slice();
+    const idx = orders.findIndex(o => String(o.id) === sid);
+    if (idx < 0) continue;
+    if (orders.length === 1) {
+      if (!r.done) { closed++; jobs.push(() => sb.from("tasks").update({ done: true, updated_at: stamp }).eq("id", r.id)); }
+      continue;
+    }
+    // Споделена серия: сваляме количеството на завършената заявка, останалите
+    // заявки продължават (gate: per остава, stock се преизчислява — като при
+    // erpFlowRemoveOrder).
+    shared++;
+    d.qty = Math.max(0, (Number(d.qty) || 0) - (Number(orders[idx].qty) || 0));
+    orders.splice(idx, 1);
+    src.orders = orders; src.orderIds = orders.map(o => String(o.id));
+    d.client = orders.length >= 2 ? "" : (orders[0].client || "");
+    d.due = orders.length >= 2 ? "" : (orders[0].due || "");
+    if (Array.isArray(src.gate) && src.gate.some(g => g && g.per != null)) {
+      src.gate = src.gate.map(g => ({
+        key: g.key, per: g.per,
+        stock: orders.reduce((s, o) => s + ((o.gateStock && Number(o.gateStock[g.key])) || 0), 0),
+      }));
+    }
+    const qty = Number(d.qty) || 0, prod = Number(d.produced) || 0;
+    jobs.push(() => sb.from("tasks").update({ data: d, done: qty > 0 && prod >= qty, updated_at: stamp }).eq("id", r.id));
+  }
+  for (let i = 0; i < jobs.length; i += 5) await Promise.all(jobs.slice(i, i + 5).map(f => f()));
+  return { closed, shared };
+}
+
 async function erpFlowRemoveOrder(sampleId) {
   const sid = String(sampleId);
   await sb.from("tasks").delete().eq("data->source->>sampleId", sid);   // стари непоточни

@@ -1677,6 +1677,17 @@ async function erpCOSaveClick(o) {
   if (btn) { btn.disabled = true; btn.textContent = "Записва…"; }
   try {
     await erpSaveCO(o);
+    // ЗАВЪРШЕНА заявка → задачите ѝ не висят по Цеховете (Данко, 01.12.2026).
+    // Складът и отчетеното НЕ се пипат — задачите само се затварят.
+    if ((o.status || "") === "завършена" && typeof erpFlowFinishOrder === "function") {
+      try {
+        const n = await erpFlowOpenCount(o.id);
+        if (n > 0 && confirm(`Заявка №${o.ourNo || ""} е ЗАВЪРШЕНА, а в Цеховете още стоят ${n} задачи по нея.\n\nДа ги изчистя ли? Складът и отчетеното производство НЕ се пипат — задачите само се затварят. Серия, обща с друга заявка, продължава за другата.`)) {
+          const r = await erpFlowFinishOrder(o.id);
+          alert(`✓ Изчистени ${r.closed} задачи от Цеховете${r.shared ? `; ${r.shared} общи серии продължават за другите заявки` : ""}.`);
+        }
+      } catch (e2) { alert("⚠ Задачите не се изчистиха: " + (e2.message || e2)); }
+    }
     await erpLoadCustomerOrders();
     if (btn) { btn.disabled = false; btn.textContent = "✓ Записано"; setTimeout(() => { if (btn) btn.textContent = "💾 Запази"; }, 1500); }
   } catch (e) {
