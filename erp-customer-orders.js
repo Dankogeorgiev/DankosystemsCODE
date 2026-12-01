@@ -886,6 +886,7 @@ async function erpRenderCustomerOrders() {
       ${(erpCOStatusFilter || erpCOClientFilter) ? `<button class="btn btn-small" id="erp-co-clearf">✕ Изчисти филтрите</button>` : ""}
       <span class="spacer"></span>
       ${typeof erpCOCalendarView === "function" ? '<button class="btn btn-small" id="erp-co-cal" title="Календар на заявките: на кой ден коя заявка е дошла + отчет за месеца">📅 Календар</button>' : ""}
+      <button class="btn btn-small" id="erp-co-mech" title="Само МЕХАНИЗМИТЕ от текущите заявки: модел, за кой клиент, оставаща бройка — с обобщение по модели">⚙ Механизми</button>
       ${typeof erpOrdersInbox === "function" ? '<button class="btn btn-small" id="erp-co-inbox" title="Писмата от danko.orders@gmail.com, които агентът е разчел — чакат одобрение">📥 Входящи</button>' : ""}
       ${typeof erpQuickHome === "function" ? '<button class="btn btn-small" id="erp-co-quick-cat" title="Каталог на бързите изделия по клиентски код — преглед, редакция, чертежи, шаблони">📦</button><button class="btn btn-small" id="erp-co-quick" title="Нова заявка с нестандартни изделия по клиентски код — добавяш ги с „⚡ Ново бързо изделие" направо във формата">+ Нестандартни поръчки</button>' : ""}
       ${typeof erpAIStart === "function" ? '<button class="btn btn-small" id="erp-co-ai" title="Качи сканирана заявка (PDF/снимка) — Claude я разчита, ти потвърждаваш">🤖 Разчети заявка (AI)</button>' : ""}
@@ -929,6 +930,8 @@ async function erpRenderCustomerOrders() {
   if (inboxBtn) { inboxBtn.addEventListener("click", () => erpOrdersInbox()); if (typeof inboxBadge === "function") inboxBadge(inboxBtn); }
   const calBtn = document.getElementById("erp-co-cal");
   if (calBtn) calBtn.addEventListener("click", () => erpCOCalendarView(erpView(), () => erpRenderCustomerOrders()));
+  const mechBtn = document.getElementById("erp-co-mech");
+  if (mechBtn) mechBtn.addEventListener("click", () => erpCOMechView(erpView(), () => erpRenderCustomerOrders()));
   const cutBtn = document.getElementById("erp-co-cutlist");
   if (cutBtn) cutBtn.addEventListener("click", () => erpCutlistOpen());
   const quickBtn = document.getElementById("erp-co-quick");
@@ -1994,4 +1997,73 @@ async function erpCOTracking(o) {
         ? `<div class="erp-prod-active" style="color:#047857"><b>✅ Всичко е налично в Склад детайли</b> — няма какво да се произвежда. Готово за продажба (🧾 Създай продажба).</div>`
         : `<p class="erp-muted">Няма задачи за тази заявка.</p>`);
   const rb = document.getElementById("co-refresh"); if (rb) rb.addEventListener("click", () => erpCOTracking(o));
+}
+
+/* ---------- ⚙ МЕХАНИЗМИ по текущите заявки (Данко, 01.12.2026) ----------
+   Заявките условно са две групи: МЕХАНИЗМИ и всичко останало. Този изглед
+   вади само механизмите от НЕзавършените заявки: модел, за кой клиент,
+   бройка (оставаща). Разпознаване: името/кодът на реда или групата на
+   продукта съдържа „механиз…" / "mechanis…". Рисува се В ЕКРАНА с „← Назад". */
+function erpCOIsMechLine(l) {
+  const p = (l.productId && typeof ERP !== "undefined" && ERP.prodById) ? (ERP.prodById[l.productId] || {}) : {};
+  const txt = `${l.name || ""} ${l.code || ""} ${p.name || ""} ${p.group_name || ""}`.toLowerCase();
+  return /механиз|mechanis/.test(txt);
+}
+async function erpCOMechView(v, onBack) {
+  v = v || erpView();
+  if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
+  const left = l => { const q = erpToNum(l.qty) || 0; return Math.max(0, q - Math.min(Math.max(0, Number(l.delivered) || 0), q)); };
+  const rows = [];
+  ((erpCOList || [])).filter(o => !erpCODoneish(o)).forEach(o => {
+    (o.lines || []).forEach(l => {
+      if (!erpCOIsMechLine(l) || left(l) <= 0) return;
+      rows.push({
+        model: `${(l.code || "").trim()}${l.code ? " · " : ""}${(l.name || "").trim() || "—"}`,
+        client: o.clientName || "—", qty: left(l), total: erpToNum(l.qty) || 0,
+        no: o.ourNo || "—", deadline: o.deadline || "", id: o.id,
+      });
+    });
+  });
+  rows.sort((a, b) => a.model.localeCompare(b.model, "bg", { numeric: true }) || String(a.deadline || "9999").localeCompare(String(b.deadline || "9999")));
+  // Обобщение по модел: общо бройки + клиентите.
+  const byModel = {};
+  rows.forEach(r => {
+    const m = byModel[r.model] = byModel[r.model] || { qty: 0, clients: {} };
+    m.qty += r.qty;
+    m.clients[r.client] = (m.clients[r.client] || 0) + r.qty;
+  });
+  const models = Object.entries(byModel).sort((a, b) => b[1].qty - a[1].qty);
+  const totQty = rows.reduce((s, r) => s + r.qty, 0);
+  v.innerHTML = `
+    <div class="erp-toolbar">
+      <button class="btn btn-small" id="comech-back">← Назад</button>
+      <span class="erp-count">⚙ Механизми по текущите заявки</span>
+      <span class="spacer"></span>
+      <span class="erp-count"><b>${models.length}</b> модела · <b>${erpNum(totQty)}</b> бр. общо</span>
+    </div>
+    <p class="hint" style="margin:4px 0 8px">Само редовете-МЕХАНИЗМИ от незавършените заявки (познават се по името/групата). Бройката е ОСТАВАЩАТА за доставяне; изцяло доставените редове не влизат.</p>
+    ${rows.length ? `
+    <h4 class="erp-group-head">По модели</h4>
+    <div class="pay-scroll"><table class="report-table erp-table">
+      <thead><tr><th>Модел</th><th class="num">Общо бройки</th><th>За кого</th></tr></thead>
+      <tbody>${models.map(([m, d]) => `<tr>
+        <td data-label="Модел"><b>${escapeHtml(m)}</b></td>
+        <td class="num" data-label="Бройки"><b>${erpNum(d.qty)}</b></td>
+        <td data-label="За кого">${Object.entries(d.clients).sort((a, b) => b[1] - a[1]).map(([c, q]) => `${escapeHtml(c)} (${erpNum(q)})`).join(" · ")}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>
+    <h4 class="erp-group-head" style="margin-top:14px">Всички редове</h4>
+    <div class="pay-scroll"><table class="report-table erp-table">
+      <thead><tr><th>Модел</th><th>Клиент</th><th class="num">Бройка (остава)</th><th>Заявка №</th><th>Срок</th><th></th></tr></thead>
+      <tbody>${rows.map(r => `<tr>
+        <td data-label="Модел">${escapeHtml(r.model)}</td>
+        <td data-label="Клиент">${escapeHtml(r.client)}</td>
+        <td class="num" data-label="Бройка"><b>${erpNum(r.qty)}</b>${r.qty !== r.total ? ` <span class="erp-muted">от ${erpNum(r.total)}</span>` : ""}</td>
+        <td data-label="Заявка">№${escapeHtml(String(r.no))}</td>
+        <td data-label="Срок">${erpDMY(r.deadline) || "—"}</td>
+        <td class="erp-row-actions" data-label=""><button class="btn btn-small" data-mopen="${escapeAttr(String(r.id))}">Отвори →</button></td>
+      </tr>`).join("")}</tbody>
+    </table></div>` : `<p class="report-empty">В текущите заявки няма редове-механизми.</p>`}`;
+  v.querySelector("#comech-back").addEventListener("click", () => (typeof onBack === "function" ? onBack() : erpRenderCustomerOrders()));
+  v.querySelectorAll("[data-mopen]").forEach(b => b.addEventListener("click", () => erpOpenCO(b.dataset.mopen)));
 }
