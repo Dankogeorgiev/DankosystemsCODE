@@ -2037,6 +2037,8 @@ function erpCOIsMechLine(l) {
 async function erpCOMechView(v, onBack) {
   v = v || erpView();
   if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
+  // Рецептите/каталогът трябват за групата „Италия" (търси се В РЕЦЕПТАТА).
+  try { if (typeof erpEnsureLoaded === "function") await erpEnsureLoaded(); } catch (e) {}
   const left = l => { const q = erpToNum(l.qty) || 0; return Math.max(0, q - Math.min(Math.max(0, Number(l.delivered) || 0), q)); };
   const current = (erpCOList || []).filter(o => !erpCODoneish(o));
   // Първи проход: кои КОДОВЕ са механизми (по името/групата на кой да е ред).
@@ -2053,7 +2055,7 @@ async function erpCOMechView(v, onBack) {
       const c = String(l.code || "").trim();
       if (!(erpCOIsMechLine(l) || (c && mechCodes.has(c))) || left(l) <= 0) return;
       rows.push({
-        code: String(l.code || "").trim(), rawName: String(l.name || "").trim(),
+        code: String(l.code || "").trim(), rawName: String(l.name || "").trim(), pid: l.productId || null,
         prodName: (l.productId && typeof ERP !== "undefined" && ERP.prodById && ERP.prodById[l.productId]) ? String(ERP.prodById[l.productId].name || "").trim() : "",
         client: o.clientName || "—", qty: left(l), total: erpToNum(l.qty) || 0,
         no: o.ourNo || "—", deadline: o.deadline || "", id: o.id,
@@ -2090,18 +2092,47 @@ async function erpCOMechView(v, onBack) {
   // Обобщение по модел (ключ = кодът): общо бройки + клиентите.
   const byModel = {};
   rows.forEach(r => {
-    const m = byModel[r.model] = byModel[r.model] || { qty: 0, clients: {}, code: r.code, texts: new Set() };
+    const m = byModel[r.model] = byModel[r.model] || { qty: 0, clients: {}, code: r.code, pid: null, texts: new Set() };
     m.qty += r.qty;
+    if (!m.pid && r.pid) m.pid = r.pid;
     m.clients[r.client] = (m.clients[r.client] || 0) + r.qty;
     [r.model, r.rawName, r.prodName].forEach(t => { if (t) m.texts.add(String(t)); });
   });
-  // ГРУПИ (Данко, 01.12.2026): Италия (със „заготовка Италия“ в името),
-  // 45 градуса (изброените кодове + „45 градуса" в името), МПК, Други.
+  // ГРУПИ (Данко, 01.12.2026): „Италия" = в РЕЦЕПТАТА има възел/материал
+  // „заготовка Италия" (не по името на механизма!); „45 градуса" = изброените
+  // кодове + „45 градуса" в името; „МПК"; „Други".
+  const ITALY_RX = /заготовка[\s‐-―-]*италия/;
+  const hasItalyBlank = pid => {
+    if (!pid || typeof ERP === "undefined" || !ERP.linesByProduct) return false;
+    let found = false;
+    (function walk(id, anc) {
+      if (found) return;
+      (ERP.linesByProduct[id] || []).forEach(l => {
+        if (found) return;
+        if (l.material_id) {
+          const mm = (ERP.matById && ERP.matById[l.material_id]) || {};
+          if (ITALY_RX.test(String(mm.name || "").toLowerCase())) { found = true; return; }
+        }
+        if (l.child_product_id && !anc.has(l.child_product_id)) {
+          const c = (ERP.prodById && ERP.prodById[l.child_product_id]) || {};
+          if (ITALY_RX.test(String(c.name || "").toLowerCase())) { found = true; return; }
+          walk(l.child_product_id, new Set([...anc, l.child_product_id]));
+        }
+      });
+    })(pid, new Set([pid]));
+    return found;
+  };
+  const pidOfCode = code => {
+    if (!code || typeof ERP === "undefined" || !Array.isArray(ERP.products)) return null;
+    const hits = ERP.products.filter(p => String(p.code || "").trim() === String(code));
+    return hits.length === 1 ? hits[0].id : null;
+  };
   const MECH45 = new Set(["101102", "101003", "101104", "101101"]);
-  const mechGroupOf = (code, texts) => {
-    const t = [...texts].join(" ").toLowerCase();
-    if (MECH45.has(String(code))) return "45 градуса";
-    if (/заготовка[\s‐-―-]*италия/.test(t)) return "Италия (заготовка Италия)";
+  const mechGroupOf = d => {
+    const t = [...d.texts].join(" ").toLowerCase();
+    if (MECH45.has(String(d.code))) return "45 градуса";
+    const pid = d.pid || pidOfCode(d.code);
+    if (hasItalyBlank(pid) || ITALY_RX.test(t)) return "Италия (заготовка Италия)";
     if (/45\s*[‐-―-]?\s*градус/.test(t)) return "45 градуса";
     if (/мпк|\bmpk\b/i.test(t)) return "МПК";
     return "Други";
@@ -2110,7 +2141,7 @@ async function erpCOMechView(v, onBack) {
   const models = Object.entries(byModel).sort((a, b) => b[1].qty - a[1].qty);
   const byGroup = {};
   models.forEach(([m, d]) => {
-    const g = mechGroupOf(d.code, d.texts);
+    const g = mechGroupOf(d);
     (byGroup[g] = byGroup[g] || []).push([m, d]);
   });
   const groups = GROUP_ORDER.filter(g => byGroup[g] && byGroup[g].length).map(g => ({
