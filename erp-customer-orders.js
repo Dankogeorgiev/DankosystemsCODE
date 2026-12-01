@@ -2032,7 +2032,8 @@ function erpCOIsMechLine(l) {
   const p = (l.productId && typeof ERP !== "undefined" && ERP.prodById) ? (ERP.prodById[l.productId] || {}) : {};
   const txt = `${l.name || ""} ${l.code || ""} ${p.name || ""} ${p.group_name || ""}`.toLowerCase();
   // Бележка: \b не работи с кирилица в JS — затова „мпк“ е без граници.
-  return /механиз|mechanis|мпк|\bmpk\b/.test(txt);
+  // МПК = „Механизъм Потапящ с Крак" — затова и „потапящ" е механизъм.
+  return /механиз|mechanis|мпк|\bmpk\b|потапящ/.test(txt);
 }
 async function erpCOMechView(v, onBack) {
   v = v || erpView();
@@ -2134,7 +2135,9 @@ async function erpCOMechView(v, onBack) {
     const pid = d.pid || pidOfCode(d.code);
     if (hasItalyBlank(pid) || ITALY_RX.test(t)) return "Италия (заготовка Италия)";
     if (/45\s*[‐-―-]?\s*градус/.test(t)) return "45 градуса";
-    if (/мпк|\bmpk\b/i.test(t)) return "МПК";
+    // МПК = „Механизъм Потапящ с Крак" — хваща и изписаното с думи
+    // („потапящ … с крак"), не само абревиатурата.
+    if (/мпк|\bmpk\b/i.test(t) || (/потапящ/.test(t) && /крак/.test(t))) return "МПК";
     return "Други";
   };
   const GROUP_ORDER = ["Италия (заготовка Италия)", "45 градуса", "МПК", "Други"];
