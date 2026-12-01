@@ -2013,19 +2013,56 @@ async function erpCOMechView(v, onBack) {
   v = v || erpView();
   if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
   const left = l => { const q = erpToNum(l.qty) || 0; return Math.max(0, q - Math.min(Math.max(0, Number(l.delivered) || 0), q)); };
+  const current = (erpCOList || []).filter(o => !erpCODoneish(o));
+  // Първи проход: кои КОДОВЕ са механизми (по името/групата на кой да е ред).
+  // Така ред със съвсем КЛИЕНТСКО име (от AI импорта) пак влиза, щом кодът
+  // му другаде е разпознат като механизъм.
+  const mechCodes = new Set();
+  current.forEach(o => (o.lines || []).forEach(l => {
+    const c = String(l.code || "").trim();
+    if (c && erpCOIsMechLine(l)) mechCodes.add(c);
+  }));
   const rows = [];
-  ((erpCOList || [])).filter(o => !erpCODoneish(o)).forEach(o => {
+  current.forEach(o => {
     (o.lines || []).forEach(l => {
-      if (!erpCOIsMechLine(l) || left(l) <= 0) return;
+      const c = String(l.code || "").trim();
+      if (!(erpCOIsMechLine(l) || (c && mechCodes.has(c))) || left(l) <= 0) return;
       rows.push({
-        model: `${(l.code || "").trim()}${l.code ? " · " : ""}${(l.name || "").trim() || "—"}`,
+        code: String(l.code || "").trim(), rawName: String(l.name || "").trim(),
+        prodName: (l.productId && typeof ERP !== "undefined" && ERP.prodById && ERP.prodById[l.productId]) ? String(ERP.prodById[l.productId].name || "").trim() : "",
         client: o.clientName || "—", qty: left(l), total: erpToNum(l.qty) || 0,
         no: o.ourNo || "—", deadline: o.deadline || "", id: o.id,
       });
     });
   });
+  // ОБЕДИНЯВАНЕ ПО КОД (Данко, 01.12.2026): AI импортът понякога записва
+  // КЛИЕНТСКОТО име на детайла, затова един код се появяваше с различни
+  // имена. Кодът е верният ключ; за име печели нашето — от каталога
+  // (productId), иначе най-често срещаното КИРИЛСКО име по редовете.
+  const nameOf = {};
+  rows.forEach(r => {
+    const k = r.code || ("~" + r.rawName.toLowerCase());
+    const c = nameOf[k] = nameOf[k] || { prod: "", counts: {} };
+    if (r.prodName) c.prod = r.prodName;
+    const nm = r.rawName || "—";
+    c.counts[nm] = (c.counts[nm] || 0) + 1;
+  });
+  const canonName = k => {
+    const c = nameOf[k]; if (!c) return "—";
+    if (c.prod) return c.prod;
+    const names = Object.entries(c.counts);
+    const cyr = names.filter(([n2]) => /[А-Яа-я]/.test(n2));
+    const pick = (cyr.length ? cyr : names).sort((a, b) => b[1] - a[1]);
+    return (pick[0] && pick[0][0]) || "—";
+  };
+  rows.forEach(r => {
+    r.key = r.code || ("~" + r.rawName.toLowerCase());
+    const nm = canonName(r.key);
+    r.model = `${r.code}${r.code ? " · " : ""}${nm}`;
+    r.alias = (r.rawName && r.rawName !== nm) ? r.rawName : "";
+  });
   rows.sort((a, b) => a.model.localeCompare(b.model, "bg", { numeric: true }) || String(a.deadline || "9999").localeCompare(String(b.deadline || "9999")));
-  // Обобщение по модел: общо бройки + клиентите.
+  // Обобщение по модел (ключ = кодът): общо бройки + клиентите.
   const byModel = {};
   rows.forEach(r => {
     const m = byModel[r.model] = byModel[r.model] || { qty: 0, clients: {} };
@@ -2056,7 +2093,7 @@ async function erpCOMechView(v, onBack) {
     <div class="pay-scroll"><table class="report-table erp-table">
       <thead><tr><th>Модел</th><th>Клиент</th><th class="num">Бройка (остава)</th><th>Заявка №</th><th>Срок</th><th></th></tr></thead>
       <tbody>${rows.map(r => `<tr>
-        <td data-label="Модел">${escapeHtml(r.model)}</td>
+        <td data-label="Модел">${escapeHtml(r.model)}${r.alias ? `<div class="erp-muted" style="font-size:11.5px" title="Името, записано в заявката (вероятно клиентското — от AI импорта)">при клиента: ${escapeHtml(r.alias)}</div>` : ""}</td>
         <td data-label="Клиент">${escapeHtml(r.client)}</td>
         <td class="num" data-label="Бройка"><b>${erpNum(r.qty)}</b>${r.qty !== r.total ? ` <span class="erp-muted">от ${erpNum(r.total)}</span>` : ""}</td>
         <td data-label="Заявка">№${escapeHtml(String(r.no))}</td>
