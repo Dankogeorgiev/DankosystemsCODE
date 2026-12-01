@@ -139,6 +139,30 @@ function erpNextOrderNo() {
 }
 
 async function erpSaveCO(o) {
+  // ИМЕНАТА ПО КАТАЛОГА (Данко, 01.12.2026): AI импортът (и старите пътища)
+  // понякога оставяха КЛИЕНТСКОТО име на детайла при верен наш код. При всеки
+  // запис: ред с код, който еднозначно съвпада с каталожен продукт, получава
+  // НАШЕТО име; завареното клиентско се премества в полето clientName (ако е
+  // празно), така че нищо не се губи.
+  try {
+    if (typeof ERP !== "undefined" && Array.isArray(ERP.products) && ERP.products.length) {
+      const byCode = {};
+      ERP.products.forEach(p => {
+        const c = String(p.code || "").trim().toLowerCase();
+        if (!c) return;
+        byCode[c] = (c in byCode) ? null : p;   // null = двусмислен код (дубликат)
+      });
+      (o.lines || []).forEach(l => {
+        const c = String(l.code || "").trim().toLowerCase();
+        const p = c && byCode[c];
+        if (!p || !p.name) return;
+        if (!l.productId) l.productId = p.id;
+        const nm = String(l.name || "").trim();
+        if (nm && nm !== p.name) { if (!l.clientName) l.clientName = nm; l.name = p.name; }
+        else if (!nm) l.name = p.name;
+      });
+    }
+  } catch (e) { console.warn("имена по каталога:", e); }
   const data = { ...o }; delete data.id;
   if (o.id) {
     const { error } = await sb.from("customer_orders").update({ data, updated_at: new Date().toISOString() }).eq("id", o.id);
@@ -2007,7 +2031,8 @@ async function erpCOTracking(o) {
 function erpCOIsMechLine(l) {
   const p = (l.productId && typeof ERP !== "undefined" && ERP.prodById) ? (ERP.prodById[l.productId] || {}) : {};
   const txt = `${l.name || ""} ${l.code || ""} ${p.name || ""} ${p.group_name || ""}`.toLowerCase();
-  return /механиз|mechanis/.test(txt);
+  // Бележка: \b не работи с кирилица в JS — затова „мпк" е без граници.
+  return /механиз|mechanis|мпк|\bmpk\b/.test(txt);
 }
 async function erpCOMechView(v, onBack) {
   v = v || erpView();
@@ -2065,11 +2090,32 @@ async function erpCOMechView(v, onBack) {
   // Обобщение по модел (ключ = кодът): общо бройки + клиентите.
   const byModel = {};
   rows.forEach(r => {
-    const m = byModel[r.model] = byModel[r.model] || { qty: 0, clients: {} };
+    const m = byModel[r.model] = byModel[r.model] || { qty: 0, clients: {}, code: r.code, texts: new Set() };
     m.qty += r.qty;
     m.clients[r.client] = (m.clients[r.client] || 0) + r.qty;
+    [r.model, r.rawName, r.prodName].forEach(t => { if (t) m.texts.add(String(t)); });
   });
+  // ГРУПИ (Данко, 01.12.2026): Италия (със „заготовка Италия" в името),
+  // 45 градуса (изброените кодове + „45 градуса" в името), МПК, Други.
+  const MECH45 = new Set(["101102", "101003", "101104", "101101"]);
+  const mechGroupOf = (code, texts) => {
+    const t = [...texts].join(" ").toLowerCase();
+    if (MECH45.has(String(code))) return "45 градуса";
+    if (/заготовка[\s‐-―-]*италия/.test(t)) return "Италия (заготовка Италия)";
+    if (/45\s*[‐-―-]?\s*градус/.test(t)) return "45 градуса";
+    if (/мпк|\bmpk\b/i.test(t)) return "МПК";
+    return "Други";
+  };
+  const GROUP_ORDER = ["Италия (заготовка Италия)", "45 градуса", "МПК", "Други"];
   const models = Object.entries(byModel).sort((a, b) => b[1].qty - a[1].qty);
+  const byGroup = {};
+  models.forEach(([m, d]) => {
+    const g = mechGroupOf(d.code, d.texts);
+    (byGroup[g] = byGroup[g] || []).push([m, d]);
+  });
+  const groups = GROUP_ORDER.filter(g => byGroup[g] && byGroup[g].length).map(g => ({
+    name: g, items: byGroup[g], qty: byGroup[g].reduce((s, [, d]) => s + d.qty, 0),
+  }));
   const totQty = rows.reduce((s, r) => s + r.qty, 0);
   v.innerHTML = `
     <div class="erp-toolbar">
@@ -2080,14 +2126,16 @@ async function erpCOMechView(v, onBack) {
     </div>
     <p class="hint" style="margin:4px 0 8px">Само редовете-МЕХАНИЗМИ от незавършените заявки (познават се по името/групата). Бройката е ОСТАВАЩАТА за доставяне; изцяло доставените редове не влизат.</p>
     ${rows.length ? `
-    <h4 class="erp-group-head">По модели</h4>
+    <h4 class="erp-group-head">По групи и модели</h4>
     <div class="pay-scroll"><table class="report-table erp-table">
       <thead><tr><th>Модел</th><th class="num">Общо бройки</th><th>За кого</th></tr></thead>
-      <tbody>${models.map(([m, d]) => `<tr>
-        <td data-label="Модел"><b>${escapeHtml(m)}</b></td>
-        <td class="num" data-label="Бройки"><b>${erpNum(d.qty)}</b></td>
-        <td data-label="За кого">${Object.entries(d.clients).sort((a, b) => b[1] - a[1]).map(([c, q]) => `${escapeHtml(c)} (${erpNum(q)})`).join(" · ")}</td>
-      </tr>`).join("")}</tbody>
+      <tbody>${groups.map(g => `
+        <tr style="background:#eef2ff"><td colspan="3" style="font-weight:800">📂 ${escapeHtml(g.name)} — ${g.items.length} ${g.items.length === 1 ? "модел" : "модела"} · <b>${erpNum(g.qty)}</b> бр.</td></tr>
+        ${g.items.map(([m, d]) => `<tr>
+          <td data-label="Модел" style="padding-left:22px"><b>${escapeHtml(m)}</b></td>
+          <td class="num" data-label="Бройки"><b>${erpNum(d.qty)}</b></td>
+          <td data-label="За кого">${Object.entries(d.clients).sort((a, b) => b[1] - a[1]).map(([c, q]) => `${escapeHtml(c)} (${erpNum(q)})`).join(" · ")}</td>
+        </tr>`).join("")}`).join("")}</tbody>
     </table></div>
     <h4 class="erp-group-head" style="margin-top:14px">Всички редове</h4>
     <div class="pay-scroll"><table class="report-table erp-table">
