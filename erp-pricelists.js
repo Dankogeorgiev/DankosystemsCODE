@@ -5,9 +5,17 @@
 
 let PL_CLIENT = null;     // { id, company } — избраният клиент
 let PL_ENTRIES = null;    // { [productId]: { cname, price, currency } }
+let PL_NEXT = null;       // НОВАТА листа: { from: "2027-01-01", entries: { pid: цена } } (Данко, 03.12.2026)
 let PL_CACHE = null;      // clientId -> data (за интеграция в заявките)
 let PL_TERM = "";
 let PL_STATS = null;      // периодичност по код/продукт (от историята на заявките)
+let PL_PENDING = "";      // клиент за авто-отваряне (бутонът 💲 от формата на заявка)
+
+// Отваря Ценовите листи направо на листата на клиент (от формата на заявка).
+function erpPLOpenFor(clientName) {
+  PL_PENDING = String(clientName || "").trim();
+  if (typeof erpSetTab === "function") erpSetTab("pricelists", true);
+}
 
 /* ---------- Периодичност: колко често и по колко поръчва клиентът ----------
    От историята на ЗАЯВКИТЕ: медиана на интервалите между заявките за всеки
@@ -58,8 +66,12 @@ async function erpPLLoad(clientId) {
   try { const { data } = await sb.from("app_config").select("data").eq("id", "pricelist_" + clientId).maybeSingle(); return (data && data.data) || null; }
   catch (e) { return null; }
 }
-async function erpPLSave(clientId, clientName, entries) {
-  const { error } = await sb.from("app_config").upsert({ id: "pricelist_" + clientId, data: { clientId, clientName, entries }, updated_at: new Date().toISOString() });
+async function erpPLSave(clientId, clientName, entries, next) {
+  // next = НОВАТА листа ({from, entries}) — подава се винаги, когато я има,
+  // за да не се губи при автоматичните обновявания от фактури/импорт.
+  const data = { clientId, clientName, entries };
+  if (next && next.entries && Object.keys(next.entries).length) data.next = { from: next.from || "2027-01-01", entries: next.entries };
+  const { error } = await sb.from("app_config").upsert({ id: "pricelist_" + clientId, data, updated_at: new Date().toISOString() });
   if (error) { alert("Грешка при запис: " + error.message); return false; }
   PL_CACHE = null;   // да се презареди кешът при следваща заявка
   return true;
@@ -81,7 +93,15 @@ function erpPriceListEntry(clientId, clientName, productId) {
   let d = (clientId != null) ? PL_CACHE[String(clientId)] : null;
   if (!d && clientName) { const n = String(clientName).trim().toLowerCase(); d = Object.values(PL_CACHE).find(x => String(x.clientName || "").trim().toLowerCase() === n); }
   if (!d || !d.entries) return null;
-  return d.entries[String(productId)] || d.entries[productId] || null;
+  const e = d.entries[String(productId)] || d.entries[productId] || null;
+  // НОВАТА листа (увеличението): щом датата ѝ на влизане в сила е дошла,
+  // новата цена ПЕЧЕЛИ — новите заявки влизат с нея (Данко, 03.12.2026).
+  const nx = d.next;
+  if (nx && nx.entries && nx.from && new Date().toISOString().slice(0, 10) >= String(nx.from)) {
+    const np = erpToNum(nx.entries[String(productId)] != null ? nx.entries[String(productId)] : nx.entries[productId]) || 0;
+    if (np > 0) return Object.assign({}, e || { cname: "" }, { price: np, currency: "EUR" });
+  }
+  return e;
 }
 
 /* ---------- Авто-попълване от издадените фактури ----------
@@ -126,7 +146,7 @@ async function erpPLApplyInvoice(o) {
   if (!c) return;
   const d = await erpPLLoad(c.id);
   const entries = (d && d.entries) || {};
-  if (erpPLMergeInvoice(entries, o) > 0) await erpPLSave(c.id, c.company, entries);
+  if (erpPLMergeInvoice(entries, o) > 0) await erpPLSave(c.id, c.company, entries, d && d.next);
 }
 /* Първоначално зареждане: минава ВСИЧКИ вече издадени фактури хронологично
    (по-новата цена печели) и попълва листите. Идемпотентно — може да се пуска
@@ -150,7 +170,7 @@ async function erpPLBackfillFromInvoices(statusEl) {
     const entries = (d && d.entries) || {};
     let changed = 0;
     list.forEach(o => { changed += erpPLMergeInvoice(entries, o); invUsed++; });
-    if (changed) { const ok = await erpPLSave(c.id, c.company, entries); if (ok) { clientsTouched++; entriesSet += changed; } }
+    if (changed) { const ok = await erpPLSave(c.id, c.company, entries, d && d.next); if (ok) { clientsTouched++; entriesSet += changed; } }
   }
   return { clientsTouched, entriesSet, invUsed, clientsAll: keys.length };
 }
@@ -186,8 +206,9 @@ async function erpRenderPriceLists() {
       .map(d => ({ name: d.clientName || "", n: Object.keys(d.entries || {}).length }))
       .filter(x => x.name && x.n > 0)
       .sort((a, b) => a.name.localeCompare(b.name, "bg"));
+    // СПИСЪК по азбучен ред, в колони (Данко, 03.12.2026) — чете се отгоре надолу.
     host.innerHTML = items.length
-      ? `📋 <b>Клиенти с готови цени (${items.length}):</b> ` + items.map(x => `<button type="button" class="btn btn-small" data-plc="${escapeAttr(x.name)}" title="${x.n} продукта с цена — клик отваря листата">${escapeHtml(x.name)} <span class="erp-muted">(${x.n})</span></button>`).join(" ")
+      ? `📋 <b>Клиенти с готови цени (${items.length}):</b><div style="columns:4 240px;column-gap:18px;margin-top:6px">` + items.map(x => `<div style="break-inside:avoid"><button type="button" class="btn btn-small" data-plc="${escapeAttr(x.name)}" title="${x.n} продукта с цена — клик отваря листата" style="width:100%;text-align:left;margin:1px 0">${escapeHtml(x.name)} <span class="erp-muted">(${x.n})</span></button></div>`).join("") + `</div>`
       : `<span class="erp-muted">Още няма клиенти с попълнени цени — натисни „⟳ Обнови от фактурите".</span>`;
     host.querySelectorAll("[data-plc]").forEach(b => b.addEventListener("click", () => {
       ci.value = b.dataset.plc;
@@ -220,6 +241,8 @@ async function erpRenderPriceLists() {
       if (r) await sb.from("app_config").upsert({ id: "pricelist_backfill", data: { done: true, at: new Date().toISOString(), ...r }, updated_at: new Date().toISOString() });
     }
   } catch (e) { /* при грешка ще опита при следващо отваряне */ }
+  // Дошли от „💲 Ценова листа" във формата на заявка → отваряме клиента направо.
+  if (PL_PENDING) { const nm = PL_PENDING; PL_PENDING = ""; ci.value = nm; erpPLPickClient(nm, clients); }
 }
 
 async function erpPLPickClient(name, clients) {
@@ -231,31 +254,41 @@ async function erpPLPickClient(name, clients) {
   PL_CLIENT = c;
   const d = await erpPLLoad(c.id);
   PL_ENTRIES = (d && d.entries) || {};
+  PL_NEXT = (d && d.next) ? { from: d.next.from || "2027-01-01", entries: { ...(d.next.entries || {}) } } : { from: "2027-01-01", entries: {} };
   try { PL_STATS = await erpPLStats(c.company); } catch (e) { PL_STATS = null; }
   if (st) st.textContent = "";
   erpPLRenderGrid();
 }
 
-// Прочита текущите редакции от таблицата в PL_ENTRIES (за да не се губят при пре-рисуване).
+// Прочита текущите редакции от таблицата в PL_ENTRIES/PL_NEXT (за да не се
+// губят при пре-рисуване). Клиентското име и валутата вече не са на екрана,
+// но се ПАЗЯТ в данните (клиентското име се ползва от заявките).
 function erpPLCollect() {
   const host = document.getElementById("pl-body");
   if (!host || !PL_ENTRIES) return;
+  const fromEl = host.querySelector("#pl-nextfrom");
+  if (fromEl && PL_NEXT) PL_NEXT.from = fromEl.value || "2027-01-01";
   host.querySelectorAll("tr[data-pid]").forEach(tr => {
     const pid = tr.getAttribute("data-pid");
-    const cname = tr.querySelector(".pl-cn").value.trim();
+    const old = PL_ENTRIES[pid] || {};
     const price = erpToNum(tr.querySelector(".pl-pr").value) || 0;
-    const currency = tr.querySelector(".pl-cur").value;
-    PL_ENTRIES[pid] = { cname, price, currency };
+    PL_ENTRIES[pid] = { cname: old.cname || "", price, currency: "EUR" };
+    const npEl = tr.querySelector(".pl-npr");
+    if (npEl && PL_NEXT) {
+      const np = erpToNum(npEl.value) || 0;
+      if (np > 0) PL_NEXT.entries[pid] = np; else delete PL_NEXT.entries[pid];
+    }
   });
 }
 
 function erpPLRenderGrid() {
   const host = document.getElementById("pl-body");
   if (!host || !PL_CLIENT) return;
+  if (!PL_NEXT) PL_NEXT = { from: "2027-01-01", entries: {} };
   const all = Object.keys(PL_ENTRIES).map(pid => {
     const p = ERP.prodById[pid] || ERP.prodById[Number(pid)] || {};
     const e = PL_ENTRIES[pid] || {};
-    return { pid, code: p.code || "", ourName: p.name || ("#" + pid), cname: e.cname || "", price: e.price || "", currency: e.currency || "EUR" };
+    return { pid, code: p.code || "", ourName: p.name || ("#" + pid), cname: e.cname || "", price: e.price || "", nprice: PL_NEXT.entries[pid] || "" };
   });
   let list = all;
   if (PL_TERM) { const q = PL_TERM.toLowerCase(); list = all.filter(r => (r.code + " " + r.ourName + " " + r.cname).toLowerCase().includes(q)); }
@@ -273,6 +306,13 @@ function erpPLRenderGrid() {
       <button class="btn btn-small btn-primary" id="pl-save">💾 Запази листата</button>
       <span class="save-status" id="pl-save-st"></span>
     </div>
+    <div class="erp-toolbar" style="background:#fff7ec;border:1px solid #fcd34d;border-radius:10px;padding:8px 10px">
+      <b>📈 Нова ценова листа</b>
+      <label class="erp-inline">в сила от <input type="date" id="pl-nextfrom" value="${escapeAttr(PL_NEXT.from || "2027-01-01")}" title="От тази дата новите заявки влизат с НОВИТЕ цени. До нея важат сегашните." /></label>
+      <button class="btn btn-small" id="pl-bulk" title="Попълва колоната „Нова цена" = сегашната + процент, за всички редове БЕЗ въведена нова цена (въведените на ръка не се пипат)">⚡ + % върху всички</button>
+      <button class="btn btn-small" id="pl-export-new" title="Файл за клиента: код, продукт, сегашна и нова цена — пращаш го по имейл">⤓ Нови цени (файл за клиента)</button>
+      <span class="erp-muted">${Object.keys(PL_NEXT.entries).length ? `попълнени нови цени: ${Object.keys(PL_NEXT.entries).length}` : "пиши в колоната „Нова цена“ или ползвай ⚡"}</span>
+    </div>
     ${(() => {
       // 📅 Прогноза за планиране: кодовете, чиято следваща заявка се очаква
       // до 21 дни (или е закъсняла според ритъма на клиента).
@@ -285,21 +325,20 @@ function erpPLRenderGrid() {
       return soon.length ? `<div class="hint" style="line-height:1.9">📅 <b>Очаквани заявки скоро</b> (по ритъма на клиента): ${soon.map(x => `<b>${escapeHtml(x.r.code || x.r.ourName)}</b> — ${erpPLNextBadge(x.s)} · ~${erpNum(x.s.qty)} бр.`).join(" &nbsp;·&nbsp; ")}</div>` : "";
     })()}
     <table class="report-table erp-table">
-      <thead><tr><th>Код</th><th>Наш продукт</th><th>Име при клиента</th><th class="num">Цена</th><th>Валута</th><th>Периодичност</th><th>Очаквана заявка</th><th></th></tr></thead>
+      <thead><tr><th>Код</th><th>Наш продукт</th><th class="num">Цена (EUR)</th><th class="num" style="background:#fff7ec">📈 Нова цена (EUR)</th><th>Периодичност</th><th>Очаквана заявка</th><th></th></tr></thead>
       <tbody>${list.map(r => { const stat = erpPLStatFor(r.pid, r.code); return `
         <tr data-pid="${escapeAttr(r.pid)}">
           <td data-label="Код"><b>${escapeHtml(r.code)}</b></td>
-          <td data-label="Наш продукт">${escapeHtml(r.ourName)}</td>
-          <td data-label="Име при клиента"><input type="text" class="pl-cn" value="${escapeAttr(r.cname)}" placeholder="как го нарича клиентът" /></td>
+          <td data-label="Наш продукт">${escapeHtml(r.ourName)}${r.cname && r.cname !== r.ourName ? `<div class="erp-muted" style="font-size:11.5px">при клиента: ${escapeHtml(r.cname)}</div>` : ""}</td>
           <td class="num" data-label="Цена"><input type="number" class="pl-pr" step="any" min="0" value="${r.price !== "" ? escapeAttr(String(r.price)) : ""}" style="width:100px" /></td>
-          <td data-label="Валута"><select class="pl-cur"><option ${r.currency === "EUR" ? "selected" : ""}>EUR</option><option ${r.currency === "BGN" ? "selected" : ""}>BGN</option></select></td>
+          <td class="num" data-label="Нова цена" style="background:#fffbeb"><input type="number" class="pl-npr" step="any" min="0" value="${r.nprice !== "" ? escapeAttr(String(r.nprice)) : ""}" placeholder="—" style="width:100px" title="Новата цена, в сила от датата горе. Празно = цената не се сменя." />${(r.price && r.nprice && erpToNum(r.nprice) > 0) ? `<div class="erp-muted" style="font-size:11px">${(erpToNum(r.nprice) / erpToNum(r.price) - 1) >= 0 ? "+" : ""}${Math.round((erpToNum(r.nprice) / erpToNum(r.price) - 1) * 1000) / 10}%</div>` : ""}</td>
           <td data-label="Периодичност">${stat && stat.per ? `~на <b>${stat.per}</b> дни · ~${erpNum(stat.qty)} бр. <span class="erp-muted">(${stat.n} заявки)</span>` : (stat ? `<span class="erp-muted">${stat.n === 1 ? "само 1 заявка" : stat.n + " заявки"} · ~${erpNum(stat.qty)} бр.</span>` : '<span class="erp-muted">няма заявки</span>')}</td>
           <td data-label="Очаквана">${stat && stat.next ? erpPLNextBadge(stat) : ""}</td>
           <td><button class="btn btn-small pl-rm" title="Махни от листата">×</button></td>
-        </tr>`; }).join("") || `<tr><td colspan="8" class="report-empty">Няма продукти в листата. Добави с „+ Добави продукт" или импортирай Excel.</td></tr>`}
+        </tr>`; }).join("") || `<tr><td colspan="7" class="report-empty">Няма продукти в листата. Добави с „+ Добави продукт" или импортирай Excel.</td></tr>`}
       </tbody>
     </table>
-    <p class="hint">За наливане наведнъж: свали Excel, попълни „Име при клиента" и „Цена", после импортирай (съвпадение по Код).</p>`;
+    <p class="hint">Всички цени са в EUR без ДДС. За наливане наведнъж: свали Excel, попълни и импортирай (съвпадение по Код). Новите цени се пазят с „💾 Запази листата" и влизат в сила автоматично от избраната дата.</p>`;
 
   uiSearchEnter(host.querySelector("#pl-q"), val => { erpPLCollect(); PL_TERM = val; erpPLRenderGrid(); const q = document.getElementById("pl-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } });
   host.querySelector("#pl-add").addEventListener("click", () => { erpPLCollect(); erpPLAddProduct(); });
@@ -314,9 +353,55 @@ function erpPLRenderGrid() {
   host.querySelector("#pl-save").addEventListener("click", async () => {
     erpPLCollect();
     const st = document.getElementById("pl-save-st"); if (st) st.textContent = "Записва…";
-    const ok = await erpPLSave(PL_CLIENT.id, PL_CLIENT.company, PL_ENTRIES);
+    const ok = await erpPLSave(PL_CLIENT.id, PL_CLIENT.company, PL_ENTRIES, PL_NEXT);
     if (st) { st.textContent = ok ? "✓ Записано" : ""; setTimeout(() => { if (st) st.textContent = ""; }, 1500); }
   });
+  const fromEl = host.querySelector("#pl-nextfrom");
+  if (fromEl) fromEl.addEventListener("change", () => { if (PL_NEXT) PL_NEXT.from = fromEl.value || "2027-01-01"; });
+  // ⚡ Процентно увеличение върху всички редове БЕЗ ръчно въведена нова цена.
+  const bulk = host.querySelector("#pl-bulk");
+  if (bulk) bulk.addEventListener("click", () => {
+    const v = prompt("С колко процента да увелича цените?\n(попълва „Нова цена“ = сегашната + %, само където още няма въведена нова цена)", "5");
+    if (v == null) return;
+    const pct = erpToNum(v);
+    if (!pct) { alert("Въведи число — напр. 5 (за +5%)."); return; }
+    erpPLCollect();
+    let n = 0;
+    Object.keys(PL_ENTRIES).forEach(pid => {
+      const cur = erpToNum((PL_ENTRIES[pid] || {}).price) || 0;
+      if (!(cur > 0) || PL_NEXT.entries[pid]) return;
+      PL_NEXT.entries[pid] = Math.round(cur * (1 + pct / 100) * 100) / 100;
+      n++;
+    });
+    erpPLRenderGrid();
+    alert(`✓ Попълнени ${n} нови цени (+${pct}%). Прегледай ги, поправи където трябва и натисни „💾 Запази листата“.`);
+  });
+  const expNew = host.querySelector("#pl-export-new");
+  if (expNew) expNew.addEventListener("click", erpPLExportNewPrices);
+}
+
+/* Файлът за клиента: код, продукт (клиентското име, ако има), сегашна и
+   НОВА цена + от коя дата важи. Праща се по имейл на клиента. */
+function erpPLExportNewPrices() {
+  if (typeof XLSX === "undefined") { alert("Excel библиотеката не е заредена."); return; }
+  erpPLCollect();
+  const ids = Object.keys(PL_NEXT.entries).filter(pid => erpToNum(PL_NEXT.entries[pid]) > 0);
+  if (!ids.length) { alert("Няма въведени нови цени — попълни колоната „Нова цена“ или ползвай „⚡ + % върху всички“."); return; }
+  const fromDmy = (typeof erpDMY === "function") ? erpDMY(PL_NEXT.from) : PL_NEXT.from;
+  const rows = ids.map(pid => {
+    const p = ERP.prodById[pid] || ERP.prodById[Number(pid)] || {};
+    const e = PL_ENTRIES[pid] || {};
+    return {
+      "Код": p.code || "", "Продукт": e.cname || p.name || "",
+      "Цена до момента (EUR)": erpToNum(e.price) || "",
+      [`Нова цена от ${fromDmy} (EUR)`]: erpToNum(PL_NEXT.entries[pid]),
+    };
+  }).sort((a, b) => String(a["Продукт"]).localeCompare(String(b["Продукт"]), "bg"));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws["!cols"] = [{ wch: 12 }, { wch: 42 }, { wch: 20 }, { wch: 24 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Нови цени");
+  XLSX.writeFile(wb, `novi-ceni-${(PL_CLIENT.company || "klient").replace(/[^\wа-яА-Я -]/g, "").slice(0, 40)}-ot-${PL_NEXT.from}.xlsx`);
 }
 
 function erpPLAddProduct() {
@@ -395,7 +480,7 @@ async function erpPLImport(file) {
     set++;
   });
   if (!set) { alert("Няма разпознати редове (провери колоната Код)." + (unknown.length ? "\nНенамерени: " + unknown.slice(0, 15).join(", ") : "")); return; }
-  const ok = await erpPLSave(PL_CLIENT.id, PL_CLIENT.company, PL_ENTRIES);
+  const ok = await erpPLSave(PL_CLIENT.id, PL_CLIENT.company, PL_ENTRIES, PL_NEXT);
   erpPLRenderGrid();
   alert(`Готово! Записани ${set} реда в листата на ${PL_CLIENT.company}.` + (unknown.length ? `\nНенамерени по код: ${unknown.length}` : "") + (ok ? "" : "\n⚠ Запис в базата не мина."));
 }

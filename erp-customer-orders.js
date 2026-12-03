@@ -1185,6 +1185,7 @@ async function erpRenderCOForm(o) {
           <span class="co-client-row">
             <input type="text" id="co-client" list="co-clients" value="${escapeAttr(o.clientName || "")}" placeholder="избери или въведи" />
             <button type="button" class="btn btn-small" id="co-add-client" title="Добави нов клиент в директорията">+ Нов клиент</button>
+            <button type="button" class="btn btn-small" id="co-pricelist" title="Ценовата листа на клиента: продуктите, които е поръчвал досега, цените му, периодичността и очакваните заявки — отваря се в раздел Ценови листи">💲 Ценова листа</button>
           </span>
           <datalist id="co-clients">${clients.map(c => `<option value="${escapeAttr(c.company || "")}"></option>`).join("")}</datalist></label>
         <label>Дата <input type="date" id="co-date" value="${escapeAttr(o.date || "")}" /></label>
@@ -1270,6 +1271,12 @@ async function erpRenderCOForm(o) {
     });
   });
   let csSuggT = null;
+  const plBtn = document.getElementById("co-pricelist");
+  if (plBtn) plBtn.addEventListener("click", () => {
+    const nm = (document.getElementById("co-client").value || "").trim();
+    if (!nm) { alert("Първо избери клиент."); return; }
+    if (typeof erpPLOpenFor === "function") erpPLOpenFor(nm);
+  });
   document.getElementById("co-client").addEventListener("input", e => {
     o.clientName = e.target.value;
     const m = clients.find(c => (c.company || "") === e.target.value);
