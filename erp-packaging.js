@@ -1897,13 +1897,47 @@ function packLabelsPrint(o, st, c) {
    БЕЛЕЖКА ЗА ОКОНЧАТЕЛНИЯ ДИЗАЙН (по Данко): на всеки етикет да се
    печатат НАШИЯТ № на поръчката И КЛИЕНТСКИЯТ № — да се включат в
    макета, когато дойде. */
-function packLabelManualDialog(o, items) {
+/* Паметта на ЕТИКЕТНИТЕ БРОЙКИ (Данко, 03.12.2026): както каталогът Опаковки
+   помни „брой в кашон", така и бройката, написана в етикетния диалог, се
+   запомня за продукта (по код + клиент, после само по код) и следващият
+   печат я зарежда сам. Пази се в app_config pack_label_qty. */
+let PACK_LABELQ = null;
+async function packLabelQLoad() {
+  if (PACK_LABELQ) return PACK_LABELQ;
+  try {
+    const { data } = await sb.from("app_config").select("data").eq("id", "pack_label_qty").maybeSingle();
+    PACK_LABELQ = (data && data.data && data.data.map) || {};
+  } catch (e) { PACK_LABELQ = {}; }
+  return PACK_LABELQ;
+}
+function packLabelQGet(code, clientName) {
+  if (!PACK_LABELQ) return 0;
+  const c = packNorm(code); if (!c) return 0;
+  return packNum(PACK_LABELQ[c + "¦" + packNorm(clientName)]) || packNum(PACK_LABELQ[c + "¦"]) || 0;
+}
+async function packLabelQRemember(entries) {
+  // entries: [{ code, clientName, qty }] — пише и двата ключа (с клиент и общия).
+  try {
+    await packLabelQLoad();
+    let changed = false;
+    entries.forEach(({ code, clientName, qty }) => {
+      const c = packNorm(code); const q = packNum(qty);
+      if (!c || !(q > 0)) return;
+      [c + "¦" + packNorm(clientName), c + "¦"].forEach(k => { if (PACK_LABELQ[k] !== q) { PACK_LABELQ[k] = q; changed = true; } });
+    });
+    if (changed) await sb.from("app_config").upsert({ id: "pack_label_qty", data: { map: PACK_LABELQ }, updated_at: new Date().toISOString() });
+  } catch (e) { console.warn("памет на етикетните бройки:", e); }
+}
+
+async function packLabelManualDialog(o, items) {
   const en = !/[А-Яа-я]/.test(String(o.clientName || "").trim());
+  await packLabelQLoad();
   // Редове за редакция: при „к-та ×2“ — по един за ЛЕВИ и ДЕСНИ.
   const rows = [];
   items.forEach(({ st, c }) => {
     const name = en ? packEnRowName(st) : (st.name || "");
-    const qty = packNum(c.perBox) > 0 ? packNum(c.perBox) : (packNum(st.qty) || "");
+    const remembered = packLabelQGet(st.code, o.clientName);
+    const qty = packNum(c.perBox) > 0 ? packNum(c.perBox) : (remembered || packNum(st.qty) || "");
     const nLab = c.boxes || 1;
     if ((Number(st.unitMult) || 1) === 2) {
       const half = Math.max(1, Math.ceil(nLab / 2));
@@ -1944,6 +1978,14 @@ function packLabelManualDialog(o, items) {
       if (!meta && n > 0) meta = { code, name };
     });
     if (!labels.length) { alert("Няма нито един етикет за печат (виж „Брой етикети“)."); return; }
+    // Бройките се ЗАПОМНЯТ за продукта — следващият етикет ги зарежда сам.
+    const mem = [];
+    wrap.querySelectorAll("tbody tr").forEach(tr => {
+      const code = tr.querySelector(".plm-code").value.trim();
+      const qty = erpToNum(tr.querySelector(".plm-qty").value) || 0;
+      if (code && qty > 0) mem.push({ code, clientName: o.clientName || "", qty });
+    });
+    packLabelQRemember(mem);
     packLabelsWindow(labels, { en, client, orderNo });
     close();
   });
