@@ -2194,12 +2194,13 @@ async function erpCOMechView(v, onBack) {
   v.querySelectorAll("[data-mopen]").forEach(b => b.addEventListener("click", () => erpOpenCO(b.dataset.mopen)));
 }
 
-/* ---------- 🛒 „Какво поръчва клиентът" (Данко, 03.12.2026) ----------
-   При РЪЧНО въвеждане на заявка: малък диалог-избор (не справка) с продуктите
-   на клиента — от ценовата му листа + наученото от историята на заявките:
-   цена (с новите цени, щом датата им е дошла), колко често поръчва, типична
-   бройка, последна заявка. Клик ДОБАВЯ продукта като ред в заявката (може
-   няколко поред), „Готово“ връща към формата. AI импортът не минава оттук. */
+/* ---------- 🛒 „Какво поръчва клиентът“ (Данко, 03.12.2026) ----------
+   При РЪЧНО въвеждане на заявка: малък диалог-избор с продуктите на клиента —
+   от ценовата му листа + наученото от историята: цена (с новите цени, щом
+   датата им е дошла), колко често поръчва, типична бройка, последна заявка.
+   ИЗБИРАШ НЯКОЛКО (клик = маркира), „➕ Добави избраните“ ги вкарва в
+   заявката с ПРАЗНИ бройки — те се пишат ръчно във формата. AI импортът
+   не минава оттук. */
 async function erpCOWhatOrders(o) {
   const inp = document.getElementById("co-client");
   const name = ((inp && inp.value) || o.clientName || "").trim();
@@ -2207,12 +2208,12 @@ async function erpCOWhatOrders(o) {
   o.clientName = name;
   const { wrap, close } = erpDialog(`
     <h3>🛒 Какво поръчва ${escapeHtml(name)}</h3>
-    <p class="hint" style="margin:0 0 6px">От ценовата листа и историята на заявките. Клик върху продукт го <b>добавя в заявката</b> — с цената му и типичната бройка (после ги коригираш в реда). Може няколко поред.</p>
+    <p class="hint" style="margin:0 0 6px">От ценовата листа и историята на заявките. <b>Клик маркира</b> (може няколко), после „➕ Добави избраните“ ги вкарва в заявката — с цената, но с <b>празна бройка</b>: бройките пишеш ръчно във формата.</p>
     <input type="search" id="cwo-q" placeholder="търси код или име…" autocomplete="off" />
     <div id="cwo-list" class="erp-lp-list" style="max-height:52vh;overflow:auto"><p class="erp-loading">Зареждане…</p></div>
-    <div class="erp-dialog-actions"><span class="erp-muted" id="cwo-st"></span><span class="spacer"></span><button class="btn btn-primary" id="cwo-done">Готово</button></div>`);
+    <div class="erp-dialog-actions"><span class="erp-muted" id="cwo-st"></span><span class="spacer"></span><button class="btn" id="cwo-cancel">Отказ</button><button class="btn btn-primary" id="cwo-add" disabled>➕ Добави избраните</button></div>`);
   wrap.querySelector(".erp-dialog-box").classList.add("erp-dialog-wide");
-  wrap.querySelector("#cwo-done").addEventListener("click", () => { close(); erpCORefreshLines(o); });
+  wrap.querySelector("#cwo-cancel").addEventListener("click", close);
   // Листата на клиента (по id или име) + периодичността от заявките.
   let entries = {};
   try {
@@ -2236,27 +2237,41 @@ async function erpCOWhatOrders(o) {
   }).filter(Boolean);
   rows.sort((a, b) => String((b.st && b.st.last) || "").localeCompare(String((a.st && a.st.last) || "")) || a.name.localeCompare(b.name, "bg"));
   const listEl = wrap.querySelector("#cwo-list");
-  let added = 0;
+  const addBtn = wrap.querySelector("#cwo-add");
+  const sel = new Set();
+  const updBar = () => {
+    addBtn.disabled = !sel.size;
+    addBtn.textContent = sel.size ? `➕ Добави избраните (${sel.size})` : "➕ Добави избраните";
+    const st2 = wrap.querySelector("#cwo-st");
+    if (st2) st2.textContent = sel.size ? `Избрани: ${sel.size}` : "";
+  };
   const paint = q => {
     q = (q || "").toLowerCase().trim();
     const vis = rows.filter(r => !q || (r.code + " " + r.name + " " + r.cname).toLowerCase().includes(q));
-    listEl.innerHTML = vis.map(r => `<button type="button" class="erp-lp-item" data-pid="${r.pid}">
-        <b>${escapeHtml(r.code)}</b> ${escapeHtml(r.name)}${r.cname && r.cname !== r.name ? ` <span class="erp-muted">(при клиента: ${escapeHtml(r.cname)})</span>` : ""}<br>
-        <span class="erp-muted">${r.price ? erpNum(r.price) + " € · " : ""}${r.st ? `${r.st.n} ${r.st.n === 1 ? "заявка" : "заявки"}${r.st.per ? ` · ~на ${r.st.per} дни` : ""} · ~${erpNum(r.st.qty)} бр. · посл. ${erpDMY(r.st.last) || "—"}` : "няма заявки досега (само в листата)"}</span>
-        <span class="cwo-added" style="display:none;color:#166534;font-weight:700"> ✓ добавен</span>
+    listEl.innerHTML = vis.map(r => `<button type="button" class="erp-lp-item" data-pid="${r.pid}" style="${sel.has(r.pid) ? "background:#dcfce7;border-color:#86efac" : ""}">
+        <span style="display:inline-block;width:20px">${sel.has(r.pid) ? "✅" : "⬜"}</span><b>${escapeHtml(r.code)}</b> ${escapeHtml(r.name)}${r.cname && r.cname !== r.name ? ` <span class="erp-muted">(при клиента: ${escapeHtml(r.cname)})</span>` : ""}<br>
+        <span class="erp-muted" style="padding-left:20px">${r.price ? erpNum(r.price) + " € · " : ""}${r.st ? `${r.st.n} ${r.st.n === 1 ? "заявка" : "заявки"}${r.st.per ? ` · ~на ${r.st.per} дни` : ""} · ~${erpNum(r.st.qty)} бр. · посл. ${erpDMY(r.st.last) || "—"}` : "няма заявки досега (само в листата)"}</span>
       </button>`).join("")
       || `<p class="report-empty">${rows.length ? "Няма съвпадения." : "Този клиент още няма ценова листа и заявки — добави редовете на ръка от формата."}</p>`;
     listEl.querySelectorAll(".erp-lp-item").forEach(btn => btn.addEventListener("click", () => {
       const pid = Number(btn.dataset.pid);
-      const r = rows.find(x => Number(x.pid) === pid); if (!r) return;
-      const p = ERP.prodById[pid] || {};
-      o.lines = o.lines || [];
-      o.lines.push({ productId: pid, code: p.code || "", name: p.name || "", ourName: p.name || "", clientName: r.cname || "", qty: (r.st && r.st.qty) || 1, unitPrice: r.price || "" });
-      added++;
-      const mark = btn.querySelector(".cwo-added"); if (mark) mark.style.display = "";
-      const st2 = wrap.querySelector("#cwo-st"); if (st2) st2.textContent = `✓ Добавени ${added} ${added === 1 ? "ред" : "реда"} в заявката`;
+      if (sel.has(pid)) sel.delete(pid); else sel.add(pid);
+      paint(wrap.querySelector("#cwo-q").value);
+      updBar();
     }));
   };
   paint("");
+  updBar();
   wrap.querySelector("#cwo-q").addEventListener("input", e => paint(e.target.value));
+  addBtn.addEventListener("click", () => {
+    if (!sel.size) return;
+    o.lines = o.lines || [];
+    // В реда на списъка (последно поръчваните първи); бройката остава ПРАЗНА.
+    rows.filter(r => sel.has(r.pid)).forEach(r => {
+      const p = ERP.prodById[r.pid] || {};
+      o.lines.push({ productId: r.pid, code: p.code || "", name: p.name || "", ourName: p.name || "", clientName: r.cname || "", qty: "", unitPrice: r.price || "" });
+    });
+    close();
+    erpCORefreshLines(o);
+  });
 }
