@@ -577,6 +577,7 @@ async function erpPackOrderOpen(orderId, moreIds) {
       <div class="pko-skipbar" id="pko-selbar" ${PKO_SEL.size ? "" : "hidden"}>✔ Избрани: <b id="pko-selcnt">${PKO_SEL.size}</b> реда ·
         <button type="button" class="btn btn-small" id="pko-sel-skip" title="Няма да се товарят в тази пратка — отиват в лентата под таблицата, връщат се с ↩">🚚 Премахни от опаковката</button>
         <button type="button" class="btn btn-small btn-primary" id="pko-sel-quick" title="Бърз Палетен опис САМО с избраните редове — пишеш свободно (вид опаковка, бележки), нищо не е задължително">⚡ Бърза опаковка</button>
+        <button type="button" class="btn btn-small" id="pko-sel-label" title="Етикети за избраните редове: продуктът и № на заявката се зареждат сами, всичко останало (бройка, страна, брой етикети, текстове) коригираш ръчно преди печата">🏷 Принтирай етикет</button>
         <button type="button" class="btn btn-small" id="pko-sel-clear">откажи</button>
       </div>
       <table class="report-table erp-table">
@@ -787,6 +788,12 @@ async function erpPackOrderOpen(orderId, moreIds) {
     });
     const selQuick = v.querySelector("#pko-sel-quick");
     if (selQuick) selQuick.addEventListener("click", () => { collect(); packQuick([...PKO_SEL]); });
+    const selLabel = v.querySelector("#pko-sel-label");
+    if (selLabel) selLabel.addEventListener("click", () => {
+      const sts = states.filter(st => PKO_SEL.has(st.key));
+      if (!sts.length) { alert("Маркирай поне един ред с отметката пред кода."); return; }
+      packLabelManualDialog(o, sts.map(st => ({ st, c: calc(st) })));
+    });
     const selClear = v.querySelector("#pko-sel-clear");
     if (selClear) selClear.addEventListener("click", () => { PKO_SEL.clear(); render(); });
     const quickBtn = v.querySelector("#pko-quick");
@@ -1874,6 +1881,101 @@ function packLabelsPrint(o, st, c) {
       <b>временен дизайн</b>, точният идва от GoLabel макета.
     </div>
     ${labels.map(L => packLabelHtml(L, d)).join("")}
+  </body></html>`);
+  w.document.close();
+  w.focus();
+}
+
+/* ---------- 🏷 Принтирай етикет — РЪЧНИЯТ път (Данко, 03.12.2026) ----------
+   От лентата „Избрани: N реда": продуктът, клиентът и № на заявката се
+   зареждат сами, а ВСИЧКО се коригира ръчно преди печата — текстове,
+   страна (ЛЕВИ/ДЕСНИ/нищо), бройка в опаковката и колко етикета да
+   излязат. Печатът е същият прозорец като бутона „🏷 Етикети" на реда.
+   БЕЛЕЖКА ЗА ОКОНЧАТЕЛНИЯ ДИЗАЙН (по Данко): на всеки етикет да се
+   печатат НАШИЯТ № на поръчката И КЛИЕНТСКИЯТ № — да се включат в
+   макета, когато дойде. */
+function packLabelManualDialog(o, items) {
+  const en = !/[А-Яа-я]/.test(String(o.clientName || "").trim());
+  // Редове за редакция: при „к-та ×2" — по един за ЛЕВИ и ДЕСНИ.
+  const rows = [];
+  items.forEach(({ st, c }) => {
+    const name = en ? packEnRowName(st) : (st.name || "");
+    const qty = packNum(c.perBox) > 0 ? packNum(c.perBox) : (packNum(st.qty) || "");
+    const nLab = c.boxes || 1;
+    if ((Number(st.unitMult) || 1) === 2) {
+      const half = Math.max(1, Math.ceil(nLab / 2));
+      rows.push({ code: st.code || "", name, side: en ? "LEFT" : "ЛЕВИ", qty, n: half });
+      rows.push({ code: st.code || "", name, side: en ? "RIGHT" : "ДЕСНИ", qty, n: half });
+    } else rows.push({ code: st.code || "", name, side: "", qty, n: nLab });
+  });
+  const { wrap, close } = erpDialog(`
+    <h3>🏷 Принтирай етикет${items.length > 1 ? "и" : ""}</h3>
+    <p class="hint" style="margin:0 0 8px">Всичко по-долу е редактируемо — печата се каквото виждаш. „Брой етикети" = колко еднакви етикета да излязат за реда.</p>
+    <div class="erp-toolbar" style="margin:0 0 6px">
+      <label class="erp-inline">Клиент <input type="text" id="plm-client" value="${escapeAttr(en ? packEnText(o.clientName || "") : (o.clientName || ""))}" style="min-width:220px" /></label>
+      <label class="erp-inline">${en ? "Order" : "Заявка"} № <input type="text" id="plm-order" value="${escapeAttr(String(o.clientNo || o.ourNo || ""))}" style="width:120px" /></label>
+    </div>
+    <table class="report-table erp-table"><thead><tr><th>Код</th><th>Име на етикета</th><th>Страна</th><th class="num">Бройка</th><th class="num">Брой етикети</th></tr></thead>
+      <tbody>${rows.map((r, i) => `<tr data-i="${i}">
+        <td><input type="text" class="plm-code" value="${escapeAttr(r.code)}" style="width:90px" /></td>
+        <td><input type="text" class="plm-name" value="${escapeAttr(r.name)}" style="min-width:240px;width:100%" /></td>
+        <td><input type="text" class="plm-side" value="${escapeAttr(r.side)}" placeholder="—" style="width:90px" title="ЛЕВИ / ДЕСНИ / LEFT / RIGHT или празно" /></td>
+        <td class="num"><input type="number" class="plm-qty" step="any" min="0" value="${escapeAttr(String(r.qty))}" style="width:86px" /></td>
+        <td class="num"><input type="number" class="plm-n" step="1" min="1" value="${escapeAttr(String(r.n))}" style="width:70px" /></td>
+      </tr>`).join("")}</tbody></table>
+    <div class="erp-dialog-actions"><button class="btn" id="plm-cancel">Отказ</button><button class="btn btn-primary" id="plm-print">🖨 Печатай</button></div>`);
+  wrap.querySelector(".erp-dialog-box").classList.add("erp-dialog-wide");
+  wrap.querySelector("#plm-cancel").addEventListener("click", close);
+  wrap.querySelector("#plm-print").addEventListener("click", () => {
+    const client = wrap.querySelector("#plm-client").value.trim();
+    const orderNo = wrap.querySelector("#plm-order").value.trim();
+    const labels = [];
+    let meta = null;
+    wrap.querySelectorAll("tbody tr").forEach(tr => {
+      const code = tr.querySelector(".plm-code").value.trim();
+      const name = tr.querySelector(".plm-name").value.trim();
+      const side = tr.querySelector(".plm-side").value.trim();
+      const qty = erpToNum(tr.querySelector(".plm-qty").value) || 0;
+      const n = Math.max(0, Math.round(erpToNum(tr.querySelector(".plm-n").value) || 0));
+      for (let k = 0; k < n; k++) labels.push({ side, qty, code, name });
+      if (!meta && n > 0) meta = { code, name };
+    });
+    if (!labels.length) { alert("Няма нито един етикет за печат (виж „Брой етикети“)."); return; }
+    packLabelsWindow(labels, { en, client, orderNo });
+    close();
+  });
+}
+
+/* Общият печатен прозорец: списък етикети (всеки със свои код/име/страна/бройка). */
+function packLabelsWindow(labels, d) {
+  const w = window.open("", "_blank");
+  if (!w) { alert("Изскачащият прозорец е блокиран. Разреши popup за този сайт и опитай пак."); return; }
+  const one = L => `<div class="lab">
+    <div class="l-client">${escapeHtml(d.client)}</div>
+    <div class="l-name"><b>${escapeHtml(L.code)}</b> ${escapeHtml(L.name)}</div>
+    ${L.side ? `<div class="l-side">${escapeHtml(L.side)}</div>` : ""}
+    <div class="l-qty">${d.en ? "QTY" : "БРОЙ"}: <b>${erpNum(L.qty)}</b> ${d.en ? "pcs" : "бр."}</div>
+    <div class="l-foot">${d.en ? "Order" : "Заявка"} ${escapeHtml(d.orderNo)} · DANKO SYSTEMS</div>
+  </div>`;
+  w.document.write(`<!doctype html><html lang="bg"><head><meta charset="utf-8"><title>Етикети</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; }
+    @page { size: ${PACK_LABEL_W}mm ${PACK_LABEL_H}mm; margin: 0; }
+    body { font-family: Arial, "DejaVu Sans", sans-serif; color: #000; }
+    .lab { width: ${PACK_LABEL_W}mm; height: ${PACK_LABEL_H}mm; padding: 4mm 5mm; page-break-after: always;
+      display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
+    .l-client { font-size: 14pt; font-weight: 700; }
+    .l-name { font-size: 12pt; }
+    .l-side { font-size: 26pt; font-weight: 800; text-align: center; letter-spacing: 2px; }
+    .l-qty { font-size: 18pt; text-align: center; }
+    .l-foot { font-size: 8pt; color: #333; display: flex; justify-content: space-between; }
+    .noprint { padding: 10px; background: #f1f5f9; font-size: 14px; }
+    .noprint button { background: #1d4ed8; color: #fff; border: 0; padding: 8px 18px; border-radius: 8px; font-size: 14px; cursor: pointer; }
+    @media print { .noprint { display: none; } }
+  </style></head><body>
+    <div class="noprint"><button onclick="window.print()">🖨 Печат (${labels.length} етикета)</button>
+      Избери <b>Godex принтера</b>. ${PACK_LABEL_W}×${PACK_LABEL_H} мм — временен дизайн.</div>
+    ${labels.map(one).join("")}
   </body></html>`);
   w.document.close();
   w.focus();
