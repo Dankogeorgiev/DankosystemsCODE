@@ -241,7 +241,7 @@ async function erpRenderPriceLists() {
       if (r) await sb.from("app_config").upsert({ id: "pricelist_backfill", data: { done: true, at: new Date().toISOString(), ...r }, updated_at: new Date().toISOString() });
     }
   } catch (e) { /* при грешка ще опита при следващо отваряне */ }
-  // Дошли от „💲 Ценова листа" във формата на заявка → отваряме клиента направо.
+  // Дошли от „💲 Ценова листа“ във формата на заявка → отваряме клиента направо.
   if (PL_PENDING) { const nm = PL_PENDING; PL_PENDING = ""; ci.value = nm; erpPLPickClient(nm, clients); }
 }
 
@@ -338,7 +338,7 @@ function erpPLRenderGrid() {
         </tr>`; }).join("") || `<tr><td colspan="7" class="report-empty">Няма продукти в листата. Добави с „+ Добави продукт" или импортирай Excel.</td></tr>`}
       </tbody>
     </table>
-    <p class="hint">Всички цени са в EUR без ДДС. За наливане наведнъж: свали Excel, попълни и импортирай (съвпадение по Код). Новите цени се пазят с „💾 Запази листата" и влизат в сила автоматично от избраната дата.</p>`;
+    <p class="hint">Всички цени са в EUR без ДДС. За наливане наведнъж: свали Excel, попълни и импортирай (съвпадение по Код). Новите цени се пазят с „💾 Запази листата“ и влизат в сила автоматично от избраната дата.</p>`;
 
   uiSearchEnter(host.querySelector("#pl-q"), val => { erpPLCollect(); PL_TERM = val; erpPLRenderGrid(); const q = document.getElementById("pl-q"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } });
   host.querySelector("#pl-add").addEventListener("click", () => { erpPLCollect(); erpPLAddProduct(); });
