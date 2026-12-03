@@ -601,7 +601,7 @@ async function erpPackOrderOpen(orderId, moreIds) {
             <option value="0">—</option>
             ${Array.from({ length: Math.max(rideMax, 1) }, (_, k) => `<option value="${k + 1}" ${st.rideOn === k + 1 ? "selected" : ""}>🚛 върху палет ${k + 1}</option>`).join("")}
           </select></td>
-          <td class="num"><b>${c.boxes || "—"}</b>${c.boxes > 1 && c.bdText ? `<br><span class="erp-muted" style="white-space:nowrap">${c.bdText}</span>` : ""}</td>
+          <td class="num"><b>${c.boxes || "—"}</b>${c.boxes > 1 && c.bdText ? `<br><span class="erp-muted" style="white-space:nowrap">${c.bdText}</span>` : ""}${c.boxes > 0 ? `<br><button type="button" class="btn btn-small pko-label" data-i="${i}" title="Етикети за опаковките на този ред — по един на кашон/връзка/плик, с бройката в него (при к-та ×2: ЛЕВИ/ДЕСНИ). За чуждестранни клиенти — на английски, с името от Packing list. Печата се на Godex принтера през драйвера му.">🏷 Етикети (${c.boxes})</button>` : ""}</td>
           <td class="num" style="white-space:nowrap;font-size:12px">${st.rideOn ? `<span class="erp-muted" title="качват се върху палет ${st.rideOn}">🚛 палет ${st.rideOn}</span>` : (palNames(st) ? `<span title="по плана долу${c.pallets ? " · сметка: " + (Math.round(c.pallets * 100) / 100) + " палета" : ""}">${palNames(st)}</span>` : (c.pallets ? (Math.round(c.pallets * 100) / 100) : "—"))}</td>
           <td class="num">${c.netKg || "—"}</td>
         </tr>`; }).join("")}</tbody>
@@ -692,6 +692,11 @@ async function erpPackOrderOpen(orderId, moreIds) {
       }
     }));
     v.querySelectorAll(".pko-qty,.pko-kg,.pko-box,.pko-perbox,.pko-addbox,.pko-perpal,.pko-unit,.pko-ride,.pko-split").forEach(el => el.addEventListener("change", () => { collect(); render(); }));
+    // 🏷 Етикети за опаковките на реда (Данко, 03.12.2026).
+    v.querySelectorAll(".pko-label").forEach(b => b.addEventListener("click", () => {
+      const st = states[Number(b.dataset.i)];
+      if (st) packLabelsPrint(o, st, calc(st));
+    }));
     const palkg = v.querySelector("#pko-palkg"); if (palkg) palkg.addEventListener("change", () => { collect(); render(); });
     v.querySelector("#pko-save").addEventListener("click", async () => {
       collect();
@@ -1797,4 +1802,79 @@ function packBodyPallets(o, rows, P) {
 function packPrintPallets(o, rows, P) {
   const r = packBodyPalletsFinal(o, rows, P);
   invPrintWindow(r.win + (o.ourNo || ""), r.body, r.en ? "en" : "bg", { noLogo: true, noMade: true });
+}
+
+/* ---------- 🏷 ЕТИКЕТИ ЗА ОПАКОВКИТЕ (Данко, 03.12.2026) ----------
+   По един етикет на ВСЯКА опаковка (кашон/връзка/плик) от реда, с бройката
+   в нея: „4×30 + 1×20" = 4 етикета по 30 + 1 етикет с 20. При „к-та ×2"
+   всеки етикет носи ЛЕВИ или ДЕСНИ. Чуждестранен клиент (име на латиница,
+   както при Палетния опис) → етикетът е на АНГЛИЙСКИ, името на артикула —
+   същото като в Packing list (packEnRowName). Печат: на Godex принтера
+   през Windows драйвера му (избира се в прозореца за печат).
+   ДИЗАЙНЪТ И РАЗМЕРЪТ по-долу са ВРЕМЕННИ — чакат точните от Данко
+   (GoLabel .ezpx дизайна); сменя се само packLabelHtml + размерите. */
+let PACK_LABEL_W = 100, PACK_LABEL_H = 60;   // мм — временно, до точния размер
+
+// Списъкът етикети за един ред: [{ side, qty }] — по един на опаковка.
+function packLabelsFor(st, c, en) {
+  const bd = packBoxBreakdown(st.qty, c.perBox);
+  if (!bd.boxes) return [];
+  const sides = (Number(st.unitMult) || 1) === 2 ? (en ? ["LEFT", "RIGHT"] : ["ЛЕВИ", "ДЕСНИ"]) : [""];
+  const out = [];
+  sides.forEach(side => {
+    for (let k = 0; k < bd.full; k++) out.push({ side, qty: packNum(c.perBox) });
+    if (bd.rest > 0) out.push({ side, qty: bd.rest });
+  });
+  return out;
+}
+
+// ВРЕМЕННИЯТ изглед на един етикет — сменя се 1:1 с дизайна от GoLabel.
+function packLabelHtml(L, d) {
+  return `<div class="lab">
+    <div class="l-client">${escapeHtml(d.client)}</div>
+    <div class="l-name"><b>${escapeHtml(d.code)}</b> ${escapeHtml(d.name)}</div>
+    ${L.side ? `<div class="l-side">${escapeHtml(L.side)}</div>` : ""}
+    <div class="l-qty">${d.en ? "QTY" : "БРОЙ"}: <b>${erpNum(L.qty)}</b> ${d.en ? "pcs" : "бр."}</div>
+    <div class="l-foot">${d.en ? "Order" : "Заявка"} ${escapeHtml(d.orderNo)} · DANKO SYSTEMS</div>
+  </div>`;
+}
+
+function packLabelsPrint(o, st, c) {
+  const en = !/[А-Яа-я]/.test(String(o.clientName || "").trim());   // както Палетния опис
+  const labels = packLabelsFor(st, c, en);
+  if (!labels.length) { alert("Редът още няма сметнати опаковки — попълни „брой в опаковка“."); return; }
+  const d = {
+    en,
+    client: en ? packEnText(o.clientName || "") : (o.clientName || ""),
+    code: st.code || "",
+    name: en ? packEnRowName(st) : (st.name || ""),
+    orderNo: String(o.clientNo || o.ourNo || ""),
+  };
+  const w = window.open("", "_blank");
+  if (!w) { alert("Изскачащият прозорец е блокиран. Разреши popup за този сайт и опитай пак."); return; }
+  w.document.write(`<!doctype html><html lang="bg"><head><meta charset="utf-8"><title>Етикети ${escapeHtml(st.code || "")}</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; }
+    @page { size: ${PACK_LABEL_W}mm ${PACK_LABEL_H}mm; margin: 0; }
+    body { font-family: Arial, "DejaVu Sans", sans-serif; color: #000; }
+    .lab { width: ${PACK_LABEL_W}mm; height: ${PACK_LABEL_H}mm; padding: 4mm 5mm; page-break-after: always;
+      display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
+    .l-client { font-size: 14pt; font-weight: 700; }
+    .l-name { font-size: 12pt; }
+    .l-side { font-size: 26pt; font-weight: 800; text-align: center; letter-spacing: 2px; }
+    .l-qty { font-size: 18pt; text-align: center; }
+    .l-foot { font-size: 8pt; color: #333; display: flex; justify-content: space-between; }
+    .noprint { padding: 10px; background: #f1f5f9; font-size: 14px; }
+    .noprint button { background: #1d4ed8; color: #fff; border: 0; padding: 8px 18px; border-radius: 8px; font-size: 14px; cursor: pointer; }
+    @media print { .noprint { display: none; } }
+  </style></head><body>
+    <div class="noprint">
+      <button onclick="window.print()">🖨 Печат (${labels.length} етикета)</button>
+      Избери <b>Godex принтера</b> в прозореца за печат. Размер: ${PACK_LABEL_W}×${PACK_LABEL_H} мм —
+      <b>временен дизайн</b>, точният идва от GoLabel макета.
+    </div>
+    ${labels.map(L => packLabelHtml(L, d)).join("")}
+  </body></html>`);
+  w.document.close();
+  w.focus();
 }
