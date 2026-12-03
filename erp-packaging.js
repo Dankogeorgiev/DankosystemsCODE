@@ -113,6 +113,7 @@ async function erpRenderPackaging() {
       <b>🎁 Опаковки</b>
       <span class="erp-muted" style="font-size:12px">описи, спецификации и опаковъчната верига</span>
       <span class="spacer"></span>
+      <button class="btn btn-small" id="pack-label-any" title="Етикет за ПРОИЗВОЛЕН продукт: избираш от всички продукти (търсене по код/име), данните се зареждат и всичко се коригира ръчно преди печата на Godex принтера">🏷 Принтирай етикет</button>
       <button class="btn btn-small btn-primary" id="pack-ai-opis-top" title="Claude пише палетния опис в стила на старите описи на клиента (архива 2019 → днес)">🤖 Опис с AI</button>
     </div>
     <div id="pack-orders-box">${packOrdersListHtml()}</div>
@@ -144,6 +145,8 @@ async function erpRenderPackaging() {
   if (aiBtn) aiBtn.addEventListener("click", () => { if (typeof erpPalletAI === "function") erpPalletAI({}); });
   const aiTop = document.getElementById("pack-ai-opis-top");
   if (aiTop) aiTop.addEventListener("click", () => { if (typeof erpPalletAI === "function") erpPalletAI({}); });
+  const labAny = document.getElementById("pack-label-any");
+  if (labAny) labAny.addEventListener("click", packLabelPickProduct);
   // Опаковъчната верига: папки по клиент + отваряне в опаковъчния изглед.
   packOrdersWire();
   erpPackFillRows();
@@ -1979,4 +1982,47 @@ function packLabelsWindow(labels, d) {
   </body></html>`);
   w.document.close();
   w.focus();
+}
+
+/* ---------- 🏷 Етикет за ПРОИЗВОЛЕН продукт (Данко, 03.12.2026) ----------
+   От горната лента на Опаковки: избор от ВСИЧКИ продукти (търсене по код/име,
+   както в екрана Продукти), после познатият прозорец „Принтирай етикет" —
+   клиентът-собственик и данните от каталога Опаковки се зареждат, всичко се
+   коригира ръчно. */
+async function packLabelPickProduct() {
+  try { if (typeof erpEnsureLoaded === "function") await erpEnsureLoaded(); } catch (e) {}
+  const { wrap, close } = erpDialog(`
+    <h3>🏷 Принтирай етикет — избери продукт</h3>
+    <input type="search" id="plp-q" placeholder="🔎 търси код или име… (както в Продукти)" autocomplete="off" />
+    <div id="plp-list" class="erp-lp-list" style="max-height:52vh;overflow:auto"></div>
+    <div class="erp-dialog-actions"><button class="btn" id="plp-cancel">Затвори</button></div>`);
+  wrap.querySelector(".erp-dialog-box").classList.add("erp-dialog-wide");
+  wrap.querySelector("#plp-cancel").addEventListener("click", close);
+  const listEl = wrap.querySelector("#plp-list");
+  const render = q => {
+    q = (q || "").toLowerCase().trim();
+    let list = (ERP.products || []).slice();
+    if (q) list = list.filter(p => ((p.code || "") + " " + (p.name || "") + " " + (p.owner_client || "")).toLowerCase().includes(q));
+    list.sort((a, b) => String(a.code || "").localeCompare(String(b.code || ""), "bg", { numeric: true }));
+    listEl.innerHTML = list.slice(0, 80).map(p =>
+      `<button type="button" class="erp-lp-item" data-id="${p.id}"><b>${escapeHtml(p.code || "")}</b> ${escapeHtml(p.name || "")}${p.owner_client ? ` <span class="erp-muted">· ${escapeHtml(p.owner_client)}</span>` : ""}</button>`).join("")
+      || `<p class="report-empty">Няма съвпадения.</p>`;
+    listEl.querySelectorAll(".erp-lp-item").forEach(b => b.addEventListener("click", () => {
+      const p = ERP.prodById[Number(b.dataset.id)];
+      if (!p) return;
+      close();
+      const clientName = String(p.owner_client || "").trim();
+      const spec = (typeof erpPackFind === "function") ? erpPackFind(p.code, clientName) : null;
+      const st = {
+        code: p.code || "", name: p.name || "",
+        enAlt: String((spec && spec.clientProductName) || "").trim(),
+        qty: (spec && packNum(spec.piecesPerBox)) || "",
+        unitMult: (spec && Number(spec.unitMult)) || 1,
+      };
+      const c = { perBox: (spec && packNum(spec.piecesPerBox)) || 0, boxes: 1 };
+      packLabelManualDialog({ clientName, ourNo: "", clientNo: "" }, [{ st, c }]);
+    }));
+  };
+  render("");
+  wrap.querySelector("#plp-q").addEventListener("input", e => render(e.target.value));
 }
