@@ -2026,7 +2026,7 @@ function packLabelsWindow(labels, d) {
     <div class="noprint"><button id="dolabel-print">🖨 Печат (${labels.length} етикета)</button>
       ✏ <b>Цъкни върху текст</b>, за да го поправиш — печата се каквото виждаш.
       <div style="margin-top:6px;font-size:12.5px;line-height:1.6">⚙ <b>Настройки за точен печат</b> (един път):
-        в прозореца за печат → Още настройки: <b>Полета: Няма</b> · <b>Горен/долен колонтитул: ИЗКЛ.</b> (маха „:blank") · Мащаб 100.
+        в прозореца за печат → Още настройки: <b>Полета: Няма</b> · <b>Горен/долен колонтитул: ИЗКЛ.</b> (маха „:blank“) · Мащаб 100.
         В Godex драйвера (Printing Preferences): етикет <b>${PACK_LABEL_W}×${PACK_LABEL_H} мм</b>, междина (Gap) <b>${PACK_LABEL_GAP} мм</b> —
         така принтерът се наглася на всеки етикет по сензора и грешка НЕ се натрупва.</div></div>
     <script>
