@@ -1978,20 +1978,24 @@ function packLabelsWindow(labels, d) {
   if (!w) { alert("Изскачащият прозорец е блокиран. Разреши popup за този сайт и опитай пак."); return; }
   // Абсолютен адрес на логото — прозорецът е about:blank и не вижда относителни пътища.
   let base = ""; try { base = new URL(".", location.href).href; } catch (e) {}
-  // Долу: НАШИЯТ № и — ако има — клиентският, с наклонена черта (Данко, 04.12.2026):
-  // „Заявка 350 / PO-777“.
-  const ordTxt = d.ourNo
-    ? (d.en ? "Order " : "Заявка ") + d.ourNo + (d.clientNo ? " / " + d.clientNo : "")
-    : (d.clientNo ? (d.en ? "Order " : "Заявка ") + d.clientNo : "");
+  // Долу: наш № / клиентски № / НАШИЯТ КОД — на един ред с наклонени черти
+  // (Данко, 04.12.2026): „Заявка 350 / PO-777 / 101133“.
+  const ordTxt = L => {
+    const parts = [];
+    if (d.ourNo) parts.push((d.en ? "Order " : "Заявка ") + d.ourNo);
+    else if (d.clientNo) parts.push((d.en ? "Order " : "Заявка ") + d.clientNo);
+    if (d.ourNo && d.clientNo) parts.push(d.clientNo);
+    if (L.code) parts.push(L.code);
+    return parts.join(" / ");
+  };
   // Името на клиента НЕ се печата на етикета (Данко, 04.12.2026) — полето
   // „Клиент“ в диалога остава само за езика и паметта.
   const one = L => `<div class="lab">
     <div class="l-top"><img class="l-logo" src="${escapeAttr(base)}logo.png" alt="DankoSystems"></div>
-    ${L.code ? `<div class="l-code">${escapeHtml(L.code)}</div>` : ""}
     <div class="l-name">${escapeHtml(L.name)}</div>
     ${L.side ? `<div class="l-side">${escapeHtml(L.side)}</div>` : ""}
     <div class="l-qty"><b>${erpNum(L.qty)}</b> ${d.en ? "pcs" : "бр."}</div>
-    ${ordTxt ? `<div class="l-foot">${escapeHtml(ordTxt)}</div>` : ""}
+    ${ordTxt(L) ? `<div class="l-foot">${escapeHtml(ordTxt(L))}</div>` : ""}
   </div>`;
   w.document.write(`<!doctype html><html lang="bg"><head><meta charset="utf-8"><title>Етикети</title>
   <style>
@@ -2002,7 +2006,6 @@ function packLabelsWindow(labels, d) {
       display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
     .l-top { height: 8mm; }
     .l-logo { height: 8mm; max-width: 58%; object-fit: contain; }
-    .l-code { font-size: 9pt; color: #222; }
     .l-name { font-size: 16pt; font-weight: 800; line-height: 1.12; }
     .l-side { font-size: 17pt; font-weight: 800; text-align: center; letter-spacing: 2px; }
     .l-qty { font-size: 19pt; font-weight: 800; text-align: center; }
