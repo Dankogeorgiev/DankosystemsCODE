@@ -1979,12 +1979,12 @@ function packLabelsWindow(labels, d) {
   // Абсолютен адрес на логото — прозорецът е about:blank и не вижда относителни пътища.
   let base = ""; try { base = new URL(".", location.href).href; } catch (e) {}
   // Долу: НАШИЯТ № и — ако има — клиентският, с наклонена черта (Данко, 04.12.2026):
-  // „Заявка 350 / PO-777".
+  // „Заявка 350 / PO-777“.
   const ordTxt = d.ourNo
     ? (d.en ? "Order " : "Заявка ") + d.ourNo + (d.clientNo ? " / " + d.clientNo : "")
     : (d.clientNo ? (d.en ? "Order " : "Заявка ") + d.clientNo : "");
   // Името на клиента НЕ се печата на етикета (Данко, 04.12.2026) — полето
-  // „Клиент" в диалога остава само за езика и паметта.
+  // „Клиент“ в диалога остава само за езика и паметта.
   const one = L => `<div class="lab">
     <div class="l-top"><img class="l-logo" src="${escapeAttr(base)}logo.png" alt="DankoSystems"></div>
     ${L.code ? `<div class="l-code">${escapeHtml(L.code)}</div>` : ""}
