@@ -1990,8 +1990,10 @@ function packLabelsWindow(labels, d) {
   };
   // Името на клиента НЕ се печата на етикета (Данко, 04.12.2026) — полето
   // „Клиент“ в диалога остава само за езика и паметта.
-  const one = L => `<div class="lab">
-    <div class="l-top"><img class="l-logo" src="${escapeAttr(base)}logo.png" alt="DankoSystems"></div>
+  // Етикетното лого (контурното, label-logo.png) — НЕ синьото от документите.
+  // contenteditable: всеки текст се поправя ръчно направо тук, преди печата.
+  const one = L => `<div class="lab" contenteditable="true" spellcheck="false">
+    <div class="l-top" contenteditable="false"><img class="l-logo" src="${escapeAttr(base)}label-logo.png" alt="DankoSystems"></div>
     <div class="l-name">${escapeHtml(L.name)}</div>
     ${L.side ? `<div class="l-side">${escapeHtml(L.side)}</div>` : ""}
     <div class="l-qty"><b>${erpNum(L.qty)}</b> ${d.en ? "pcs" : "бр."}</div>
@@ -2004,8 +2006,10 @@ function packLabelsWindow(labels, d) {
     body { font-family: Arial, "DejaVu Sans", sans-serif; color: #000; }
     .lab { width: ${PACK_LABEL_W}mm; height: ${PACK_LABEL_H}mm; padding: 2.5mm 3mm; page-break-after: always;
       display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
-    .l-top { height: 8mm; }
-    .l-logo { height: 8mm; max-width: 58%; object-fit: contain; }
+    .l-top { height: 10mm; }
+    .l-logo { height: 10mm; max-width: 72%; object-fit: contain; }
+    .lab:focus-within, .lab:hover { outline: 1px dashed #93c5fd; outline-offset: -1px; }
+    @media print { .lab { outline: none !important; } }
     .l-name { font-size: 16pt; font-weight: 800; line-height: 1.12; }
     .l-side { font-size: 17pt; font-weight: 800; text-align: center; letter-spacing: 2px; }
     .l-qty { font-size: 19pt; font-weight: 800; text-align: center; }
@@ -2015,7 +2019,8 @@ function packLabelsWindow(labels, d) {
     @media print { .noprint { display: none; } }
   </style></head><body>
     <div class="noprint"><button onclick="window.print()">🖨 Печат (${labels.length} етикета)</button>
-      Избери <b>Godex принтера</b>. Етикет ${PACK_LABEL_W}×${PACK_LABEL_H} мм — подредбата чака финалния макет.</div>
+      Избери <b>Godex принтера</b>. Етикет ${PACK_LABEL_W}×${PACK_LABEL_H} мм.
+      ✏ <b>Цъкни върху който и да е текст</b> на етикета, за да го поправиш ръчно — печата се каквото виждаш.</div>
     ${labels.map(one).join("")}
   </body></html>`);
   w.document.close();
