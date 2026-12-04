@@ -1853,6 +1853,7 @@ function packLabelsPrint(o, st, c) {
   packLabelsWindow(labels, {
     en,
     client: en ? packEnText(o.clientName || "") : (o.clientName || ""),
+    clientKey: o.clientName || "",
     ourNo: String(o.ourNo || ""),
     clientNo: String(o.clientNo || ""),
   });
@@ -1905,6 +1906,31 @@ async function packLabelQRemember(entries) {
     if (changed) await sb.from("app_config").upsert({ id: "pack_label_qty", data: { map: PACK_LABELQ }, updated_at: new Date().toISOString() });
   } catch (e) { console.warn("памет на етикетите:", e); }
 }
+
+/* Клиенти БЕЗ лого на етикета (Данко, 04.12.2026 — някои клиенти не искат
+   нашето лого на своите етикети). Управлява се с отметката „Лого на етикета“
+   в печатния прозорец — свалиш ли я, изборът СЕ ЗАПОМНЯ за клиента
+   (app_config pack_label_nologo) и следващите му етикети излизат без лого. */
+let PACK_LABEL_NOLOGO = null;
+async function packLabelNoLogoLoad() {
+  if (PACK_LABEL_NOLOGO) return PACK_LABEL_NOLOGO;
+  try {
+    const { data } = await sb.from("app_config").select("data").eq("id", "pack_label_nologo").maybeSingle();
+    PACK_LABEL_NOLOGO = (data && data.data && data.data.map) || {};
+  } catch (e) { PACK_LABEL_NOLOGO = {}; }
+  return PACK_LABEL_NOLOGO;
+}
+async function packLabelNoLogoSet(clientName, noLogo) {
+  const k = packNorm(clientName);
+  if (!k) return;
+  try {
+    await packLabelNoLogoLoad();
+    if (!!PACK_LABEL_NOLOGO[k] === !!noLogo) return;
+    if (noLogo) PACK_LABEL_NOLOGO[k] = true; else delete PACK_LABEL_NOLOGO[k];
+    await sb.from("app_config").upsert({ id: "pack_label_nologo", data: { map: PACK_LABEL_NOLOGO }, updated_at: new Date().toISOString() });
+  } catch (e) { console.warn("настройка без лого:", e); }
+}
+window.packLabelNoLogoSet = packLabelNoLogoSet;   // вика се от печатния прозорец (opener)
 
 async function packLabelManualDialog(o, items) {
   const en = !/[А-Яа-я]/.test(String(o.clientName || "").trim());
@@ -1968,7 +1994,7 @@ async function packLabelManualDialog(o, items) {
       if (code && qty > 0) mem.push({ code, clientName: o.clientName || "", qty, name });
     });
     packLabelQRemember(mem);
-    packLabelsWindow(labels, { en, client, ourNo, clientNo });
+    packLabelsWindow(labels, { en, client, clientKey: o.clientName || client, ourNo, clientNo });
     close();
   });
 }
@@ -1980,8 +2006,15 @@ async function packLabelManualDialog(o, items) {
 function packLabelsWindow(labels, d) {
   const w = window.open("", "_blank");
   if (!w) { alert("Изскачащият прозорец е блокиран. Разреши popup за този сайт и опитай пак."); return; }
-  // Абсолютен адрес на логото — прозорецът е about:blank и не вижда относителни пътища.
-  let base = ""; try { base = new URL(".", location.href).href; } catch (e) {}
+  // Прозорецът е отворен ВЕДНАГА (срещу popup блокера); съдържанието идва
+  // след като се зареди настройката „без лого“ за клиента.
+  packLabelNoLogoLoad().catch(() => ({})).then(map => {
+    const noLogo = !!(map && map[packNorm(d.clientKey || "")]);
+    packLabelsFill(w, labels, d, noLogo);
+  });
+}
+
+function packLabelsFill(w, labels, d, noLogo) {
   // Долу: наш № / клиентски № / НАШИЯТ КОД — на един ред с наклонени черти
   // (Данко, 04.12.2026): „Заявка 350 / PO-777 / 101133“.
   const ordTxt = L => {
@@ -2022,6 +2055,10 @@ function packLabelsWindow(labels, d) {
     .lab:last-child { page-break-after: auto; }   /* без празна последна страница */
     .l-top { height: 9mm; margin-bottom: 4mm; }
     .l-logo { height: 9mm; max-width: 74%; }
+    /* Клиент без наше лого (напр. не го желае на етикетите си): логото се
+       маха, а съдържанието слиза малко по-надолу, за да стои центрирано. */
+    body.nologo .l-top { display: none; }
+    body.nologo .lab { padding-top: 10mm; }
     .lab:focus-within, .lab:hover { outline: 1px dashed #93c5fd; outline-offset: -1px; }
     @media print { .lab { outline: none !important; } }
     .l-name { font-size: 17pt; font-weight: 800; line-height: 1.08; margin: 1mm 0; }
@@ -2031,8 +2068,9 @@ function packLabelsWindow(labels, d) {
     .noprint { padding: 10px; background: #f1f5f9; font-size: 14px; }
     .noprint button { background: #1d4ed8; color: #fff; border: 0; padding: 8px 18px; border-radius: 8px; font-size: 14px; cursor: pointer; }
     @media print { .noprint { display: none; } }
-  </style></head><body>
+  </style></head><body${noLogo ? ' class="nologo"' : ""}>
     <div class="noprint"><button id="dolabel-print">🖨 Печат (${labels.length} етикета)</button>
+      <label style="margin-left:8px;white-space:nowrap"><input type="checkbox" id="lab-logo"${noLogo ? "" : " checked"} /> лого на етикета <span style="color:#64748b">(запомня се за клиента)</span></label>
       ✏ <b>Цъкни върху текст</b>, за да го поправиш — печата се каквото виждаш.
       <div style="margin-top:6px;font-size:12.5px;line-height:1.6">⚙ <b>Настройки за точен печат</b> (един път):
         в прозореца за печат → Още настройки: <b>Полета: Няма</b> · <b>Горен/долен колонтитул: ИЗКЛ.</b> (маха „:blank“) · Мащаб 100.
@@ -2048,6 +2086,14 @@ function packLabelsWindow(labels, d) {
         var done = function () { if (--left <= 0) window.print(); };
         pending.forEach(function (i) { i.onload = done; i.onerror = done; });
         setTimeout(function () { if (left > 0) { left = 0; window.print(); } }, 3000);
+      });
+      // Отметката „лого на етикета“: показва/крие логото ВЕДНАГА и запомня
+      // избора за клиента (през отворилия прозорец — packLabelNoLogoSet).
+      document.getElementById("lab-logo").addEventListener("change", function () {
+        document.body.classList.toggle("nologo", !this.checked);
+        try {
+          if (window.opener && window.opener.packLabelNoLogoSet) window.opener.packLabelNoLogoSet(${JSON.stringify(String(d.clientKey || ""))}, !this.checked);
+        } catch (e) {}
       });
     <\/script>
     ${labels.map(one).join("")}
