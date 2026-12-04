@@ -1823,7 +1823,7 @@ function packPrintPallets(o, rows, P) {
    през Windows драйвера му (избира се в прозореца за печат).
    ДИЗАЙНЪТ И РАЗМЕРЪТ по-долу са ВРЕМЕННИ — чакат точните от Данко
    (GoLabel .ezpx дизайна); сменя се само packLabelHtml + размерите. */
-let PACK_LABEL_W = 100, PACK_LABEL_H = 60;   // мм — временно, до точния размер
+let PACK_LABEL_W = 74, PACK_LABEL_H = 58;   // мм — размерът на етикетите на Данко (04.12.2026)
 
 // Списъкът етикети за един ред: [{ side, qty }] — по един на опаковка.
 function packLabelsFor(st, c, en) {
@@ -1838,55 +1838,20 @@ function packLabelsFor(st, c, en) {
   return out;
 }
 
-// ВРЕМЕННИЯТ изглед на един етикет — сменя се 1:1 с дизайна от GoLabel.
-function packLabelHtml(L, d) {
-  return `<div class="lab">
-    <div class="l-client">${escapeHtml(d.client)}</div>
-    <div class="l-name"><b>${escapeHtml(d.code)}</b> ${escapeHtml(d.name)}</div>
-    ${L.side ? `<div class="l-side">${escapeHtml(L.side)}</div>` : ""}
-    <div class="l-qty">${d.en ? "QTY" : "БРОЙ"}: <b>${erpNum(L.qty)}</b> ${d.en ? "pcs" : "бр."}</div>
-    <div class="l-foot">${d.en ? "Order" : "Заявка"} ${escapeHtml(d.orderNo)} · DANKO SYSTEMS</div>
-  </div>`;
-}
-
+// Печатът от реда на опаковката — минава през ОБЩИЯ прозорец (дизайнът е
+// на едно място: packLabelsWindow).
 function packLabelsPrint(o, st, c) {
   const en = !/[А-Яа-я]/.test(String(o.clientName || "").trim());   // както Палетния опис
-  const labels = packLabelsFor(st, c, en);
+  const code = st.code || "";
+  const name = en ? packEnRowName(st) : (st.name || "");
+  const labels = packLabelsFor(st, c, en).map(L => ({ ...L, code, name }));
   if (!labels.length) { alert("Редът още няма сметнати опаковки — попълни „брой в опаковка“."); return; }
-  const d = {
+  packLabelsWindow(labels, {
     en,
     client: en ? packEnText(o.clientName || "") : (o.clientName || ""),
-    code: st.code || "",
-    name: en ? packEnRowName(st) : (st.name || ""),
-    orderNo: String(o.clientNo || o.ourNo || ""),
-  };
-  const w = window.open("", "_blank");
-  if (!w) { alert("Изскачащият прозорец е блокиран. Разреши popup за този сайт и опитай пак."); return; }
-  w.document.write(`<!doctype html><html lang="bg"><head><meta charset="utf-8"><title>Етикети ${escapeHtml(st.code || "")}</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; }
-    @page { size: ${PACK_LABEL_W}mm ${PACK_LABEL_H}mm; margin: 0; }
-    body { font-family: Arial, "DejaVu Sans", sans-serif; color: #000; }
-    .lab { width: ${PACK_LABEL_W}mm; height: ${PACK_LABEL_H}mm; padding: 4mm 5mm; page-break-after: always;
-      display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
-    .l-client { font-size: 14pt; font-weight: 700; }
-    .l-name { font-size: 12pt; }
-    .l-side { font-size: 26pt; font-weight: 800; text-align: center; letter-spacing: 2px; }
-    .l-qty { font-size: 18pt; text-align: center; }
-    .l-foot { font-size: 8pt; color: #333; display: flex; justify-content: space-between; }
-    .noprint { padding: 10px; background: #f1f5f9; font-size: 14px; }
-    .noprint button { background: #1d4ed8; color: #fff; border: 0; padding: 8px 18px; border-radius: 8px; font-size: 14px; cursor: pointer; }
-    @media print { .noprint { display: none; } }
-  </style></head><body>
-    <div class="noprint">
-      <button onclick="window.print()">🖨 Печат (${labels.length} етикета)</button>
-      Избери <b>Godex принтера</b> в прозореца за печат. Размер: ${PACK_LABEL_W}×${PACK_LABEL_H} мм —
-      <b>временен дизайн</b>, точният идва от GoLabel макета.
-    </div>
-    ${labels.map(L => packLabelHtml(L, d)).join("")}
-  </body></html>`);
-  w.document.close();
-  w.focus();
+    ourNo: String(o.ourNo || ""),
+    clientNo: String(o.clientNo || ""),
+  });
 }
 
 /* ---------- 🏷 Принтирай етикет — РЪЧНИЯТ път (Данко, 03.12.2026) ----------
@@ -1897,10 +1862,11 @@ function packLabelsPrint(o, st, c) {
    БЕЛЕЖКА ЗА ОКОНЧАТЕЛНИЯ ДИЗАЙН (по Данко): на всеки етикет да се
    печатат НАШИЯТ № на поръчката И КЛИЕНТСКИЯТ № — да се включат в
    макета, когато дойде. */
-/* Паметта на ЕТИКЕТНИТЕ БРОЙКИ (Данко, 03.12.2026): както каталогът Опаковки
-   помни „брой в кашон", така и бройката, написана в етикетния диалог, се
-   запомня за продукта (по код + клиент, после само по код) и следващият
-   печат я зарежда сам. Пази се в app_config pack_label_qty. */
+/* Паметта на ЕТИКЕТИТЕ (Данко, 03–04.12.2026): всяка РЪЧНА корекция в
+   етикетния диалог — бройка И име — се запомня за продукта (по код + клиент,
+   после само по код). Следващият етикет зарежда ПОСЛЕДНАТА ръчна корекция,
+   за да са етикетите винаги еднакви. Пази се в app_config pack_label_qty
+   (старите записи са само число-бройка — четат се и те). */
 let PACK_LABELQ = null;
 async function packLabelQLoad() {
   if (PACK_LABELQ) return PACK_LABELQ;
@@ -1911,22 +1877,29 @@ async function packLabelQLoad() {
   return PACK_LABELQ;
 }
 function packLabelQGet(code, clientName) {
-  if (!PACK_LABELQ) return 0;
-  const c = packNorm(code); if (!c) return 0;
-  return packNum(PACK_LABELQ[c + "¦" + packNorm(clientName)]) || packNum(PACK_LABELQ[c + "¦"]) || 0;
+  if (!PACK_LABELQ) return null;
+  const c = packNorm(code); if (!c) return null;
+  const v = PACK_LABELQ[c + "¦" + packNorm(clientName)] != null ? PACK_LABELQ[c + "¦" + packNorm(clientName)] : PACK_LABELQ[c + "¦"];
+  if (v == null) return null;
+  if (typeof v === "object") return { qty: packNum(v.q) || 0, name: String(v.name || "") };
+  return { qty: packNum(v) || 0, name: "" };   // стар формат: само бройка
 }
 async function packLabelQRemember(entries) {
-  // entries: [{ code, clientName, qty }] — пише и двата ключа (с клиент и общия).
+  // entries: [{ code, clientName, qty, name }] — пише и двата ключа (с клиент и общия).
   try {
     await packLabelQLoad();
     let changed = false;
-    entries.forEach(({ code, clientName, qty }) => {
+    entries.forEach(({ code, clientName, qty, name }) => {
       const c = packNorm(code); const q = packNum(qty);
       if (!c || !(q > 0)) return;
-      [c + "¦" + packNorm(clientName), c + "¦"].forEach(k => { if (PACK_LABELQ[k] !== q) { PACK_LABELQ[k] = q; changed = true; } });
+      const val = { q, name: String(name || "").trim() };
+      [c + "¦" + packNorm(clientName), c + "¦"].forEach(k => {
+        const old = PACK_LABELQ[k];
+        if (!old || typeof old !== "object" || old.q !== val.q || (old.name || "") !== val.name) { PACK_LABELQ[k] = val; changed = true; }
+      });
     });
     if (changed) await sb.from("app_config").upsert({ id: "pack_label_qty", data: { map: PACK_LABELQ }, updated_at: new Date().toISOString() });
-  } catch (e) { console.warn("памет на етикетните бройки:", e); }
+  } catch (e) { console.warn("памет на етикетите:", e); }
 }
 
 async function packLabelManualDialog(o, items) {
@@ -1935,9 +1908,11 @@ async function packLabelManualDialog(o, items) {
   // Редове за редакция: при „к-та ×2“ — по един за ЛЕВИ и ДЕСНИ.
   const rows = [];
   items.forEach(({ st, c }) => {
-    const name = en ? packEnRowName(st) : (st.name || "");
-    const remembered = packLabelQGet(st.code, o.clientName);
-    const qty = packNum(c.perBox) > 0 ? packNum(c.perBox) : (remembered || packNum(st.qty) || "");
+    // ПОСЛЕДНАТА ръчна корекция печели (име и бройка) — етикетите да са
+    // винаги еднакви; без памет: името по правилата, бройката от опаковката.
+    const mem = packLabelQGet(st.code, o.clientName);
+    const name = (mem && mem.name) || (en ? packEnRowName(st) : (st.name || ""));
+    const qty = (mem && mem.qty > 0) ? mem.qty : (packNum(c.perBox) > 0 ? packNum(c.perBox) : (packNum(st.qty) || ""));
     const nLab = c.boxes || 1;
     if ((Number(st.unitMult) || 1) === 2) {
       const half = Math.max(1, Math.ceil(nLab / 2));
@@ -1950,7 +1925,8 @@ async function packLabelManualDialog(o, items) {
     <p class="hint" style="margin:0 0 8px">Всичко по-долу е редактируемо — печата се каквото виждаш. „Брой етикети" = колко еднакви етикета да излязат за реда.</p>
     <div class="erp-toolbar" style="margin:0 0 6px">
       <label class="erp-inline">Клиент <input type="text" id="plm-client" value="${escapeAttr(en ? packEnText(o.clientName || "") : (o.clientName || ""))}" style="min-width:220px" /></label>
-      <label class="erp-inline">${en ? "Order" : "Заявка"} № <input type="text" id="plm-order" value="${escapeAttr(String(o.clientNo || o.ourNo || ""))}" style="width:120px" /></label>
+      <label class="erp-inline">Наш № <input type="text" id="plm-ourno" value="${escapeAttr(String(o.ourNo || ""))}" style="width:90px" /></label>
+      <label class="erp-inline">Клиентски № <input type="text" id="plm-clino" value="${escapeAttr(String(o.clientNo || ""))}" style="width:120px" /></label>
     </div>
     <table class="report-table erp-table"><thead><tr><th>Код</th><th>Име на етикета</th><th>Страна</th><th class="num">Бройка</th><th class="num">Брой етикети</th></tr></thead>
       <tbody>${rows.map((r, i) => `<tr data-i="${i}">
@@ -1965,7 +1941,8 @@ async function packLabelManualDialog(o, items) {
   wrap.querySelector("#plm-cancel").addEventListener("click", close);
   wrap.querySelector("#plm-print").addEventListener("click", () => {
     const client = wrap.querySelector("#plm-client").value.trim();
-    const orderNo = wrap.querySelector("#plm-order").value.trim();
+    const ourNo = wrap.querySelector("#plm-ourno").value.trim();
+    const clientNo = wrap.querySelector("#plm-clino").value.trim();
     const labels = [];
     let meta = null;
     wrap.querySelectorAll("tbody tr").forEach(tr => {
@@ -1982,44 +1959,60 @@ async function packLabelManualDialog(o, items) {
     const mem = [];
     wrap.querySelectorAll("tbody tr").forEach(tr => {
       const code = tr.querySelector(".plm-code").value.trim();
+      const name = tr.querySelector(".plm-name").value.trim();
       const qty = erpToNum(tr.querySelector(".plm-qty").value) || 0;
-      if (code && qty > 0) mem.push({ code, clientName: o.clientName || "", qty });
+      if (code && qty > 0) mem.push({ code, clientName: o.clientName || "", qty, name });
     });
     packLabelQRemember(mem);
-    packLabelsWindow(labels, { en, client, orderNo });
+    packLabelsWindow(labels, { en, client, ourNo, clientNo });
     close();
   });
 }
 
-/* Общият печатен прозорец: списък етикети (всеки със свои код/име/страна/бройка). */
+/* ОБЩИЯТ печатен прозорец — ЕДИНСТВЕНОТО място с дизайна на етикета.
+   74×58 мм, логото на Данко Системс отгоре (както на реалните етикети),
+   долу НАШИЯТ № и КЛИЕНТСКИЯТ № на поръчката. Подредбата на останалото
+   е работна — чака финалния макет от GoLabel. */
 function packLabelsWindow(labels, d) {
   const w = window.open("", "_blank");
   if (!w) { alert("Изскачащият прозорец е блокиран. Разреши popup за този сайт и опитай пак."); return; }
+  // Абсолютен адрес на логото — прозорецът е about:blank и не вижда относителни пътища.
+  let base = ""; try { base = new URL(".", location.href).href; } catch (e) {}
+  // Долу: НАШИЯТ № и — ако има — клиентският, с наклонена черта (Данко, 04.12.2026):
+  // „Заявка 350 / PO-777".
+  const ordTxt = d.ourNo
+    ? (d.en ? "Order " : "Заявка ") + d.ourNo + (d.clientNo ? " / " + d.clientNo : "")
+    : (d.clientNo ? (d.en ? "Order " : "Заявка ") + d.clientNo : "");
+  // Името на клиента НЕ се печата на етикета (Данко, 04.12.2026) — полето
+  // „Клиент" в диалога остава само за езика и паметта.
   const one = L => `<div class="lab">
-    <div class="l-client">${escapeHtml(d.client)}</div>
-    <div class="l-name"><b>${escapeHtml(L.code)}</b> ${escapeHtml(L.name)}</div>
+    <div class="l-top"><img class="l-logo" src="${escapeAttr(base)}logo.png" alt="DankoSystems"></div>
+    ${L.code ? `<div class="l-code">${escapeHtml(L.code)}</div>` : ""}
+    <div class="l-name">${escapeHtml(L.name)}</div>
     ${L.side ? `<div class="l-side">${escapeHtml(L.side)}</div>` : ""}
-    <div class="l-qty">${d.en ? "QTY" : "БРОЙ"}: <b>${erpNum(L.qty)}</b> ${d.en ? "pcs" : "бр."}</div>
-    <div class="l-foot">${d.en ? "Order" : "Заявка"} ${escapeHtml(d.orderNo)} · DANKO SYSTEMS</div>
+    <div class="l-qty"><b>${erpNum(L.qty)}</b> ${d.en ? "pcs" : "бр."}</div>
+    ${ordTxt ? `<div class="l-foot">${escapeHtml(ordTxt)}</div>` : ""}
   </div>`;
   w.document.write(`<!doctype html><html lang="bg"><head><meta charset="utf-8"><title>Етикети</title>
   <style>
     * { box-sizing: border-box; margin: 0; }
     @page { size: ${PACK_LABEL_W}mm ${PACK_LABEL_H}mm; margin: 0; }
     body { font-family: Arial, "DejaVu Sans", sans-serif; color: #000; }
-    .lab { width: ${PACK_LABEL_W}mm; height: ${PACK_LABEL_H}mm; padding: 4mm 5mm; page-break-after: always;
+    .lab { width: ${PACK_LABEL_W}mm; height: ${PACK_LABEL_H}mm; padding: 2.5mm 3mm; page-break-after: always;
       display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
-    .l-client { font-size: 14pt; font-weight: 700; }
-    .l-name { font-size: 12pt; }
-    .l-side { font-size: 26pt; font-weight: 800; text-align: center; letter-spacing: 2px; }
-    .l-qty { font-size: 18pt; text-align: center; }
-    .l-foot { font-size: 8pt; color: #333; display: flex; justify-content: space-between; }
+    .l-top { height: 8mm; }
+    .l-logo { height: 8mm; max-width: 58%; object-fit: contain; }
+    .l-code { font-size: 9pt; color: #222; }
+    .l-name { font-size: 16pt; font-weight: 800; line-height: 1.12; }
+    .l-side { font-size: 17pt; font-weight: 800; text-align: center; letter-spacing: 2px; }
+    .l-qty { font-size: 19pt; font-weight: 800; text-align: center; }
+    .l-foot { font-size: 9pt; color: #111; }
     .noprint { padding: 10px; background: #f1f5f9; font-size: 14px; }
     .noprint button { background: #1d4ed8; color: #fff; border: 0; padding: 8px 18px; border-radius: 8px; font-size: 14px; cursor: pointer; }
     @media print { .noprint { display: none; } }
   </style></head><body>
     <div class="noprint"><button onclick="window.print()">🖨 Печат (${labels.length} етикета)</button>
-      Избери <b>Godex принтера</b>. ${PACK_LABEL_W}×${PACK_LABEL_H} мм — временен дизайн.</div>
+      Избери <b>Godex принтера</b>. Етикет ${PACK_LABEL_W}×${PACK_LABEL_H} мм — подредбата чака финалния макет.</div>
     ${labels.map(one).join("")}
   </body></html>`);
   w.document.close();
