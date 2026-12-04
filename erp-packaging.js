@@ -1823,7 +1823,11 @@ function packPrintPallets(o, rows, P) {
    през Windows драйвера му (избира се в прозореца за печат).
    ДИЗАЙНЪТ И РАЗМЕРЪТ по-долу са ВРЕМЕННИ — чакат точните от Данко
    (GoLabel .ezpx дизайна); сменя се само packLabelHtml + размерите. */
-let PACK_LABEL_W = 74, PACK_LABEL_H = 58;   // мм — размерът на етикетите на Данко (04.12.2026)
+// Размерът на етикетите на Данко, мерен с шублер (04.12.2026): 73×58 мм,
+// междина между етикетите на ролката: 2.6 мм. Междината НЕ влиза в страницата —
+// Godex принтерът я прескача сам по сензора, стига В ДРАЙВЕРА да е зададено
+// етикет 73×58 с Gap 2.6 мм (иначе грешката се натрупва при много етикети).
+let PACK_LABEL_W = 73, PACK_LABEL_H = 58, PACK_LABEL_GAP = 2.6;
 
 // Списъкът етикети за един ред: [{ side, qty }] — по един на опаковка.
 function packLabelsFor(st, c, en) {
@@ -2019,9 +2023,24 @@ function packLabelsWindow(labels, d) {
     .noprint button { background: #1d4ed8; color: #fff; border: 0; padding: 8px 18px; border-radius: 8px; font-size: 14px; cursor: pointer; }
     @media print { .noprint { display: none; } }
   </style></head><body>
-    <div class="noprint"><button onclick="window.print()">🖨 Печат (${labels.length} етикета)</button>
-      Избери <b>Godex принтера</b>. Етикет ${PACK_LABEL_W}×${PACK_LABEL_H} мм.
-      ✏ <b>Цъкни върху който и да е текст</b> на етикета, за да го поправиш ръчно — печата се каквото виждаш.</div>
+    <div class="noprint"><button id="dolabel-print">🖨 Печат (${labels.length} етикета)</button>
+      ✏ <b>Цъкни върху текст</b>, за да го поправиш — печата се каквото виждаш.
+      <div style="margin-top:6px;font-size:12.5px;line-height:1.6">⚙ <b>Настройки за точен печат</b> (един път):
+        в прозореца за печат → Още настройки: <b>Полета: Няма</b> · <b>Горен/долен колонтитул: ИЗКЛ.</b> (маха „:blank") · Мащаб 100.
+        В Godex драйвера (Printing Preferences): етикет <b>${PACK_LABEL_W}×${PACK_LABEL_H} мм</b>, междина (Gap) <b>${PACK_LABEL_GAP} мм</b> —
+        така принтерът се наглася на всеки етикет по сензора и грешка НЕ се натрупва.</div></div>
+    <script>
+      // Печатът чака ЛОГОТО да се зареди — иначе излиза етикет без лого.
+      document.getElementById("dolabel-print").addEventListener("click", function () {
+        var imgs = Array.prototype.slice.call(document.images);
+        var pending = imgs.filter(function (i) { return !i.complete; });
+        if (!pending.length) { window.print(); return; }
+        var left = pending.length;
+        var done = function () { if (--left <= 0) window.print(); };
+        pending.forEach(function (i) { i.onload = done; i.onerror = done; });
+        setTimeout(function () { if (left > 0) { left = 0; window.print(); } }, 3000);
+      });
+    <\/script>
     ${labels.map(one).join("")}
   </body></html>`);
   w.document.close();
