@@ -2017,7 +2017,7 @@ function packLabelsWindow(labels, d) {
     body { font-family: Arial, "DejaVu Sans", sans-serif; color: #000; }
     /* ВСИЧКИ редове центрирани, СБИТИ (да се побира на 1 етикет = 1 страница;
        преливане правеше „страница 1/2" и разместваше ролката). */
-    .lab { width: ${PACK_LABEL_W}mm; height: ${PACK_LABEL_H}mm; padding: 1.5mm 2.5mm 1mm; page-break-after: always;
+    .lab { width: ${PACK_LABEL_W}mm; height: ${PACK_LABEL_H}mm; padding: 4.5mm 2.5mm 1mm; page-break-after: always;
       display: flex; flex-direction: column; overflow: hidden; text-align: center; }
     .lab:last-child { page-break-after: auto; }   /* без празна последна страница */
     .l-top { height: 9mm; margin-bottom: 1mm; }
@@ -2027,7 +2027,7 @@ function packLabelsWindow(labels, d) {
     .l-name { font-size: 14pt; font-weight: 800; line-height: 1.08; margin: 1mm 0; }
     .l-side { font-size: 15pt; font-weight: 800; letter-spacing: 2px; margin: 0.5mm 0; }
     .l-qty { font-size: 17pt; font-weight: 800; margin: 0.5mm 0; }
-    .l-foot { font-size: 9pt; color: #111; margin-top: auto; padding-bottom: 0.5mm; }
+    .l-foot { font-size: 9pt; color: #111; margin-top: 3mm; }   /* плътно под бройката, не на дъното */
     .noprint { padding: 10px; background: #f1f5f9; font-size: 14px; }
     .noprint button { background: #1d4ed8; color: #fff; border: 0; padding: 8px 18px; border-radius: 8px; font-size: 14px; cursor: pointer; }
     @media print { .noprint { display: none; } }
