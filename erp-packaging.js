@@ -2004,15 +2004,16 @@ function packLabelsWindow(labels, d) {
     * { box-sizing: border-box; margin: 0; }
     @page { size: ${PACK_LABEL_W}mm ${PACK_LABEL_H}mm; margin: 0; }
     body { font-family: Arial, "DejaVu Sans", sans-serif; color: #000; }
+    /* ВСИЧКИ редове на етикета са ЦЕНТРИРАНИ (Данко, 04.12.2026). */
     .lab { width: ${PACK_LABEL_W}mm; height: ${PACK_LABEL_H}mm; padding: 2.5mm 3mm; page-break-after: always;
-      display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
+      display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; text-align: center; }
     .l-top { height: 10mm; }
     .l-logo { height: 10mm; max-width: 72%; object-fit: contain; }
     .lab:focus-within, .lab:hover { outline: 1px dashed #93c5fd; outline-offset: -1px; }
     @media print { .lab { outline: none !important; } }
     .l-name { font-size: 16pt; font-weight: 800; line-height: 1.12; }
-    .l-side { font-size: 17pt; font-weight: 800; text-align: center; letter-spacing: 2px; }
-    .l-qty { font-size: 19pt; font-weight: 800; text-align: center; }
+    .l-side { font-size: 17pt; font-weight: 800; letter-spacing: 2px; }
+    .l-qty { font-size: 19pt; font-weight: 800; }
     .l-foot { font-size: 9pt; color: #111; }
     .noprint { padding: 10px; background: #f1f5f9; font-size: 14px; }
     .noprint button { background: #1d4ed8; color: #fff; border: 0; padding: 8px 18px; border-radius: 8px; font-size: 14px; cursor: pointer; }
