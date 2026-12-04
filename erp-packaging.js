@@ -2020,14 +2020,14 @@ function packLabelsWindow(labels, d) {
     .lab { width: ${PACK_LABEL_W}mm; height: ${PACK_LABEL_H}mm; padding: 4.5mm 2.5mm 1mm; page-break-after: always;
       display: flex; flex-direction: column; overflow: hidden; text-align: center; }
     .lab:last-child { page-break-after: auto; }   /* без празна последна страница */
-    .l-top { height: 9mm; margin-bottom: 1mm; }
+    .l-top { height: 9mm; margin-bottom: 4mm; }
     .l-logo { height: 9mm; max-width: 74%; }
     .lab:focus-within, .lab:hover { outline: 1px dashed #93c5fd; outline-offset: -1px; }
     @media print { .lab { outline: none !important; } }
-    .l-name { font-size: 14pt; font-weight: 800; line-height: 1.08; margin: 1mm 0; }
+    .l-name { font-size: 17pt; font-weight: 800; line-height: 1.08; margin: 1mm 0; }
     .l-side { font-size: 15pt; font-weight: 800; letter-spacing: 2px; margin: 0.5mm 0; }
     .l-qty { font-size: 17pt; font-weight: 800; margin: 0.5mm 0; }
-    .l-foot { font-size: 9pt; color: #111; margin-top: 3mm; }   /* плътно под бройката, не на дъното */
+    .l-foot { font-size: 9pt; color: #111; margin-top: 6mm; }
     .noprint { padding: 10px; background: #f1f5f9; font-size: 14px; }
     .noprint button { background: #1d4ed8; color: #fff; border: 0; padding: 8px 18px; border-radius: 8px; font-size: 14px; cursor: pointer; }
     @media print { .noprint { display: none; } }
