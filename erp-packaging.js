@@ -1994,10 +1994,17 @@ function packLabelsWindow(labels, d) {
   };
   // Името на клиента НЕ се печата на етикета (Данко, 04.12.2026) — полето
   // „Клиент“ в диалога остава само за езика и паметта.
-  // Етикетното лого (контурното, label-logo.png) — НЕ синьото от документите.
+  // Етикетното лого: рисувано НАПРАВО в етикета (SVG, контурният надпис в
+  // капсула) — няма файл за чакане, печата се ВИНАГИ, остро на термопринтер.
+  const logoSvg = `<svg class="l-logo" viewBox="0 0 360 64" xmlns="http://www.w3.org/2000/svg">
+    <rect x="3" y="3" width="354" height="58" rx="29" fill="none" stroke="#000" stroke-width="4"/>
+    <circle cx="31" cy="32" r="8" fill="none" stroke="#000" stroke-width="4"/>
+    <circle cx="329" cy="32" r="8" fill="none" stroke="#000" stroke-width="4"/>
+    <text x="180" y="45" text-anchor="middle" font-family="Arial, sans-serif" font-size="38" font-weight="900" letter-spacing="1" fill="#fff" stroke="#000" stroke-width="2.6" paint-order="stroke">DankoSystems</text>
+  </svg>`;
   // contenteditable: всеки текст се поправя ръчно направо тук, преди печата.
   const one = L => `<div class="lab" contenteditable="true" spellcheck="false">
-    <div class="l-top" contenteditable="false"><img class="l-logo" src="${escapeAttr(base)}label-logo.png" alt="DankoSystems"></div>
+    <div class="l-top" contenteditable="false">${logoSvg}</div>
     <div class="l-name">${escapeHtml(L.name)}</div>
     ${L.side ? `<div class="l-side">${escapeHtml(L.side)}</div>` : ""}
     <div class="l-qty"><b>${erpNum(L.qty)}</b> ${d.en ? "pcs" : "бр."}</div>
@@ -2008,17 +2015,19 @@ function packLabelsWindow(labels, d) {
     * { box-sizing: border-box; margin: 0; }
     @page { size: ${PACK_LABEL_W}mm ${PACK_LABEL_H}mm; margin: 0; }
     body { font-family: Arial, "DejaVu Sans", sans-serif; color: #000; }
-    /* ВСИЧКИ редове на етикета са ЦЕНТРИРАНИ (Данко, 04.12.2026). */
-    .lab { width: ${PACK_LABEL_W}mm; height: ${PACK_LABEL_H}mm; padding: 2.5mm 3mm; page-break-after: always;
-      display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; text-align: center; }
-    .l-top { height: 10mm; }
-    .l-logo { height: 10mm; max-width: 72%; object-fit: contain; }
+    /* ВСИЧКИ редове центрирани, СБИТИ (да се побира на 1 етикет = 1 страница;
+       преливане правеше „страница 1/2" и разместваше ролката). */
+    .lab { width: ${PACK_LABEL_W}mm; height: ${PACK_LABEL_H}mm; padding: 1.5mm 2.5mm 1mm; page-break-after: always;
+      display: flex; flex-direction: column; overflow: hidden; text-align: center; }
+    .lab:last-child { page-break-after: auto; }   /* без празна последна страница */
+    .l-top { height: 9mm; margin-bottom: 1mm; }
+    .l-logo { height: 9mm; max-width: 74%; }
     .lab:focus-within, .lab:hover { outline: 1px dashed #93c5fd; outline-offset: -1px; }
     @media print { .lab { outline: none !important; } }
-    .l-name { font-size: 16pt; font-weight: 800; line-height: 1.12; }
-    .l-side { font-size: 17pt; font-weight: 800; letter-spacing: 2px; }
-    .l-qty { font-size: 19pt; font-weight: 800; }
-    .l-foot { font-size: 9pt; color: #111; }
+    .l-name { font-size: 14pt; font-weight: 800; line-height: 1.08; margin: 1mm 0; }
+    .l-side { font-size: 15pt; font-weight: 800; letter-spacing: 2px; margin: 0.5mm 0; }
+    .l-qty { font-size: 17pt; font-weight: 800; margin: 0.5mm 0; }
+    .l-foot { font-size: 9pt; color: #111; margin-top: auto; padding-bottom: 0.5mm; }
     .noprint { padding: 10px; background: #f1f5f9; font-size: 14px; }
     .noprint button { background: #1d4ed8; color: #fff; border: 0; padding: 8px 18px; border-radius: 8px; font-size: 14px; cursor: pointer; }
     @media print { .noprint { display: none; } }
