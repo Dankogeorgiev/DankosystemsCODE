@@ -2130,7 +2130,8 @@ async function erpCOMechView(v, onBack) {
   // Обобщение по модел (ключ = кодът): общо бройки + клиентите.
   const byModel = {};
   rows.forEach(r => {
-    const m = byModel[r.model] = byModel[r.model] || { qty: 0, clients: {}, code: r.code, pid: null, texts: new Set(), launchedQty: 0, totQty: 0 };
+    const m = byModel[r.model] = byModel[r.model] || { qty: 0, clients: {}, code: r.code, pid: null, texts: new Set(), launchedQty: 0, totQty: 0, nos: new Set() };
+    if (r.no && r.no !== "—") m.nos.add(String(r.no));
     m.qty += r.qty;
     m.launchedQty += Math.min(r.launched, r.total);
     m.totQty += r.total;
@@ -2207,13 +2208,14 @@ async function erpCOMechView(v, onBack) {
     ${rows.length ? `
     <h4 class="erp-group-head">По групи и модели</h4>
     <div class="pay-scroll"><table class="report-table erp-table">
-      <thead><tr><th>Модел</th><th class="num">Общо бройки</th><th>В производство</th><th>За кого</th></tr></thead>
+      <thead><tr><th>Модел</th><th class="num">Общо бройки</th><th>В производство</th><th>Заявка №</th><th>За кого</th></tr></thead>
       <tbody>${groups.map(g => `
-        <tr style="background:#eef2ff"><td colspan="4" style="font-weight:800">📂 ${escapeHtml(g.name)} — ${g.items.length} ${g.items.length === 1 ? "модел" : "модела"} · <b>${erpNum(g.qty)}</b> бр.</td></tr>
+        <tr style="background:#eef2ff"><td colspan="5" style="font-weight:800">📂 ${escapeHtml(g.name)} — ${g.items.length} ${g.items.length === 1 ? "модел" : "модела"} · <b>${erpNum(g.qty)}</b> бр.</td></tr>
         ${g.items.map(([m, d]) => `<tr>
           <td data-label="Модел" style="padding-left:22px"><b>${escapeHtml(m)}</b></td>
           <td class="num" data-label="Бройки"><b>${erpNum(d.qty)}</b></td>
           <td data-label="В производство">${gProdCell(d)}</td>
+          <td data-label="Заявка №" style="white-space:nowrap"><b>${[...d.nos].sort((a, b) => a.localeCompare(b, "bg", { numeric: true })).map(n2 => "№" + escapeHtml(n2)).join(" · ") || "—"}</b></td>
           <td data-label="За кого">${Object.entries(d.clients).sort((a, b) => b[1] - a[1]).map(([c, q]) => `${escapeHtml(c)} (${erpNum(q)})`).join(" · ")}</td>
         </tr>`).join("")}`).join("")}</tbody>
     </table></div>
@@ -2225,7 +2227,7 @@ async function erpCOMechView(v, onBack) {
         <td data-label="Клиент">${escapeHtml(r.client)}</td>
         <td class="num" data-label="Бройка"><b>${erpNum(r.qty)}</b>${r.qty !== r.total ? ` <span class="erp-muted">от ${erpNum(r.total)}</span>` : ""}</td>
         <td data-label="В производство">${prodCell(r)}</td>
-        <td data-label="Заявка">№${escapeHtml(String(r.no))}</td>
+        <td data-label="Заявка" style="white-space:nowrap"><b>№${escapeHtml(String(r.no))}</b></td>
         <td data-label="Срок">${erpDMY(r.deadline) || "—"}</td>
         <td class="erp-row-actions" data-label=""><button class="btn btn-small" data-mopen="${escapeAttr(String(r.id))}">Отвори →</button></td>
       </tr>`).join("")}</tbody>
