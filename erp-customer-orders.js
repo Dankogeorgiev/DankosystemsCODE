@@ -2096,15 +2096,53 @@ async function erpCOMechView(v, onBack) {
     r.alias = (r.rawName && r.rawName !== nm) ? r.rawName : "";
   });
   rows.sort((a, b) => a.model.localeCompare(b.model, "bg", { numeric: true }) || String(a.deadline || "9999").localeCompare(String(b.deadline || "9999")));
+  // ПУСНАТО В ПРОИЗВОДСТВО (Данко, 09.12.2026): по поточните задачи — всяка
+  // серия носи в source.orders дела на всяка заявка. Задачите на една верига
+  // (по една на операция) ПОВТАРЯТ същия дял, затова за заявка+изделие се
+  // взима МАКСИМУМЪТ, не сборът. Ключ: заявка + изделие (pid, иначе код).
+  const launchedBy = {};
+  try {
+    const { data } = await erpSelectAll("tasks", "id,data", "data->source->>flow", "true");
+    (data || []).forEach(r => {
+      const src = (r.data || {}).source || {};
+      if (src.kind !== "series") return;
+      (src.orders || []).forEach(o2 => {
+        const q = Number(o2 && o2.qty) || 0;
+        if (q <= 0) return;
+        const sid = String(o2.id);
+        if (src.pid != null) { const k = sid + "¦p" + src.pid; if (q > (launchedBy[k] || 0)) launchedBy[k] = q; }
+        const c2 = String(src.code || "").trim();
+        if (c2) { const k = sid + "¦c" + c2; if (q > (launchedBy[k] || 0)) launchedBy[k] = q; }
+      });
+    });
+  } catch (e) { console.warn("механизми: пуснатото в производство не се зареди:", e); }
+  rows.forEach(r => {
+    const sid = String(r.id);
+    r.launched = (r.pid != null && launchedBy[sid + "¦p" + r.pid] != null)
+      ? launchedBy[sid + "¦p" + r.pid]
+      : (r.code ? (launchedBy[sid + "¦c" + r.code] || 0) : 0);
+  });
+  const prodCell = r => r.launched <= 0
+    ? `<span style="color:#b91c1c;font-weight:700">✖ не е пускано</span>`
+    : (r.launched >= r.total
+      ? `<span style="color:#15803d;font-weight:700">✅ пуснато (${erpNum(r.launched)} бр.)</span>`
+      : `<span style="color:#b45309;font-weight:700">◔ частично: ${erpNum(r.launched)} от ${erpNum(r.total)} бр.</span>`);
   // Обобщение по модел (ключ = кодът): общо бройки + клиентите.
   const byModel = {};
   rows.forEach(r => {
-    const m = byModel[r.model] = byModel[r.model] || { qty: 0, clients: {}, code: r.code, pid: null, texts: new Set() };
+    const m = byModel[r.model] = byModel[r.model] || { qty: 0, clients: {}, code: r.code, pid: null, texts: new Set(), launchedQty: 0, totQty: 0 };
     m.qty += r.qty;
+    m.launchedQty += Math.min(r.launched, r.total);
+    m.totQty += r.total;
     if (!m.pid && r.pid) m.pid = r.pid;
     m.clients[r.client] = (m.clients[r.client] || 0) + r.qty;
     [r.model, r.rawName, r.prodName].forEach(t => { if (t) m.texts.add(String(t)); });
   });
+  const gProdCell = d => d.launchedQty <= 0
+    ? `<span style="color:#b91c1c;font-weight:700">✖ не е пускано</span>`
+    : (d.launchedQty >= d.totQty
+      ? `<span style="color:#15803d;font-weight:700">✅ всичко пуснато</span>`
+      : `<span style="color:#b45309;font-weight:700">◔ пуснато ${erpNum(d.launchedQty)} от ${erpNum(d.totQty)} бр.</span>`);
   // ГРУПИ (Данко, 01.12.2026): „Италия“ = в РЕЦЕПТАТА има възел/материал
   // „заготовка Италия“ (не по името на механизма!); „45 градуса“ = изброените
   // кодове + „45 градуса" в името; „МПК"; „Други".
@@ -2165,26 +2203,28 @@ async function erpCOMechView(v, onBack) {
       <span class="spacer"></span>
       <span class="erp-count"><b>${models.length}</b> модела · <b>${erpNum(totQty)}</b> бр. общо</span>
     </div>
-    <p class="hint" style="margin:4px 0 8px">Само редовете-МЕХАНИЗМИ от незавършените заявки (познават се по името/групата). Бройката е ОСТАВАЩАТА за доставяне; изцяло доставените редове не влизат.</p>
+    <p class="hint" style="margin:4px 0 8px">Само редовете-МЕХАНИЗМИ от незавършените заявки (познават се по името/групата). Бройката е ОСТАВАЩАТА за доставяне; изцяло доставените редове не влизат. Колоната „В производство“ показва пуснато ли е изделието по заявката в Цеховете: ✅ пуснато · ◔ частично · ✖ не е пускано.</p>
     ${rows.length ? `
     <h4 class="erp-group-head">По групи и модели</h4>
     <div class="pay-scroll"><table class="report-table erp-table">
-      <thead><tr><th>Модел</th><th class="num">Общо бройки</th><th>За кого</th></tr></thead>
+      <thead><tr><th>Модел</th><th class="num">Общо бройки</th><th>В производство</th><th>За кого</th></tr></thead>
       <tbody>${groups.map(g => `
-        <tr style="background:#eef2ff"><td colspan="3" style="font-weight:800">📂 ${escapeHtml(g.name)} — ${g.items.length} ${g.items.length === 1 ? "модел" : "модела"} · <b>${erpNum(g.qty)}</b> бр.</td></tr>
+        <tr style="background:#eef2ff"><td colspan="4" style="font-weight:800">📂 ${escapeHtml(g.name)} — ${g.items.length} ${g.items.length === 1 ? "модел" : "модела"} · <b>${erpNum(g.qty)}</b> бр.</td></tr>
         ${g.items.map(([m, d]) => `<tr>
           <td data-label="Модел" style="padding-left:22px"><b>${escapeHtml(m)}</b></td>
           <td class="num" data-label="Бройки"><b>${erpNum(d.qty)}</b></td>
+          <td data-label="В производство">${gProdCell(d)}</td>
           <td data-label="За кого">${Object.entries(d.clients).sort((a, b) => b[1] - a[1]).map(([c, q]) => `${escapeHtml(c)} (${erpNum(q)})`).join(" · ")}</td>
         </tr>`).join("")}`).join("")}</tbody>
     </table></div>
     <h4 class="erp-group-head" style="margin-top:14px">Всички редове</h4>
     <div class="pay-scroll"><table class="report-table erp-table">
-      <thead><tr><th>Модел</th><th>Клиент</th><th class="num">Бройка (остава)</th><th>Заявка №</th><th>Срок</th><th></th></tr></thead>
+      <thead><tr><th>Модел</th><th>Клиент</th><th class="num">Бройка (остава)</th><th>В производство</th><th>Заявка №</th><th>Срок</th><th></th></tr></thead>
       <tbody>${rows.map(r => `<tr>
         <td data-label="Модел">${escapeHtml(r.model)}${r.alias ? `<div class="erp-muted" style="font-size:11.5px" title="Името, записано в заявката (вероятно клиентското — от AI импорта)">при клиента: ${escapeHtml(r.alias)}</div>` : ""}</td>
         <td data-label="Клиент">${escapeHtml(r.client)}</td>
         <td class="num" data-label="Бройка"><b>${erpNum(r.qty)}</b>${r.qty !== r.total ? ` <span class="erp-muted">от ${erpNum(r.total)}</span>` : ""}</td>
+        <td data-label="В производство">${prodCell(r)}</td>
         <td data-label="Заявка">№${escapeHtml(String(r.no))}</td>
         <td data-label="Срок">${erpDMY(r.deadline) || "—"}</td>
         <td class="erp-row-actions" data-label=""><button class="btn btn-small" data-mopen="${escapeAttr(String(r.id))}">Отвори →</button></td>
