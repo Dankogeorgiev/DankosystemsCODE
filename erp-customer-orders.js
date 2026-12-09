@@ -2116,17 +2116,53 @@ async function erpCOMechView(v, onBack) {
       });
     });
   } catch (e) { console.warn("механизми: пуснатото в производство не се зареди:", e); }
+  // Съвпадение на 3 стъпки (Данко, 09.12.2026 — казусът заявка №376):
+  // 1) задача за САМОТО изделие (pid/код); 2) задача за ВЪЗЕЛ от рецептата му —
+  // механизъм без собствени операции (напр. „Италия“: сглобката е външна) се
+  // пуска само чрез възлите си, бройката им се превежда обратно през
+  // количеството в рецептата; 3) печатът „пусната в производство“ на самата
+  // заявка — редове изцяло от склад/външни нямат никакви задачи.
+  const pidByCode = code => {
+    if (!code || typeof ERP === "undefined" || !Array.isArray(ERP.products)) return null;
+    const hits = ERP.products.filter(p => String(p.code || "").trim() === String(code));
+    return hits.length === 1 ? hits[0].id : null;
+  };
+  const coLaunched = {};
+  current.forEach(o => { if (o.production && o.production.at) coLaunched[String(o.id)] = true; });
   rows.forEach(r => {
     const sid = String(r.id);
+    r.launchedVia = "";
     r.launched = (r.pid != null && launchedBy[sid + "¦p" + r.pid] != null)
       ? launchedBy[sid + "¦p" + r.pid]
       : (r.code ? (launchedBy[sid + "¦c" + r.code] || 0) : 0);
+    if (r.launched > 0) return;
+    // 2) през възлите на рецептата (бройка възли ÷ бр. за 1 изделие)
+    let best = 0;
+    const pid0 = r.pid || pidByCode(r.code);
+    if (pid0 && typeof ERP !== "undefined" && ERP.linesByProduct) {
+      (function walk(pid, mult, anc, depth) {
+        if (depth > 6) return;
+        (ERP.linesByProduct[pid] || []).forEach(l => {
+          const cid = l.child_product_id;
+          if (!cid || anc.has(cid)) return;
+          const per = (Number(l.quantity) || 1) * mult;
+          const q = Number(launchedBy[sid + "¦p" + cid]) || 0;
+          if (q > 0 && per > 0) best = Math.max(best, Math.round(q / per));
+          walk(cid, per, new Set([...anc, cid]), depth + 1);
+        });
+      })(pid0, 1, new Set([pid0]), 0);
+    }
+    if (best > 0) { r.launched = Math.min(best, r.total); r.launchedVia = "parts"; return; }
+    // 3) заявката е пускана цялата → редът се смята пуснат (склад/външно)
+    if (coLaunched[sid]) { r.launched = r.total; r.launchedVia = "order"; }
   });
   const prodCell = r => r.launched <= 0
     ? `<span style="color:#b91c1c;font-weight:700">✖ не е пускано</span>`
-    : (r.launched >= r.total
-      ? `<span style="color:#15803d;font-weight:700">✅ пуснато (${erpNum(r.launched)} бр.)</span>`
-      : `<span style="color:#b45309;font-weight:700">◔ частично: ${erpNum(r.launched)} от ${erpNum(r.total)} бр.</span>`);
+    : (r.launchedVia === "order"
+      ? `<span style="color:#15803d;font-weight:700" title="Заявката е пусната в производство, но за това изделие няма отделни задачи — вероятно се покрива от склада или от външни операции.">✅ пусната (цялата заявка)</span>`
+      : (r.launched >= r.total
+        ? `<span style="color:#15803d;font-weight:700"${r.launchedVia === "parts" ? ` title="Пуснато чрез възлите от рецептата — самият механизъм няма собствени задачи (сглобката е външна или от склад)."` : ""}>✅ пуснато (${erpNum(r.launched)} бр.)</span>`
+        : `<span style="color:#b45309;font-weight:700"${r.launchedVia === "parts" ? ` title="Сметнато по пуснатите възли от рецептата."` : ""}>◔ частично: ${erpNum(r.launched)} от ${erpNum(r.total)} бр.</span>`));
   // Обобщение по модел (ключ = кодът): общо бройки + клиентите.
   const byModel = {};
   rows.forEach(r => {
