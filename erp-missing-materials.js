@@ -44,15 +44,43 @@ async function mmHiddenSave() {
    запазено от ПУСНАТИТЕ в производство поръчки — оставащото за рязане × материал
    за 1 бр. (същата сметка като Липсващите). СВОБОДНО = наличност − в производство.
    Кеш 60 сек в ERP.inProdByMat — ползват го Склад материали и Разбивката. */
+/* САМО ЖИВОТО ПРОИЗВОДСТВО (Данко, 09.12.2026): liksващите материали и
+   „в производство" броят само задачи по ТЕКУЩИ поръчки. Отпадат:
+   • done задачи (затворени при „завършена заявка" — остатъкът им е мъртъв);
+   • задачи, чиито заявки в source.orders са ВСИЧКИ приключили или изтрити.
+   „За склад“ (stock-…) и задачи без списък заявки остават. Връща филтър
+   (isDone, src) → живо ли е; без заредени заявки гледа само done флага. */
+function mmAliveFilter() {
+  let has = null, done = null;
+  if (typeof erpCOList !== "undefined" && erpCOList && erpCOList.length && typeof erpCODoneish === "function") {
+    has = {}; done = {};
+    erpCOList.forEach(o => { const sid = String(o.id); has[sid] = true; done[sid] = erpCODoneish(o); });
+  }
+  const orderAlive = sid => sid.indexOf("stock-") === 0   // производство за склад
+    || !has                                               // заявките не са заредени — не съдим
+    || (has[sid] && !done[sid]);                          // жива заявка
+  const f = (isDone, src) => {
+    if (isDone) return false;
+    const orders = (src && src.orders) || [];
+    if (!orders.length) return true;
+    for (const o of orders) { if (orderAlive(String((o && o.id) || ""))) return true; }
+    return false;   // всички заявки на задачата са приключили/изтрити
+  };
+  f.orderAlive = orderAlive;
+  return f;
+}
+
 async function erpMatInProdMap(force) {
   const now = Date.now();
   if (!force && ERP.inProdByMat && ERP._inProdAt && now - ERP._inProdAt < 60000) return ERP.inProdByMat;
   const map = {};
   try {
-    const tk = await erpSelectAll("tasks", "data", "data->source->>flow", "true");
+    const tk = await erpSelectAll("tasks", "data,done", "data->source->>flow", "true");
+    const alive = mmAliveFilter();
     (tk.data || []).forEach(r => {
       const src = r.data && r.data.source;
       if (!src || !Array.isArray(src.materials) || !src.materials.length) return;
+      if (!alive(!!r.done, src)) return;
       const remaining = Math.max(0, (Number(r.data.qty) || 0) - (Number(r.data.produced) || 0));
       if (remaining <= 0) return;
       src.materials.forEach(mm => { const mid = Number(mm.mid) || 0; if (!mid) return; map[mid] = (map[mid] || 0) + (Number(mm.per) || 0) * remaining; });
@@ -67,11 +95,14 @@ async function erpMissingMatCount() {
     if (typeof erpEnsureLoaded === "function") await erpEnsureLoaded();
     const hid = await mmHiddenLoad();
     if (typeof erpRefreshMatStock === "function") await erpRefreshMatStock();
-    const tk = await erpSelectAll("tasks", "data", "data->source->>flow", "true");
+    try { if (typeof erpLoadCustomerOrders === "function" && (typeof erpCOList === "undefined" || !erpCOList)) await erpLoadCustomerOrders(); } catch (e) {}
+    const tk = await erpSelectAll("tasks", "data,done", "data->source->>flow", "true");
+    const alive = mmAliveFilter();
     const need = {};
     (tk.data || []).forEach(r => {
       const src = r.data && r.data.source;
       if (!src || !Array.isArray(src.materials) || !src.materials.length) return;
+      if (!alive(!!r.done, src)) return;
       const remaining = Math.max(0, (Number(r.data.qty) || 0) - (Number(r.data.produced) || 0));
       if (remaining <= 0) return;
       src.materials.forEach(mm => { const mid = Number(mm.mid) || 0; if (!mid) return; need[mid] = (need[mid] || 0) + (Number(mm.per) || 0) * remaining; });
@@ -131,8 +162,8 @@ async function erpRenderMissingMaterials(box) {
   });
 
   // 1) Поточни задачи (носят source.materials на първата операция + source.orders).
-  const tk = await erpSelectAll("tasks", "data", "data->source->>flow", "true");
-  const tasks = (tk.data || []).map(r => r.data || {});
+  const tk = await erpSelectAll("tasks", "data,done", "data->source->>flow", "true");
+  const tasks = (tk.data || []).map(r => { const d = r.data || {}; d._done = !!r.done; return d; });
 
   // 2) Етикети на заявките (№ · клиент).
   const label = {};
@@ -149,16 +180,20 @@ async function erpRenderMissingMaterials(box) {
   // 3) Нужда от материал = сбор на (оставащо за рязане × материал за 1 бр.) по
   //    всички първи операции. Записваме и кои заявки ползват всеки материал.
   const need = {}, ordersByMat = {}, prodsByMat = {};
+  // Само ЖИВОТО производство: done задачите и тези по изцяло приключили
+  // заявки отпадат — липсващото по стари поръчки изчезва само.
+  const mmAlive = mmAliveFilter();
   tasks.forEach(d => {
     const src = d.source;
     if (!src || !Array.isArray(src.materials) || !src.materials.length) return;
+    if (!mmAlive(!!d._done, src)) return;
     const remaining = Math.max(0, (Number(d.qty) || 0) - (Number(d.produced) || 0));
     if (remaining <= 0) return;
     src.materials.forEach(mm => {
       const mid = Number(mm.mid) || 0; if (!mid) return;
       need[mid] = (need[mid] || 0) + (Number(mm.per) || 0) * remaining;
       const set = ordersByMat[mid] = ordersByMat[mid] || new Set();
-      (src.orders || []).forEach(o => set.add(String(o.id)));
+      (src.orders || []).forEach(o => { const sid = String(o.id); if (mmAlive.orderAlive(sid)) set.add(sid); });
       // Кое ИЗДЕЛИЕ (възелът с рецептата) влага материала — за смяната (24.11.2026).
       // pid живее в source (src.pid); кодът и името — в source или на горното ниво.
       const pid = Number(src.pid || d.pid) || 0;
