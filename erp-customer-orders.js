@@ -168,9 +168,56 @@ async function erpSaveCO(o) {
     const { error } = await sb.from("customer_orders").update({ data, updated_at: new Date().toISOString() }).eq("id", o.id);
     if (error) throw error;
   } else {
-    const { data: ins, error } = await sb.from("customer_orders").insert({ data }).select("id").single();
+    /* ЗАЩИТА ОТ ДВОЙНИ НОМЕРА (Данко, 14.12.2026 — казусът „две №387“):
+       номерът във формата идва от ЛОКАЛНИЯ списък при отварянето ѝ и
+       остарява, щом колега запише междувременно. Затова при запис на НОВА
+       заявка: 1) предупреждение, ако СЪЩАТА клиентска поръчка (клиент +
+       клиентски №) вече е вкарана; 2) номерът се сверява с БАЗАТА и при
+       зает се взима следващият свободен; 3) след записа — проверка за
+       надпревара в същата секунда: по-късният отстъпва и се преномерира. */
+    let fresh = null;
+    try {
+      const ex = await erpSelectAll("customer_orders", "id,created_at,ourNo:data->>ourNo,clientNo:data->>clientNo,clientName:data->>clientName");
+      const rowsEx = ex.data || [];
+      const norm = s => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
+      const myCliNo = norm(o.clientNo);
+      if (myCliNo) {
+        const dup = rowsEx.find(r => norm(r.clientNo) === myCliNo && norm(r.clientName) === norm(o.clientName));
+        if (dup && !confirm(`⚠ ВНИМАНИЕ: вече има заявка №${dup.ourNo || "?"} на същия клиент със СЪЩИЯ клиентски № (${String(o.clientNo).trim()}).\n\nЗаписът ще направи ВТОРА заявка за същата клиентска поръчка (вероятно колега вече я е вкарал).\n\nДа запиша ли въпреки това?`)) {
+          throw new Error("Записът е отменен: вече има заявка със същия клиентски номер.");
+        }
+      }
+      const taken = new Set(); let max = 0;
+      rowsEx.forEach(r => { const c = String(r.ourNo || "").trim(); if (!c) return; taken.add(c); if (/^\d+$/.test(c)) max = Math.max(max, parseInt(c, 10)); });
+      const want = String(o.ourNo || "").trim();
+      if (!want || taken.has(want)) {
+        fresh = String(max + 1);
+        o.ourNo = fresh; data.ourNo = fresh;
+      }
+    } catch (e2) {
+      if (/клиентски номер/.test(String((e2 && e2.message) || ""))) throw e2;
+      console.warn("сверка на номера преди запис:", e2);   // без мрежа — записваме каквото има
+    }
+    const { data: ins, error } = await sb.from("customer_orders").insert({ data }).select("id,created_at").single();
     if (error) throw error;
     o.id = ins.id;
+    if (fresh) alert(`ℹ Номерът от формата беше вече зает (колега е записал междувременно) — заявката получи №${fresh}.`);
+    try {
+      const { data: same } = await sb.from("customer_orders").select("id,created_at").eq("data->>ourNo", String(data.ourNo || ""));
+      const others = (same || []).filter(r => r.id !== o.id);
+      if (others.length) {
+        const mine = String((ins && ins.created_at) || "");
+        const newest = others.every(r => String(r.created_at || "") < mine || (String(r.created_at || "") === mine && String(r.id) < String(o.id)));
+        if (newest) {   // по-късният отстъпва — иначе и двамата биха се преномерирали
+          const ex2 = await erpSelectAll("customer_orders", "ourNo:data->>ourNo");
+          let mx = 0; (ex2.data || []).forEach(r => { const c = String(r.ourNo || "").trim(); if (/^\d+$/.test(c)) mx = Math.max(mx, parseInt(c, 10)); });
+          const n2 = String(mx + 1);
+          data.ourNo = n2; o.ourNo = n2;
+          await sb.from("customer_orders").update({ data, updated_at: new Date().toISOString() }).eq("id", o.id);
+          alert(`ℹ Двама записахте едновременно с един и същ номер — тази заявка получи №${n2}.`);
+        }
+      }
+    } catch (e3) { console.warn("следзаписна сверка на номера:", e3); }
   }
 }
 
