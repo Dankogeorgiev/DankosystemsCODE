@@ -1858,6 +1858,24 @@ body.samples-hidden .btn-todo-fab { left: 18px; }
 .abk-thumb .abk-pdf-wait { display: block; width: 100%; max-width: 190px; box-sizing: border-box; text-align: center; padding: 28px 4px; background: #f1f5f9; border: 1px dashed #cbd5e1; border-radius: 6px; color: #64748b; font-size: 12px; }
 .abk-nothumb { color: #94a3b8; font-size: 12px; }
 .abk-tools { margin-top: 4px; display: flex; gap: 4px; }
+
+/* 🏭 Екран-избор на цех: големи плочки (картинка + име + брой задачи).
+   В ws-pick-mode се виждат само плочките; всичко останало в модала се крие. */
+#ws-picker { display: none; }
+#tasks-modal.ws-pick-mode .tasks-controls,
+#tasks-modal.ws-pick-mode #worker-bar,
+#tasks-modal.ws-pick-mode #tasks-view > :not(#ws-picker) { display: none; }
+#tasks-modal.ws-pick-mode #ws-picker { display: block; padding: 8px 8px 32px; }
+.ws-pick-title { margin: 6px 4px 16px; font-size: 20px; color: #0f172a; }
+.ws-pick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+@media (max-width: 1100px) { .ws-pick-grid { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 760px) { .ws-pick-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; } }
+@media (max-width: 440px) { .ws-pick-grid { grid-template-columns: 1fr; } }
+.ws-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 150px; padding: 18px 10px; border: 2px solid #cbd5e1; border-radius: 14px; background: #f8fafc; cursor: pointer; transition: transform 0.08s, box-shadow 0.08s, background 0.08s; }
+.ws-tile:hover { background: #eef2ff; border-color: #818cf8; transform: translateY(-2px); box-shadow: 0 6px 16px rgba(49, 46, 129, 0.12); }
+.ws-tile-ico { font-size: 54px; line-height: 1; }
+.ws-tile-name { font-size: 17px; font-weight: 800; color: #0f172a; text-align: center; }
+.ws-tile-cnt { font-size: 13px; color: #64748b; }
 @media (max-width: 760px) {
   .abk-thumb img, .abk-thumb .abk-pdf-wait { max-width: 100%; max-height: 180px; }
 }

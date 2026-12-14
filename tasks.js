@@ -592,6 +592,8 @@ function taskIsOpen(t) { return taskStatus(t) !== "done"; }
 /* ---------- Отваряне / изгледи ---------- */
 async function openTasks() {
   if (typeof sb === "undefined" || !sb) { alert("Първо влез в приложението."); return; }
+  const wasHidden = document.getElementById("tasks-modal").hidden;
+  if (wasHidden) WS_PICKED = false;   // ново влизане → първо екранът с цеховете
   document.getElementById("tasks-modal").hidden = false;
   showSub("tasks");
   if (!tasksLoaded) {
@@ -1332,10 +1334,55 @@ async function openWorkshopDirect(ws) {
   const sel = document.getElementById("task-workshop");
   if (sel && [...sel.options].some(o => o.value === ws)) {
     sel.value = ws;
+    WS_PICKED = true;   // директен вход в цех → без екрана-избор
     selectedTasks.clear();
     renderWorkerFilter();
     renderTasks();
   }
+}
+
+/* ---------- 🏭 ЕКРАН-ИЗБОР НА ЦЕХ (по Данко, 14.12.2026) ----------
+   При влизане в „Производство по цехове" първо излиза екран с ВСИЧКИ цехове
+   като големи плочки (картинка + име + брой задачи) — цъкаш плочката и
+   влизаш в цеха. Бутонът „🏭 Цехове“ в лентата връща към плочките.
+   Планирането (PROD_MODE) и директните входове прескачат екрана. */
+let WS_PICKED = false;
+const WS_TILE_ICONS = {
+  "лазери": "🔦", "разкрой тръби": "🪚", "cnc цех": "🖥️", "преси": "🗜️",
+  "абкант": "📐", "заваръчно": "⚡", "занитване": "🔩", "бояджийно": "🎨",
+  "заготовки": "🧰", "цех рогош": "🔧", "сглобяване": "🧩",
+  "опаковане/експедиция": "🚚",
+};
+function wsTileIcon(v, label) {
+  if (v === "__all") return "🏭";
+  if (v === "__mine") return "👷";
+  return WS_TILE_ICONS[wsNorm(label || v)] || WS_TILE_ICONS[wsNorm(v)] || "🏭";
+}
+function renderWsPicker() {
+  const host = document.getElementById("ws-picker");
+  const sel = document.getElementById("task-workshop");
+  if (!host || !sel) return;
+  const cnt = v => (TASKS || []).filter(t => {
+    if (t.source && t.source.kind === "extra") return false;
+    if (v === "__mine") return myWorkshops().includes(t.workshop);
+    return wsInScope(t.workshop, v);
+  }).length;
+  host.innerHTML = `<h3 class="ws-pick-title">Избери цех</h3><div class="ws-pick-grid">` +
+    [...sel.options].map(o => {
+      const n = cnt(o.value);
+      return `<button type="button" class="ws-tile" data-ws="${escapeAttr(o.value)}">
+        <span class="ws-tile-ico">${wsTileIcon(o.value, o.textContent)}</span>
+        <span class="ws-tile-name">${escapeHtml(o.textContent)}</span>
+        <span class="ws-tile-cnt">${n ? n + (n === 1 ? " задача" : " задачи") : "няма задачи"}</span>
+      </button>`;
+    }).join("") + `</div>`;
+  host.querySelectorAll(".ws-tile").forEach(b => b.addEventListener("click", () => {
+    sel.value = b.dataset.ws;
+    WS_PICKED = true;
+    selectedTasks.clear();
+    renderWorkerFilter();
+    renderTasks();
+  }));
 }
 /* ---------- 🔦 ЛАЗЕРИ V2 (проба, по Данко 12.10.2026) ----------
    Детайлите на цех Лазери в ПАПКИ по клиент — цъкаш папката, отварят се
@@ -1362,13 +1409,13 @@ function lv2KindBadge(t) {
     : `<span class="lv2-kind lv2-sheet" title="Листов детайл">Лист</span>`;
 }
 
-/* ---------- 📐 МИНИАТЮРИ ОТ ЧЕРТЕЖИТЕ (Абкант и Преси) ----------
-   За цеховете Абкант и Преси това е ОСНОВНИЯТ изглед (одобрен от Данко,
-   14.12.2026, без бутон за включване): едър код на детайла + МИНИАТЮРА от
-   чертежа направо в реда, за да се познава детайлът от пръв поглед при
-   отчитане. Снимките излизат директно; PDF чертежите се рендерират лениво
-   (първата страница, pdf.js на canvas) и се кешират по url за цялата сесия. */
-const ABK_THUMB_WORKSHOPS = ["Абкант", "Преси"];
+/* ---------- 📐 МИНИАТЮРИ ОТ ЧЕРТЕЖИТЕ ----------
+   Основният изглед на ВСИЧКИ цехове (по Данко: проба в Абкант 14.12.2026,
+   после за всички): едър код на детайла + МИНИАТЮРА от чертежа направо в
+   реда, за да се познава детайлът от пръв поглед при отчитане. Снимките
+   излизат директно; PDF чертежите се рендерират лениво (първата страница,
+   pdf.js на canvas, по един наведнъж) и се кешират по url за цялата сесия.
+   Само Планирането (PROD_MODE) остава със стегнатата клетка-кламер. */
 const ABK_THUMBS = {};          // url → dataURL на миниатюрата (null = неуспех)
 const ABK_PENDING = new Set();  // url-и, които в момента се рендерират
 const ABK_QUEUE = [];           // опашка — по един PDF наведнъж, да не задави таблета
@@ -1754,6 +1801,13 @@ function renderTasks() {
   // Цехов достъп: първо избор „кой си ти“
   if (amWorker() && !MY_WORKER) { renderIdentityPicker(); return; }
   document.getElementById("identity-picker").hidden = true;
+  // 🏭 Екран-избор на цех: плочките излизат първи (не и в Планирането и
+  // не за служител с един-единствен цех — той влиза направо в него).
+  const tmPick = document.getElementById("tasks-modal");
+  const selPick = document.getElementById("task-workshop");
+  const pickMode = !WS_PICKED && !PROD_MODE && selPick && selPick.options.length > 1;
+  if (tmPick) tmPick.classList.toggle("ws-pick-mode", pickMode);
+  if (pickMode) { renderWsPicker(); return; }
   renderTasksIncompleteWarn();
 
   renderWorkerBar();
@@ -1870,8 +1924,8 @@ function renderTasks() {
   // 🔦 Лазери V2: папки по клиент + „Вид" (Лист/Тръба) на мястото на ★.
   // ВАЖНО: v2 се дефинира ТУК (преди сорта) — декларация по-долу гърмеше.
   const v2 = LASERS_V2 && ws === "Лазери";
-  // 📐 Абкант и Преси: едър код + миниатюра на чертежа в колоната „Чертеж“.
-  const v2abk = ABK_THUMB_WORKSHOPS.includes(ws);
+  // 📐 Миниатюри от чертежите: за всички цехови изгледи; Планирането — не.
+  const v2abk = !PROD_MODE;
   // V2: групиране по клиент — стабилният сорт пази реда по срок ВЪТРЕ в папката.
   if (v2) rows.sort((a, b) => lv2ClientOf(a).localeCompare(lv2ClientOf(b), "bg"));
   let lv2LastClient = null;
@@ -4419,7 +4473,9 @@ function tInit() {
     MY_WORKER = null;
     if (typeof sb !== "undefined" && sb) sb.auth.signOut();
   });
-  document.getElementById("task-workshop").addEventListener("change", () => { selectedTasks.clear(); renderWorkerFilter(); renderTasks(); renderProdWsBar(); });
+  document.getElementById("task-workshop").addEventListener("change", () => { WS_PICKED = true; selectedTasks.clear(); renderWorkerFilter(); renderTasks(); renderProdWsBar(); });
+  const wsPickBtn = document.getElementById("btn-ws-picker");
+  if (wsPickBtn) wsPickBtn.addEventListener("click", () => { WS_PICKED = false; renderTasks(); });
   document.getElementById("task-worker-filter").addEventListener("change", () => { renderTasks(); renderProdLoadBar(); });
   const clientFilterEl = document.getElementById("task-client-filter");
   if (clientFilterEl) clientFilterEl.addEventListener("change", renderTasks);

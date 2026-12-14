@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>СИСТЕМАТА</title>
-  <link rel="stylesheet" href="styles.css?v=354" />
+  <link rel="stylesheet" href="styles.css?v=355" />
   <link rel="stylesheet" href="erp.css?v=343" />
   <link rel="stylesheet" href="crm.css?v=2" />
 </head>
@@ -30,7 +30,7 @@
       </label>
       <p id="login-error" class="login-error"></p>
       <button type="submit" id="login-submit" class="btn btn-primary btn-block">Вход</button>
-      <p class="login-version">версия 1118</p>
+      <p class="login-version">версия 1119</p>
     </form>
   </div>
 
@@ -478,6 +478,7 @@
       </div>
 
       <div class="tasks-controls">
+        <button id="btn-ws-picker" class="btn btn-small" title="Обратно към екрана с всички цехове">🏭 Цехове</button>
         <select id="task-workshop" title="Цех"></select>
         <select id="task-worker-filter" title="Служител"><option value="">Всички служители</option></select>
         <select id="task-client-filter" title="Клиент — покажи всичко пуснато за избран клиент"><option value="">Всички клиенти</option></select>
@@ -506,6 +507,7 @@
       <div id="worker-bar" class="worker-bar"></div>
 
       <div id="tasks-view">
+        <div id="ws-picker" class="ws-picker"></div>
         <div id="lfill-alarm" class="urgent-alarm lfill-alarm" hidden></div>
         <div id="urgent-alarm" class="urgent-alarm" hidden></div>
         <div id="flow-arrivals" class="flow-arrivals" hidden></div>
@@ -738,7 +740,7 @@
   <script src="app.js?v=268"></script>
   <script src="activity-log.js?v=5"></script>
   <script src="quality.js?v=3"></script>
-  <script src="tasks.js?v=341"></script>
+  <script src="tasks.js?v=342"></script>
   <script src="laser-fill.js?v=6"></script>
   <script src="master-report.js?v=15"></script>
   <script src="prod-report.js?v=168"></script>
@@ -811,7 +813,7 @@
   <script src="assistant.js?v=182"></script>
   <script src="pulse.js?v=239"></script>
   <script src="office-calendar.js?v=3"></script>
-  <script src="info-news.js?v=62"></script>
+  <script src="info-news.js?v=63"></script>
   <script src="erp-qr.js?v=3"></script>
   <script src="danko-todo.js?v=14"></script>
   <script src="crm-sales-data.js?v=1"></script>
