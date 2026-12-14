@@ -922,7 +922,7 @@ async function erpRenderCustomerOrders() {
     erpCOWireOprep(tb);
     erpCOWireTruck(tb);
     erpCOWireQR(tb);
-    tb.querySelectorAll("tr[data-id]").forEach(tr => tr.addEventListener("click", ev => { if (ev.target.closest("a")) return; erpOpenCO(tr.dataset.id); }));
+    tb.querySelectorAll("tr[data-id]").forEach(tr => tr.addEventListener("click", ev => { if (ev.target.closest("a")) return; if (erpCOSort === "plan") { erpCOPlanRowToggle(tr); return; } erpOpenCO(tr.dataset.id); }));
     tb.querySelectorAll("[data-folder]").forEach(tr => tr.addEventListener("click", () => {
       const c = tr.dataset.folder;
       if (erpCOOpenClients.has(c)) erpCOOpenClients.delete(c); else erpCOOpenClients.add(c);
@@ -961,7 +961,6 @@ async function erpRenderCustomerOrders() {
       ${typeof erpOrdersInbox === "function" ? '<button class="btn btn-small" id="erp-co-inbox" title="Писмата от danko.orders@gmail.com, които агентът е разчел — чакат одобрение">📥 Входящи</button>' : ""}
       ${typeof erpQuickHome === "function" ? '<button class="btn btn-small" id="erp-co-quick-cat" title="Каталог на бързите изделия по клиентски код — преглед, редакция, чертежи, шаблони">📦</button><button class="btn btn-small" id="erp-co-quick" title="Нова заявка с нестандартни изделия по клиентски код — добавяш ги с „⚡ Ново бързо изделие" направо във формата">+ Нестандартни поръчки</button>' : ""}
       ${typeof erpAIStart === "function" ? '<button class="btn btn-small" id="erp-co-ai" title="Качи сканирана заявка (PDF/снимка) — Claude я разчита, ти потвърждаваш">🤖 Разчети заявка (AI)</button>' : ""}
-      <button class="btn btn-small" id="erp-co-dlv" title="Заявките, планувани за доставка през ТАЗИ и ДРУГАТА седмица — по Плана за товарене, плюс тези без план със срок в двете седмици">🚚 За доставка (2 седм.)</button>
       ${typeof erpCutlistOpen === "function" ? '<button class="btn btn-small" id="erp-co-cutlist" title="Разкроят на Григор: избираш заявки → списък за рязане на тръби за Бинков (вид, размер, бройка — от рецептите × бройките)">🪚 Подготовка за производство</button>' : ""}
       <button class="btn btn-small btn-primary" id="erp-co-new">+ Нова заявка</button>
     </div>
@@ -1002,8 +1001,6 @@ async function erpRenderCustomerOrders() {
   if (inboxBtn) { inboxBtn.addEventListener("click", () => erpOrdersInbox()); if (typeof inboxBadge === "function") inboxBadge(inboxBtn); }
   const calBtn = document.getElementById("erp-co-cal");
   if (calBtn) calBtn.addEventListener("click", () => erpCOCalendarView(erpView(), () => erpRenderCustomerOrders()));
-  const dlvBtn = document.getElementById("erp-co-dlv");
-  if (dlvBtn) dlvBtn.addEventListener("click", () => erpCODeliveryView(erpView(), () => erpRenderCustomerOrders()));
   const mechBtn = document.getElementById("erp-co-mech");
   if (mechBtn) mechBtn.addEventListener("click", () => erpCOMechView(erpView(), () => erpRenderCustomerOrders()));
   const cutBtn = document.getElementById("erp-co-cutlist");
@@ -1027,7 +1024,7 @@ async function erpRenderCustomerOrders() {
   erpCOWireTruck(v);
   erpCOWirePack(v);
   erpCOWireQR(v);
-  v.querySelectorAll("tr[data-id]").forEach(tr => tr.addEventListener("click", ev => { if (ev.target.closest("a")) return; erpOpenCO(tr.dataset.id); }));
+  v.querySelectorAll("tr[data-id]").forEach(tr => tr.addEventListener("click", ev => { if (ev.target.closest("a")) return; if (erpCOSort === "plan") { erpCOPlanRowToggle(tr); return; } erpOpenCO(tr.dataset.id); }));
   v.querySelectorAll("[data-folder]").forEach(tr => tr.addEventListener("click", () => {
     const c = tr.dataset.folder;
     if (erpCOOpenClients.has(c)) erpCOOpenClients.delete(c); else erpCOOpenClients.add(c);
@@ -2322,80 +2319,80 @@ async function erpCOMechView(v, onBack) {
   v.querySelectorAll("[data-mopen]").forEach(b => b.addEventListener("click", () => erpOpenCO(b.dataset.mopen)));
 }
 
-/* ---------- 🚚 За доставка — тази и другата седмица (Данко, 14.12.2026) ----------
-   В ЕКРАНА на раздела (без изскачащ прозорец): заявките, ПЛАНУВАНИ за
-   доставка през ТЕКУЩАТА и СЛЕДВАЩАТА седмица — по Плана за товарене,
-   с напредъка (планирани/излезли/остават). Най-отдолу във всяка седмица
-   са и заявките БЕЗ план за товарене, чийто СРОК пада в нея. */
-async function erpCODeliveryView(v, onBack) {
-  v = v || erpView();
-  if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
-  try { if (typeof lpEnsureItems === "function") await lpEnsureItems(); } catch (e) {}
-  const weeks = [erpCOMondayPlus(0), erpCOMondayPlus(1)];
-  const p2 = n => String(n).padStart(2, "0");
-  const wkInfo = w => {
-    const m = String(w).match(/^(\d{4})-(\d{2})-(\d{2})/);
-    const mon = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
-    const sun = new Date(mon.getTime() + 6 * 864e5);
-    const thu = new Date(mon.getTime() + 3 * 864e5);
-    const jan1 = new Date(Date.UTC(thu.getUTCFullYear(), 0, 1));
-    const no = Math.ceil(((thu - jan1) / 864e5 + 1) / 7);
-    return { no, per: `${p2(mon.getUTCDate())}.${p2(mon.getUTCMonth() + 1)} – ${p2(sun.getUTCDate())}.${p2(sun.getUTCMonth() + 1)}`, sunISO: sun.toISOString().slice(0, 10) };
-  };
-  const secs = weeks.map((w, i) => {
-    const inf = wkInfo(w);
-    const plan = [], bySrok = [];
-    (erpCOList || []).forEach(o => {
-      const ent = (typeof lpEntriesForOrder === "function") ? lpEntriesForOrder(o) : [];
-      const mine = ent.filter(x => x.week === w);
-      if (mine.length) {
-        let pl = 0, sn = 0;
-        mine.forEach(x => { const pr = (typeof lpProgress === "function") ? lpProgress(x) : { plan: 0, sent: 0 }; pl += Number(pr.plan) || 0; sn += Number(pr.sent) || 0; });
-        plan.push({ o, plan: pl, sent: sn, left: Math.max(0, pl - sn) });
-      } else if (!ent.length && !erpCODoneish(o)) {
-        const d = String(o.deadline || "");
-        if (d && d >= w && d <= inf.sunISO) bySrok.push({ o });
-      }
-    });
-    const srt = (a, b) => String(a.o.deadline || "9999").localeCompare(String(b.o.deadline || "9999")) || String(a.o.clientName || "").localeCompare(String(b.o.clientName || ""), "bg");
-    plan.sort(srt); bySrok.sort(srt);
-    return { w, i, inf, plan, bySrok };
+/* ---------- 🚚 Разгъване в „По плана“ (Данко, 14.12.2026) ----------
+   В подредбата „По плана“ кликът върху заявка НЕ отваря формата, а я
+   разгъва на място: изделията от заявката (поръчано/доставено) и докъде
+   е стигнало производството — всяка пусната верига с операциите ѝ по
+   цехове и готово/всичко. „Отвори →“ продължава да отваря заявката. */
+let CO_PROG_TASKS = null, CO_PROG_AT = 0;
+async function erpCOProgTasks() {
+  const now = Date.now();
+  if (CO_PROG_TASKS && now - CO_PROG_AT < 60000) return CO_PROG_TASKS;
+  const { data } = await erpSelectAll("tasks", "data,done", "data->source->>flow", "true");
+  CO_PROG_TASKS = data || []; CO_PROG_AT = now;
+  return CO_PROG_TASKS;
+}
+async function erpCOProgressHtml(o) {
+  const sid = String(o.id);
+  let tasks = [];
+  try { tasks = await erpCOProgTasks(); } catch (e) { return `<p class="erp-error" style="margin:6px 0">Задачите не се заредиха: ${escapeHtml(e.message || String(e))}</p>`; }
+  // Веригите на ТАЗИ заявка, групирани по изделие (възел): операциите по ред.
+  const chains = {};
+  tasks.forEach(r => {
+    const d = r.data || {}, src = d.source || {};
+    if (src.kind !== "series") return;
+    const me = (src.orders || []).find(x => String((x && x.id) || "") === sid);
+    if (!me) return;
+    const key = String(src.pid != null ? src.pid : (src.code || d.code || "?"));
+    const g = chains[key] = chains[key] || { code: String(src.code || d.code || ""), name: String(src.product || d.product || ""), role: src.role || "", share: 0, shared: false, ops: [] };
+    if ((src.orders || []).length > 1) g.shared = true;
+    const sq = Number(me.qty) || 0; if (sq > g.share) g.share = sq;
+    g.ops.push({ step: Number(src.step) || 0, op: String(d.operation || ""), ws: String(d.workshop || ""), qty: Number(d.qty) || 0, made: Number(d.produced) || 0, done: !!r.done });
   });
-  const row = (r, kind) => {
-    const o = r.o;
-    const st = kind === "plan"
-      ? (r.plan > 0 && r.left <= 0 ? `<span style="color:#15803d;font-weight:700">излязла напълно ✅</span>`
-        : (r.sent > 0 ? `планирани <b>${erpNum(r.plan)}</b> бр. · излезли ${erpNum(r.sent)} · остават <b>${erpNum(r.left)}</b>`
-          : `планирани <b>${erpNum(r.plan)}</b> бр.`))
-      : `<span class="erp-muted" title="Заявката не е включена в План за товарене — тук е, защото срокът ѝ пада в тази седмица">по срок (без план за товарене)</span>`;
+  const list = Object.values(chains);
+  list.forEach(g => g.ops.sort((a, b) => a.step - b.step));
+  list.sort((a, b) => (a.role === "final" ? 0 : 1) - (b.role === "final" ? 0 : 1) || a.code.localeCompare(b.code, "bg", { numeric: true }));
+  const opChip = s => {
+    const ok = s.done || (s.qty > 0 && s.made >= s.qty);
+    const col = ok ? "#15803d" : (s.made > 0 ? "#b45309" : "#64748b");
+    return `<span style="white-space:nowrap;color:${col}">${escapeHtml(s.op)} <span class="erp-muted">(${escapeHtml(s.ws)})</span>: <b>${erpNum(s.made)}/${erpNum(s.qty)}</b>${ok ? " ✓" : ""}</span>`;
+  };
+  const linesHtml = (o.lines || []).map(l => {
+    const q = erpToNum(l.qty) || 0, dl = Math.min(Math.max(0, Number(l.delivered) || 0), q);
     return `<tr>
-      <td data-label="Наш №" style="white-space:nowrap"><b>№${escapeHtml(String(o.ourNo || "—"))}</b></td>
-      <td data-label="Клиент">${escapeHtml(o.clientName || "—")}</td>
-      <td data-label="Срок">${erpDMY(o.deadline) || "—"}</td>
-      <td data-label="Доставка">${st}</td>
-      <td class="num sell-cell" data-label="Остава">${erpNum(Math.round(erpCOValueLeft(o) * 100) / 100)} €</td>
-      <td data-label="Статус">${escapeHtml(o.status || "нова")}</td>
-      <td class="erp-row-actions" data-label=""><button class="btn btn-small" data-dlvopen="${escapeAttr(String(o.id))}">Отвори →</button></td>
+      <td data-label="Код" style="white-space:nowrap"><b>${escapeHtml(l.code || "—")}</b></td>
+      <td data-label="Изделие">${escapeHtml(l.name || "")}</td>
+      <td class="num" data-label="Поръчани">${erpNum(q)}</td>
+      <td class="num" data-label="Доставени">${dl ? erpNum(dl) : "—"}${dl && dl >= q ? " ✅" : ""}</td>
     </tr>`;
-  };
-  const sec = s => {
-    const n = s.plan.length + s.bySrok.length;
-    return `
-      <h4 class="erp-group-head" style="margin-top:${s.i ? "18px" : "4px"}">🚚 ${s.i === 0 ? "ТАЗИ СЕДМИЦА" : "ДРУГАТА СЕДМИЦА"} — седмица ${s.inf.no} (${s.inf.per}) · <b>${n}</b> ${n === 1 ? "заявка" : "заявки"}</h4>
-      ${n ? `<div class="pay-scroll"><table class="report-table erp-table">
-        <thead><tr><th>Наш №</th><th>Клиент</th><th>Срок</th><th>Доставка</th><th class="num sell-cell">Остава</th><th>Статус</th><th></th></tr></thead>
-        <tbody>${s.plan.map(r => row(r, "plan")).join("")}${s.bySrok.map(r => row(r, "срок")).join("")}</tbody>
-      </table></div>` : `<p class="report-empty">Нищо планирано за тази седмица.</p>`}`;
-  };
-  v.innerHTML = `
-    <div class="erp-toolbar">
-      <button class="btn btn-small" id="co-dlv-back">← Назад</button>
-      <span class="erp-count">🚚 За доставка — тази и другата седмица</span>
-    </div>
-    <p class="hint" style="margin:4px 0 8px">По Плана за товарене, с напредъка на излизането. Най-отдолу във всяка седмица са и заявките БЕЗ план, чийто срок пада в нея (завършените не влизат там).</p>
-    ${secs.map(sec).join("")}`;
-  v.querySelector("#co-dlv-back").addEventListener("click", () => (typeof onBack === "function" ? onBack() : erpRenderCustomerOrders()));
-  v.querySelectorAll("[data-dlvopen]").forEach(b => b.addEventListener("click", () => erpOpenCO(b.dataset.dlvopen)));
+  }).join("");
+  const prodHtml = list.length ? list.map(g => `
+    <div style="margin:3px 0">
+      <b>${escapeHtml(g.code)}</b> ${escapeHtml(g.name)} <span class="erp-muted">· дял на заявката: ${erpNum(g.share)} бр.${g.shared ? " · обща серия с други заявки (бройките по операциите са общите)" : ""}</span><br>
+      <span style="font-size:12.5px">${g.ops.map(opChip).join(' <span class="erp-muted">→</span> ')}</span>
+    </div>`).join("")
+    : `<p class="erp-muted" style="margin:4px 0">Няма пуснато производство по тази заявка (или всичко е покрито от склада).</p>`;
+  return `
+    <div style="padding:6px 4px 2px">
+      <table class="report-table erp-table" style="margin:0 0 8px"><thead><tr><th>Код</th><th>Изделие</th><th class="num">Поръчани</th><th class="num">Доставени</th></tr></thead><tbody>${linesHtml}</tbody></table>
+      <div style="font-weight:700;margin:2px 0 4px">🏭 Докъде е стигнало производството</div>
+      ${prodHtml}
+    </div>`;
+}
+function erpCOPlanRowToggle(tr) {
+  const next = tr.nextElementSibling;
+  if (next && next.classList.contains("co-prog-row")) { next.remove(); return; }
+  // Други отворени разгъвания се затварят — едно по едно е по-прегледно.
+  const tb = tr.parentElement;
+  if (tb) tb.querySelectorAll("tr.co-prog-row").forEach(x => x.remove());
+  const o = (erpCOList || []).find(x => String(x.id) === String(tr.dataset.id));
+  if (!o) return;
+  const det = document.createElement("tr");
+  det.className = "co-prog-row";
+  det.innerHTML = `<td colspan="11" style="background:#f8fafc"><p class="erp-loading" style="margin:6px 0">Гледам докъде е стигнало производството…</p></td>`;
+  tr.after(det);
+  erpCOProgressHtml(o).then(html => { det.firstElementChild.innerHTML = html; })
+    .catch(e => { det.firstElementChild.innerHTML = `<p class="erp-error" style="margin:6px 0">${escapeHtml((e && e.message) || String(e))}</p>`; });
 }
 
 /* ---------- 🛒 „Какво поръчва клиентът“ (Данко, 03.12.2026) ----------
