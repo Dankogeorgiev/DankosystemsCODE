@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 140">
+  <defs>
+    <radialGradient id="arc" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="0.3" stop-color="#bae6fd"/><stop offset="0.65" stop-color="#38bdf8" stop-opacity="0.55"/><stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="helm" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#475569"/><stop offset="1" stop-color="#1e293b"/>
+    </linearGradient>
+  </defs>
+  <!-- заварчикът (силует с маска) -->
+  <path d="M26 128 q2 -34 26 -40 q20 -5 28 8 l-10 14 q-16 14 -16 18 z" fill="#334155"/>
+  <!-- маската -->
+  <path d="M44 26 q26 -8 34 16 q6 20 -8 34 q-16 12 -30 2 q-12 -10 -8 -30 q2 -16 12 -22 z" fill="url(#helm)"/>
+  <rect x="46" y="52" width="26" height="12" rx="3" fill="#38bdf8" opacity="0.95"/>
+  <rect x="46" y="52" width="26" height="5" rx="2.5" fill="#bae6fd" opacity="0.8"/>
+  <!-- ръката с клещите -->
+  <path d="M74 96 q14 -8 30 -2 l16 8 l-6 10 l-18 -4 q-12 0 -22 2 z" fill="#475569"/>
+  <rect x="112" y="92" width="22" height="7" rx="3" transform="rotate(18 112 92)" fill="#dc2626"/>
+  <rect x="130" y="99" width="14" height="4" rx="2" transform="rotate(18 130 99)" fill="#78716c"/>
+  <!-- двете ламарини, които се заваряват -->
+  <rect x="96" y="118" width="96" height="10" rx="2" fill="#64748b"/>
+  <rect x="96" y="116" width="46" height="4" fill="#94a3b8"/>
+  <rect x="146" y="116" width="46" height="4" fill="#94a3b8"/>
+  <!-- шевът -->
+  <g fill="#fbbf24"><circle cx="150" cy="118" r="2"/><circle cx="156" cy="118" r="2"/><circle cx="162" cy="118" r="2"/></g>
+  <!-- дъгата -->
+  <circle cx="146" cy="113" r="24" fill="url(#arc)"/>
+  <circle cx="146" cy="113" r="4" fill="#f0f9ff"/>
+  <g stroke="#fbbf24" stroke-width="2.2" stroke-linecap="round">
+    <line x1="146" y1="113" x2="128" y2="96"/><line x1="146" y1="113" x2="162" y2="94"/>
+    <line x1="146" y1="113" x2="170" y2="104"/><line x1="146" y1="113" x2="124" y2="110"/>
+  </g>
+  <g fill="#fcd34d">
+    <circle cx="124" cy="92" r="1.8"/><circle cx="167" cy="90" r="1.8"/><circle cx="176" cy="101" r="1.6"/><circle cx="119" cy="107" r="1.6"/>
+  </g>
+</svg>

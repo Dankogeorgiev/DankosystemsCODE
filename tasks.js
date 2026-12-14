@@ -1375,6 +1375,17 @@ function wsTileIcon(v, label) {
   if (v === "__mine") return "👷";
   return WS_TILE_ICONS[wsNorm(label || v)] || WS_TILE_ICONS[wsNorm(v)] || "🏭";
 }
+// Реалистични картинки (SVG в репото, ws-img/) — за цеховете, които ги имат;
+// останалите си остават с емоджи. Данко, 14.12.2026.
+const WS_TILE_IMGS = {
+  "лазери": "ws-img/laser.svg", "разкрой тръби": "ws-img/tubes.svg",
+  "cnc цех": "ws-img/cnc.svg", "преси": "ws-img/presa.svg",
+  "абкант": "ws-img/abkant.svg", "заваръчно": "ws-img/zavarka.svg",
+};
+function wsTileImg(v, label) {
+  if (v === "__all" || v === "__mine") return "";
+  return WS_TILE_IMGS[wsNorm(label || v)] || WS_TILE_IMGS[wsNorm(v)] || "";
+}
 function renderWsPicker() {
   const host = document.getElementById("ws-picker");
   const sel = document.getElementById("task-workshop");
@@ -1391,8 +1402,9 @@ function renderWsPicker() {
   host.innerHTML = `<h3 class="ws-pick-title">Избери цех</h3><div class="ws-pick-grid">` +
     [...sel.options].map(o => {
       const n = cnt(o.value);
+      const img = wsTileImg(o.value, o.textContent);
       return `<button type="button" class="ws-tile" data-ws="${escapeAttr(o.value)}">
-        <span class="ws-tile-ico">${wsTileIcon(o.value, o.textContent)}</span>
+        <span class="ws-tile-ico">${img ? `<img class="ws-tile-img" src="${img}" alt="" loading="lazy" />` : wsTileIcon(o.value, o.textContent)}</span>
         <span class="ws-tile-name">${escapeHtml(o.textContent)}</span>
         <span class="ws-tile-cnt">${n ? n + (n === 1 ? " задача" : " задачи") : "няма задачи"}</span>
       </button>`;

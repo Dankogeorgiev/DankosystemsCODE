@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 140">
+  <defs>
+    <linearGradient id="sheet" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#334155"/><stop offset="1" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="head" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#94a3b8"/><stop offset="1" stop-color="#475569"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fff7ed"/><stop offset="0.35" stop-color="#fdba74"/><stop offset="1" stop-color="#fdba74" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <!-- ламарината -->
+  <polygon points="12,96 152,96 188,126 48,126" fill="url(#sheet)"/>
+  <polygon points="12,96 152,96 152,100 12,100" fill="#1e293b" opacity="0.6"/>
+  <!-- изрязаният шев -->
+  <path d="M55 112 Q85 104 118 111" fill="none" stroke="#fb923c" stroke-width="2.4" stroke-linecap="round" opacity="0.9"/>
+  <path d="M55 112 Q85 104 118 111" fill="none" stroke="#fff7ed" stroke-width="0.9" stroke-linecap="round"/>
+  <!-- порталът -->
+  <rect x="88" y="8" width="26" height="14" rx="3" fill="#475569"/>
+  <rect x="97" y="20" width="8" height="26" rx="2" fill="url(#head)"/>
+  <!-- режещата глава -->
+  <path d="M93 46 h16 l-3 14 h-10 z" fill="url(#head)" stroke="#334155" stroke-width="1"/>
+  <rect x="91" y="42" width="20" height="6" rx="2" fill="#64748b"/>
+  <!-- лъчът -->
+  <rect x="99.1" y="60" width="3.8" height="49" fill="#a78bfa"/>
+  <rect x="100.2" y="60" width="1.6" height="49" fill="#f5f3ff"/>
+  <!-- точката на рязане -->
+  <circle cx="101" cy="110" r="17" fill="url(#glow)"/>
+  <circle cx="101" cy="110" r="3.4" fill="#fffbeb"/>
+  <!-- искри -->
+  <g stroke="#fb923c" stroke-width="2.1" stroke-linecap="round">
+    <line x1="101" y1="108" x2="83" y2="92"/><line x1="101" y1="108" x2="120" y2="93"/>
+    <line x1="101" y1="110" x2="78" y2="110"/><line x1="101" y1="110" x2="126" y2="107"/>
+    <line x1="101" y1="112" x2="88" y2="124"/><line x1="101" y1="112" x2="116" y2="122"/>
+  </g>
+  <g fill="#fcd34d">
+    <circle cx="79" cy="88" r="1.7"/><circle cx="125" cy="90" r="1.7"/><circle cx="73" cy="111" r="1.5"/>
+    <circle cx="131" cy="106" r="1.5"/><circle cx="84" cy="128" r="1.5"/><circle cx="120" cy="126" r="1.5"/>
+  </g>
+</svg>
