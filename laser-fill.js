@@ -66,7 +66,7 @@ async function openLaserFill() {
     <td>${isAdmin ? `<input type="checkbox" class="lf-sel" data-id="${r.id}" title="Избери реда — за обединяване на един и същ детайл или за масово изтриване" /> ` : ""}${lfillFmt(r.date)}</td>
     <td>${escapeHtml(r.workshop || "Лазери")}</td>
     <td>${isAdmin ? `<input type="text" class="lf-client" data-id="${r.id}" value="${escapeAttr(r.client || "")}" list="lf-clients" style="width:105px" placeholder="клиент…" title="За кого е рязано — стеснява подсказките за кода" />` : escapeHtml(r.client || "")}</td>
-    <td>${isAdmin ? `<input type="text" class="lf-code" data-id="${r.id}" value="${escapeAttr(r.code || "")}" list="lf-codes" style="width:110px" placeholder="код…" /><div class="lf-sugg-slot" data-id="${r.id}"></div>` : `<b>${escapeHtml(r.code || "—")}</b>`}</td>
+    <td>${isAdmin ? `<input type="text" class="lf-code" data-id="${r.id}" value="${escapeAttr(r.code || "")}" list="lf-codes" style="width:110px" placeholder="код…" /><button type="button" class="btn btn-small lf-ai" data-id="${r.id}" title="🔍 Намери код с AI — по описание и/или снимка на детайла">🤖</button><div class="lf-sugg-slot" data-id="${r.id}"></div>` : `<b>${escapeHtml(r.code || "—")}</b>`}</td>
     <td>${escapeHtml(r.thickness || "")}</td>
     <td>${escapeHtml(r.name || "")}${r.merged ? `<div class="erp-muted" style="font-size:11px" title="${escapeAttr(r.merged.map(x => lfillFmt(x.date) + " · " + x.qty + " бр. · " + (x.worker || "")).join("\n"))}">🔗 обединени ${r.merged.length} реда</div>` : ""}</td>
     <td class="num"><b>${erpNum(r.qty)}</b></td>
@@ -86,7 +86,7 @@ async function openLaserFill() {
   const newRow = i => `<tr class="lf-new">
     <td><input type="date" class="lfn-date" data-i="${i}" value="${lfillToday()}" style="width:125px" /></td>
     <td><input type="text" class="lfn-client" data-i="${i}" list="lf-clients" style="width:105px" placeholder="за кого е" title="Клиентът, за когото е рязано — помага кодът да се намери сам" /></td>
-    <td><input type="text" class="lfn-code" data-i="${i}" list="lf-codes" style="width:100px" placeholder="ако го знаеш" /></td>
+    <td><input type="text" class="lfn-code" data-i="${i}" list="lf-codes" style="width:100px" placeholder="ако го знаеш" /><button type="button" class="btn btn-small lf-ai" data-i="${i}" title="🔍 Намери код с AI — по описание и/или снимка на детайла">🤖</button></td>
     <td><input type="text" class="lfn-thick" data-i="${i}" style="width:70px" placeholder="напр. 3" /></td>
     <td><input type="text" class="lfn-name" data-i="${i}" style="min-width:150px;width:100%" placeholder="наименование / мостра / за нас" /><div class="lf-sugg-slot" data-i="${i}"></div></td>
     <td><input type="number" class="lfn-qty" data-i="${i}" min="0" step="1" style="width:65px" placeholder="бр." /></td>
@@ -167,6 +167,16 @@ async function openLaserFill() {
     }, 250);
   });
   newBody.addEventListener("click", e => {
+    // 🔍 „Намери код с AI“ за нов ред — с каквото е попълнено дотук.
+    const ai = e.target.closest(".lf-ai");
+    if (ai && typeof openFindCode === "function") {
+      const tr = ai.closest("tr");
+      const g = c => { const el = tr && tr.querySelector("." + c); return el ? el.value.trim() : ""; };
+      openFindCode({ client: g("lfn-client"), name: g("lfn-name"), thick: g("lfn-thick") }, code => {
+        const inp = tr && tr.querySelector(".lfn-code"); if (inp) inp.value = code;
+      });
+      return;
+    }
     const b = e.target.closest(".lf-sugg-btn"); if (!b) return;
     const tr = b.closest("tr"); const inp = tr && tr.querySelector(".lfn-code");
     if (inp) inp.value = b.dataset.code;
@@ -264,6 +274,19 @@ async function openLaserFill() {
   if (pendBody) {
     pending.forEach(r => pendSlotFill(r.id));
     pendBody.addEventListener("click", e => {
+      // 🔍 „Намери код с AI“ за чакащ ред — клиент/име/дебелина са готови.
+      const ai = e.target.closest(".lf-ai");
+      if (ai && typeof openFindCode === "function") {
+        const r = (LFILL || []).find(x => Number(x.id) === Number(ai.dataset.id));
+        if (!r) return;
+        openFindCode({ client: r.client || "", name: r.name || "", thick: r.thickness || "" }, code => {
+          const inp = wrap.querySelector(`.lf-code[data-id="${r.id}"]`);
+          if (inp) { inp.value = code; inp.dispatchEvent(new Event("change")); }
+          const slot = wrap.querySelector(`.lf-sugg-slot[data-id="${r.id}"]`);
+          if (slot) slot.innerHTML = `<span class="erp-muted" style="font-size:11px">✓ сложен код <b>${escapeHtml(code)}</b></span>`;
+        });
+        return;
+      }
       const b = e.target.closest(".lf-sugg-btn"); if (!b) return;
       const tr = b.closest("tr"); const inp = tr && tr.querySelector(".lf-code");
       if (inp) { inp.value = b.dataset.code; inp.dispatchEvent(new Event("change")); }

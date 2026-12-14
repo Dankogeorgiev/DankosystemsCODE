@@ -77,6 +77,10 @@ function tubesV2Render() {
       ${ready ? "" : `<div class="tv2-waitlbl">⏳ чака друг цех</div>`}
       <div class="tv2-meta">${nos.map(n => "№" + escapeHtml(String(n))).join(", ") || "—"}${t.client ? " · " + escapeHtml(t.client) : ""}</div>
       <div class="tv2-code">${escapeHtml(t.code || "")}</div>
+      <div class="tv2-acts">
+        <button type="button" class="btn tv2-lbl${t.lblPrintedAt ? " tv2-printed" : ""}" data-tid="${escapeAttr(String(t.id))}" title="${t.lblPrintedAt ? `Етикетът е принтиран на ${escapeAttr(typeof erpDMY === "function" ? (erpDMY(t.lblPrintedAt) || t.lblPrintedAt) : t.lblPrintedAt)}${t.lblPrintedBy ? " от " + escapeAttr(t.lblPrintedBy) : ""} — може пак` : "Принтира палетния етикет на тази задача"}">🏷 ЕТИКЕТ${t.lblPrintedAt ? ` <span class="tv2-ok">✓</span>` : ""}</button>
+        <button type="button" class="btn tv2-drw" data-tid="${escapeAttr(String(t.id))}" title="Принтира чертежа на детайла">📄 ЧЕРТЕЖ</button>
+      </div>
       <div class="tv2-go">✅ ОТЧЕТИ НАРЯЗАНОТО</div>
     </div>`;
   }).join("");
@@ -91,10 +95,14 @@ function tubesV2Render() {
     ${rows.length ? `<div class="tv2-grid">${tiles}</div>`
       : `<p class="tv2-empty">🎉 Няма задачи за рязане — всичко е отчетено.</p>`}`;
 
-  box.querySelectorAll(".tv2-tile").forEach(el => el.addEventListener("click", () => {
+  box.querySelectorAll(".tv2-tile").forEach(el => el.addEventListener("click", e => {
+    if (e.target.closest(".tv2-lbl,.tv2-drw")) return;   // бутоните си имат своя работа
     const t = (TASKS || []).find(x => String(x.id) === el.dataset.tid);
     if (t) tubesV2Report(t);
   }));
+  const tFor = b => (TASKS || []).find(x => String(x.id) === b.dataset.tid);
+  box.querySelectorAll(".tv2-lbl").forEach(b => b.addEventListener("click", () => { const t = tFor(b); if (t) tubesV2Label(t, b); }));
+  box.querySelectorAll(".tv2-drw").forEach(b => b.addEventListener("click", () => { const t = tFor(b); if (t) tubesV2Drawing(t, b); }));
   const sb2 = box.querySelector("#tv2-sheets");
   if (sb2) sb2.addEventListener("click", tubesV2Sheets);
   const v1 = box.querySelector("#tv2-v1");
@@ -104,6 +112,67 @@ function tubesV2Render() {
     if (typeof applyTasksAccess === "function") applyTasksAccess();   // показва бутона „🪚 Прост изглед“
     renderTasks();
   });
+}
+
+/* 🏷 ЕТИКЕТ направо от плочката: първо търси реда на този код в Запазените
+   разкрои (там са точната тръба, дължината и бройките по заявка) — печата
+   СЪЩИЯ палетен етикет като офиса. Ако го няма там, етикетът се строи от
+   самата задача. */
+async function tubesV2Label(t, btn) {
+  if (typeof cutPrintLabels !== "function") { alert("Модулът за етикетите не е зареден — презареди страницата."); return; }
+  if (btn) { btn.disabled = true; btn.textContent = "…"; }
+  let row = null;
+  try {
+    if (typeof cutSavedLoad === "function") {
+      CUT_SAVED = null;
+      const list = await cutSavedLoad();
+      outer: for (const s of (list || [])) {
+        for (const r of (s.rows || [])) {
+          const srcs = (r.srcs || []).filter(x => String(x.nodeCode || x.prodCode || "").trim() === String(t.code || "").trim() && String(t.code || "").trim());
+          if (srcs.length) { row = { name: r.name, lenMm: r.lenMm, cuts: srcs.reduce((a, x) => a + (Number(x.cuts) || 0), 0), srcs, label: true }; break outer; }
+        }
+      }
+    }
+  } catch (e) {}
+  if (!row) {
+    const q = Number(t.qty) || 0, left = Math.max(0, q - (Number(t.produced) || 0));
+    row = {
+      name: tv2Type(t), lenMm: tv2Len(t), cuts: left || q, label: true,
+      srcs: [{ client: t.client || "", no: (typeof taskOrderNos === "function" && taskOrderNos(t)[0]) || "", prodCode: t.code || "", prod: t.product || "", prodQty: q, cuts: left || q }],
+    };
+  }
+  if (btn) { btn.disabled = false; }
+  cutPrintLabels([row]);
+  // ✓ Отбелязваме НА ЗАДАЧАТА, че етикетът е пуснат за печат — бутонът
+  // позеленява на всички устройства (и след презареждане).
+  t.lblPrintedAt = new Date().toISOString().slice(0, 10);
+  t.lblPrintedBy = (typeof MY_WORKER !== "undefined" && MY_WORKER) || (typeof MY_ACCESS !== "undefined" && MY_ACCESS && MY_ACCESS.email) || "";
+  if (btn) { btn.classList.add("tv2-printed"); btn.innerHTML = `🏷 ЕТИКЕТ <span class="tv2-ok">✓</span>`; }
+  if (typeof tSaveTask === "function") { try { await tSaveTask(t); } catch (e) { /* печатът е минал — отметката ще се сложи при следващ печат */ } }
+}
+
+/* 📄 ЧЕРТЕЖ направо от плочката: файлът на задачата (📎), а ако няма —
+   чертежът на продукта от Склад детайли (по кода). Печата през същата
+   машина като „Чертежи“ в Подготовка за производство. */
+async function tubesV2Drawing(t, btn) {
+  if (typeof cutPrintFile !== "function") { alert("Модулът за печата не е зареден — презареди страницата."); return; }
+  if (btn) { btn.disabled = true; btn.textContent = "…"; }
+  let f = null;
+  const fl = Array.isArray(t.files) ? t.files.filter(x => x && x.url) : [];
+  if (fl.length) f = fl[0];
+  if (!f) {
+    try {
+      const code = String(t.code || "").trim();
+      if (code) {
+        const { data } = await sb.from("products").select("id,drawings").eq("code", code).not("drawings", "is", null).limit(1);
+        const list = (data && data[0] && Array.isArray(data[0].drawings)) ? data[0].drawings.filter(d => d && d.url) : [];
+        if (list.length) f = list[0];
+      }
+    } catch (e) {}
+  }
+  if (btn) { btn.disabled = false; btn.textContent = "📄 ЧЕРТЕЖ"; }
+  if (!f) { alert("Детайлът няма качен чертеж — нито на задачата (📎), нито в Склад детайли."); return; }
+  await cutPrintFile({ url: f.url, fname: f.name || "чертеж", type: f.type || "" });
 }
 
 /* Големият диалог за отчитане: едно число + един зелен бутон. */
