@@ -2027,13 +2027,15 @@ function renderTasks() {
     const cols = colgroup.querySelectorAll("col");
     if (cols[10]) cols[10].insertAdjacentElement("afterend", colClaim); else colgroup.appendChild(colClaim);
   } else if (!showClaim && colClaim) { colClaim.remove(); }
-  // 📐 Абкант V2: колоната „Чертеж" се разширява за миниатюрата (взима
-  // от „Отговорник" и от последната колона); V1 връща нормалните ширини.
+  // 📐 Миниатюри: „Чертеж" остава ШИРОК (16%), а всички колони СЛЕД него се
+  // стесняват, за да се вижда цялата последна колона с инструментите
+  // (Запиши/Брак/QR/✎ — и прехвърлянето по цехове). Данко, 14.12.2026.
   if (colgroup) {
     const cols = colgroup.querySelectorAll("col:not(.col-claim)");
-    if (cols[3]) cols[3].style.width = v2abk ? "16%" : "6%";
-    if (cols[10]) cols[10].style.width = v2abk ? "8%" : "13%";
-    if (cols[12]) cols[12].style.width = v2abk ? "11%" : "16%";
+    const W = v2abk
+      ? ["4%", "8%", "10%", "16%", "4.5%", "6%", "4.5%", "4.5%", "4.5%", "5.5%", "7.5%", "5%", "20%"]
+      : ["4%", "9%", "10%", "6%", "6%", "6%", "6%", "6%", "5%", "7%", "13%", "6%", "16%"];
+    cols.forEach((c, i) => { if (W[i]) c.style.width = W[i]; });
   }
   // Цех Заваряване: „Коментар" вместо „Въпрос".
   const thQ = document.getElementById("th-question");

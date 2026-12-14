@@ -1984,3 +1984,12 @@ body.samples-hidden .btn-todo-fab { left: 18px; }
 /* 🏭 Плочките на цеховете: реалистичните SVG картинки (ws-img/) */
 .ws-tile-img { height: 92px; width: auto; max-width: 100%; display: block; margin: 0 auto; }
 @media (max-width: 760px) { .ws-tile-img { height: 72px; } }
+
+/* 📐 Изгледът с миниатюрите: колоните след чертежа са стеснени, затова
+   клетките и инструментите вдясно стават по-компактни — всичко се вижда. */
+#tasks-modal.abk2-mode .tasks-table th,
+#tasks-modal.abk2-mode .tasks-table td { padding-left: 4px; padding-right: 4px; }
+#tasks-modal.abk2-mode .tasks-table select,
+#tasks-modal.abk2-mode .tasks-table input[type="number"],
+#tasks-modal.abk2-mode .tasks-table input[type="text"] { max-width: 100%; box-sizing: border-box; }
+#tasks-modal.abk2-mode .tasks-table td:last-child .btn { padding: 4px 7px; font-size: 12.5px; margin: 1px 0; }
