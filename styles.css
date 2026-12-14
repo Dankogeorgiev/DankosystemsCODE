@@ -1876,6 +1876,18 @@ body.samples-hidden .btn-todo-fab { left: 18px; }
 .ws-tile-ico { font-size: 54px; line-height: 1; }
 .ws-tile-name { font-size: 17px; font-weight: 800; color: #0f172a; text-align: center; }
 .ws-tile-cnt { font-size: 13px; color: #64748b; }
+
+/* 🧵 Филтрите на ЕДИН ред (по Данко, 14.12.2026): цех + служител + клиент +
+   № + търсене са компактни и стоят на един ред, а „Служители“ е в края на
+   същия ред. Бутоните са на отделен, втори ред (.tasks-btn-row). */
+#tasks-modal .tasks-controls select,
+#tasks-modal .tasks-controls input[type="search"] { width: auto; max-width: 230px; }
+#tasks-modal #task-search { flex: 1 1 190px; max-width: 330px; }
+#tasks-modal .tasks-controls #worker-bar { margin-left: auto; padding: 0; border: 0; background: transparent; justify-content: flex-end; }
+#tasks-modal .tasks-btn-row { padding-top: 8px; }
+@media (max-width: 760px) {
+  #tasks-modal .tasks-controls #worker-bar { margin-left: 0; justify-content: flex-start; flex: 1 1 100%; }
+}
 @media (max-width: 760px) {
   .abk-thumb img, .abk-thumb .abk-pdf-wait { max-width: 100%; max-height: 180px; }
 }

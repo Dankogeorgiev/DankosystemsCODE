@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>СИСТЕМАТА</title>
-  <link rel="stylesheet" href="styles.css?v=355" />
+  <link rel="stylesheet" href="styles.css?v=356" />
   <link rel="stylesheet" href="erp.css?v=343" />
   <link rel="stylesheet" href="crm.css?v=2" />
 </head>
@@ -30,7 +30,7 @@
       </label>
       <p id="login-error" class="login-error"></p>
       <button type="submit" id="login-submit" class="btn btn-primary btn-block">Вход</button>
-      <p class="login-version">версия 1119</p>
+      <p class="login-version">версия 1120</p>
     </form>
   </div>
 
@@ -484,6 +484,10 @@
         <select id="task-client-filter" title="Клиент — покажи всичко пуснато за избран клиент"><option value="">Всички клиенти</option></select>
         <select id="task-order-filter" title="№ заявка — покажи всичко пуснато по избраната наша заявка"><option value="">Всички №</option></select>
         <input type="search" id="task-search" placeholder="Търси клиент/продукт/код/№ заявка..." />
+        <div id="worker-bar" class="worker-bar"></div>
+      </div>
+
+      <div class="tasks-controls tasks-btn-row">
         <label class="task-ready-lbl" title="Показвай само задачите, за които детайлите вече са пристигнали от предната операция (не се чакат други цехове)"><input type="checkbox" id="task-ready-filter" /> ⚡ Само готови за работа</label>
         <button type="button" id="task-archive-btn" class="btn btn-small" title="Всички изпълнени задачи, по цехове — както активните, само че архив">🗄 Архив производство<span id="done-count"></span></button>
         <button id="btn-orders-prod" class="btn btn-small" title="Покажи поръчките в производство и детайлите на пуснатите продукти">📋 Поръчки в производство</button>
@@ -503,8 +507,6 @@
         <button id="btn-laser-fill" class="btn btn-small btn-accent" hidden title="Единични бройки, с които се пълнят листовете (мостри / рязано за нас)">🔥 ПЪЛНЕЖ</button>
         <button id="btn-export-tasks" class="btn btn-small" title="Свали показания списък като Excel за печат">⤓ Excel (за печат)</button>
       </div>
-
-      <div id="worker-bar" class="worker-bar"></div>
 
       <div id="tasks-view">
         <div id="ws-picker" class="ws-picker"></div>
