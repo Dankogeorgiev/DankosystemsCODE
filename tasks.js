@@ -1159,6 +1159,8 @@ function printDayPlan(dayISO, onlyWorker, seqIds) {
      • Заявката им е ЗАВЪРШЕНА (доставена) — приключването на заявка сменя
        само статуса ѝ; задачите по цеховете НЕ се пипат (махат се само с
        „Изтегли от производство" или при триене на заявката).
+     • Заявката им е ИЗТРИТА — старите изтривания не махаха задачите,
+       и те останаха сираци (по Данко, 14.12.2026).
    Закриването е ОБРАТИМО: задачата отива в 🗄 Архив производство. Нищо не се
    трие — отчетите, движенията и вечният дневник остават непокътнати. */
 async function staleTasksDialog() {
@@ -1187,9 +1189,17 @@ async function staleTasksDialog() {
   };
   const reasonOf = t => {
     if ((Number(t.qty) || 0) <= 0) return "нулево количество";
-    const ids = taskSeriesOrders(t).map(o => String(o.id));
+    // Производството за склад (серии „склад:“) не е по заявка — не го съдим тук.
+    const ids = taskSeriesOrders(t).map(o => String(o.id)).filter(id => id && !/^stock/i.test(id));
+    if (!ids.length) return "";
     const known = ids.filter(id => ordMap[id]);
-    if (ids.length && known.length === ids.length && known.every(id => ordDone(ordMap[id]))) return "заявката е приключена (доставена)";
+    // Заявката е ИЗТРИТА → задачите ѝ са сираци и стоят вечно (по Данко, 14.12.2026).
+    if (!known.length) return "заявката е изтрита (няма я в Заявки)";
+    if (known.every(id => ordDone(ordMap[id]))) {
+      return known.length === ids.length
+        ? "заявката е приключена (доставена)"
+        : "заявките са приключени или изтрити";
+    }
     return "";
   };
 
@@ -1311,7 +1321,7 @@ function renderProdLoadBar() {
     + `<button type="button" class="btn btn-small btn-primary" id="prod-shift" title="Подреди задачите на служител за днес/утре и разпечатай за бригадира">📅 План за смяната</button>`
     + `<button type="button" class="btn btn-small" id="prod-merge" title="В кои цехове поръчките да НЕ се сливат в обща серия">⚙ Сливане</button>`
     + `<button type="button" class="btn btn-small" id="prod-cap">⚙ Капацитет</button>`
-    + `<button type="button" class="btn btn-small" id="prod-stale" title="Задачи, които не могат да свършат: с нулево количество или от вече приключени (доставени) заявки">🧹 Стари задачи</button>`
+    + `<button type="button" class="btn btn-small" id="prod-stale" title="Задачи, които не могат да свършат: с нулево количество, от вече приключени (доставени) или от изтрити заявки">🧹 Стари задачи</button>`
     + `<button type="button" class="btn btn-small" id="prod-print">🖨 Дневен план</button>`
     + (times ? "" : `<span class="erp-muted" style="font-size:11.5px">(часовете идват от Продукти → „⏱ Обнови времената")</span>`);
   const sb2 = bar.querySelector("#prod-shift"); if (sb2) sb2.addEventListener("click", () => shiftPlanDialog());
@@ -1564,6 +1574,9 @@ function applyTasksAccess() {
   // „🔧 Пусни заседнали вериги" — само за админи (ремонтен инструмент).
   const fxc = document.getElementById("tasks-fix-chains");
   if (fxc) fxc.hidden = w;
+  // „🧹 Стари задачи" — само за админи (закрива натрупаното от приключени/изтрити заявки).
+  const stl = document.getElementById("tasks-stale");
+  if (stl) stl.hidden = w;
   // „Заваръчно роботи“ — за админи и за служители от цех Заваръчно
   const wr = document.getElementById("tasks-welding-roboti");
   if (wr) wr.hidden = !(!w || MY_ACCESS.workshop === "Заваръчно");
