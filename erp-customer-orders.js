@@ -2336,18 +2336,23 @@ async function erpCOProgressHtml(o) {
   const sid = String(o.id);
   let tasks = [];
   try { tasks = await erpCOProgTasks(); } catch (e) { return `<p class="erp-error" style="margin:6px 0">Задачите не се заредиха: ${escapeHtml(e.message || String(e))}</p>`; }
+  try { if (typeof erpEnsureLoaded === "function") await erpEnsureLoaded(); } catch (e) {}   // ERP.matById за „чака материал“
   // Веригите на ТАЗИ заявка, групирани по изделие (възел): операциите по ред.
-  const chains = {};
+  // SERIES индексът (по seriesKey, от ВСИЧКИ задачи) храни проверката на
+  // сглобките: gate ключовете сочат завършващата операция на всеки възел.
+  const chains = {}, SERIES = {};
   tasks.forEach(r => {
     const d = r.data || {}, src = d.source || {};
     if (src.kind !== "series") return;
+    if (src.seriesKey) SERIES[String(src.seriesKey)] = { made: Number(d.produced) || 0, code: String(src.code || d.code || ""), name: String(src.product || d.product || "") };
     const me = (src.orders || []).find(x => String((x && x.id) || "") === sid);
     if (!me) return;
     const key = String(src.pid != null ? src.pid : (src.code || d.code || "?"));
     const g = chains[key] = chains[key] || { code: String(src.code || d.code || ""), name: String(src.product || d.product || ""), role: src.role || "", share: 0, shared: false, ops: [] };
     if ((src.orders || []).length > 1) g.shared = true;
     const sq = Number(me.qty) || 0; if (sq > g.share) g.share = sq;
-    g.ops.push({ step: Number(src.step) || 0, op: String(d.operation || ""), ws: String(d.workshop || ""), qty: Number(d.qty) || 0, made: Number(d.produced) || 0, done: !!r.done });
+    g.ops.push({ step: Number(src.step) || 0, op: String(d.operation || ""), ws: String(d.workshop || ""), qty: Number(d.qty) || 0, made: Number(d.produced) || 0, done: !!r.done,
+      gate: Array.isArray(src.gate) ? src.gate : null, mats: Array.isArray(src.materials) ? src.materials : null });
   });
   const list = Object.values(chains);
   list.forEach(g => g.ops.sort((a, b) => a.step - b.step));
@@ -2356,6 +2361,47 @@ async function erpCOProgressHtml(o) {
     const ok = s.done || (s.qty > 0 && s.made >= s.qty);
     const col = ok ? "#15803d" : (s.made > 0 ? "#b45309" : "#64748b");
     return `<span style="white-space:nowrap;color:${col}">${escapeHtml(s.op)} <span class="erp-muted">(${escapeHtml(s.ws)})</span>: <b>${erpNum(s.made)}/${erpNum(s.qty)}</b>${ok ? " ✓" : ""}</span>`;
+  };
+  // ЗАЩО СТОИ (Данко, 14.12.2026): първата незавършена операция на веригата +
+  // какво ѝ липсва — възли за сглобката (gate), предишната операция, материал
+  // в склада. Ако нищо не липсва — „ред е на цех …“.
+  const r2 = x => Math.round(x * 100) / 100;
+  const reasonOf = g => {
+    const pend = g.ops.find(s => !(s.done || (s.qty > 0 && s.made >= s.qty)));
+    if (!pend) return `<span style="color:#15803d">✅ всичко по веригата е готово</span>`;
+    const i = g.ops.indexOf(pend);
+    const left = Math.max(0, pend.qty - pend.made);
+    if (pend.gate && pend.gate.length) {   // сглобка: чака ли възлите?
+      const waits = [];
+      pend.gate.forEach(ge => {
+        const pt = SERIES[String(ge.key)];
+        const have = (pt ? pt.made : 0) + (Number(ge.stock) || 0);
+        const need = pend.qty * (Number(ge.per) || 1);
+        if (have + 1e-9 < need) waits.push(`${pt ? `<b>${escapeHtml(pt.code)}</b> ${escapeHtml(pt.name)}` : escapeHtml(String(ge.key).split("¦")[0])} — готови ${erpNum(have)} от ${erpNum(need)}`);
+      });
+      if (waits.length) return `<span style="color:#b91c1c">⏸ „${escapeHtml(pend.op)}“ чака ВЪЗЛИТЕ за сглобката: ${waits.join(" · ")}</span>`;
+    }
+    if (i > 0) {   // чака ли предишната операция?
+      const prev = g.ops[i - 1];
+      const avail = Math.max(0, prev.made - pend.made);
+      if (avail <= 0) return `<span style="color:#b91c1c">⏸ „${escapeHtml(pend.op)}“ (${escapeHtml(pend.ws)}) чака „${escapeHtml(prev.op)}“ (${escapeHtml(prev.ws)}) — там са готови ${erpNum(prev.made)} от ${erpNum(prev.qty)}</span>`;
+      return `<span style="color:#2563eb">▶ може да продължи: ${erpNum(avail)} бр. чакат цех ${escapeHtml(pend.ws)} за „${escapeHtml(pend.op)}“</span>`;
+    }
+    if (pend.mats && pend.mats.length && typeof ERP !== "undefined" && ERP.matById) {   // първа операция: материалът?
+      const miss = [];
+      pend.mats.forEach(mm => {
+        const m = ERP.matById[mm.mid] || ERP.matById[Number(mm.mid)];
+        const need = left * (Number(mm.per) || 0);
+        if (m && need > 0 && (Number(m.stock) || 0) + 1e-9 < need) miss.push(`${escapeHtml(m.name || "материал " + mm.mid)} — има ${erpNum(r2(Number(m.stock) || 0))}, трябват ${erpNum(r2(need))} ${escapeHtml(m.unit || "")}`);
+      });
+      if (miss.length) return `<span style="color:#b91c1c">⏸ чака МАТЕРИАЛ: ${miss.join(" · ")}</span>`;
+    }
+    const base = pend.made > 0
+      ? `▶ работи се: „${escapeHtml(pend.op)}“ (${escapeHtml(pend.ws)}) — готови ${erpNum(pend.made)} от ${erpNum(pend.qty)}`
+      : `▶ не е започната — ред е на цех ${escapeHtml(pend.ws)} („${escapeHtml(pend.op)}“)${pend.mats && pend.mats.length ? ", материалът е наличен" : ""}`;
+    const nxt = g.ops[i + 1];
+    const navail = nxt ? Math.max(0, pend.made - nxt.made) : 0;
+    return `<span style="color:#2563eb">${base}${nxt && navail > 0 ? ` · „${escapeHtml(nxt.op)}“ (${escapeHtml(nxt.ws)}) може да продължи с ${erpNum(navail)} бр.` : ""}</span>`;
   };
   const linesHtml = (o.lines || []).map(l => {
     const q = erpToNum(l.qty) || 0, dl = Math.min(Math.max(0, Number(l.delivered) || 0), q);
@@ -2370,6 +2416,7 @@ async function erpCOProgressHtml(o) {
     <div style="margin:3px 0">
       <b>${escapeHtml(g.code)}</b> ${escapeHtml(g.name)} <span class="erp-muted">· дял на заявката: ${erpNum(g.share)} бр.${g.shared ? " · обща серия с други заявки (бройките по операциите са общите)" : ""}</span><br>
       <span style="font-size:12.5px">${g.ops.map(opChip).join(' <span class="erp-muted">→</span> ')}</span>
+      <div style="font-size:12.5px;margin-top:1px">${reasonOf(g)}</div>
     </div>`).join("")
     : `<p class="erp-muted" style="margin:4px 0">Няма пуснато производство по тази заявка (или всичко е покрито от склада).</p>`;
   return `
