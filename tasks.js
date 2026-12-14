@@ -1163,7 +1163,14 @@ function printDayPlan(dayISO, onlyWorker, seqIds) {
        и те останаха сираци (по Данко, 14.12.2026).
    Закриването е ОБРАТИМО: задачата отива в 🗄 Архив производство. Нищо не се
    трие — отчетите, движенията и вечният дневник остават непокътнати. */
+/* Чистката е САМО за Данко и Григор (по Данко, 14.12.2026) — масово
+   закриване на задачи не е за всеки офис-акаунт. */
+function staleTasksAllowed() {
+  const e = ((typeof MY_ACCESS !== "undefined" && MY_ACCESS && MY_ACCESS.email) || "").toLowerCase();
+  return e === "dankog@gmail.com" || e === "grigor.baykov@dankosystems.com";
+}
 async function staleTasksDialog() {
+  if (!staleTasksAllowed()) { alert("„🧹 Стари задачи“ е само за Данко и Григор."); return; }
   const { wrap, close } = erpDialog(`<h3>🧹 Стари задачи</h3><div id="st-body"><p class="erp-muted">Проверявам заявките…</p></div>
     <div class="erp-dialog-actions">
       <button class="btn" id="st-closed">🗄 Виж закритите</button>
@@ -1321,7 +1328,7 @@ function renderProdLoadBar() {
     + `<button type="button" class="btn btn-small btn-primary" id="prod-shift" title="Подреди задачите на служител за днес/утре и разпечатай за бригадира">📅 План за смяната</button>`
     + `<button type="button" class="btn btn-small" id="prod-merge" title="В кои цехове поръчките да НЕ се сливат в обща серия">⚙ Сливане</button>`
     + `<button type="button" class="btn btn-small" id="prod-cap">⚙ Капацитет</button>`
-    + `<button type="button" class="btn btn-small" id="prod-stale" title="Задачи, които не могат да свършат: с нулево количество, от вече приключени (доставени) или от изтрити заявки">🧹 Стари задачи</button>`
+    + (staleTasksAllowed() ? `<button type="button" class="btn btn-small" id="prod-stale" title="Задачи, които не могат да свършат: с нулево количество, от вече приключени (доставени) или от изтрити заявки">🧹 Стари задачи</button>` : "")
     + `<button type="button" class="btn btn-small" id="prod-print">🖨 Дневен план</button>`
     + (times ? "" : `<span class="erp-muted" style="font-size:11.5px">(часовете идват от Продукти → „⏱ Обнови времената")</span>`);
   const sb2 = bar.querySelector("#prod-shift"); if (sb2) sb2.addEventListener("click", () => shiftPlanDialog());
@@ -1574,9 +1581,9 @@ function applyTasksAccess() {
   // „🔧 Пусни заседнали вериги" — само за админи (ремонтен инструмент).
   const fxc = document.getElementById("tasks-fix-chains");
   if (fxc) fxc.hidden = w;
-  // „🧹 Стари задачи" — само за админи (закрива натрупаното от приключени/изтрити заявки).
+  // „🧹 Стари задачи" — само Данко и Григор (масово закриване).
   const stl = document.getElementById("tasks-stale");
-  if (stl) stl.hidden = w;
+  if (stl) stl.hidden = w || !staleTasksAllowed();
   // „Заваръчно роботи“ — за админи и за служители от цех Заваръчно
   const wr = document.getElementById("tasks-welding-roboti");
   if (wr) wr.hidden = !(!w || MY_ACCESS.workshop === "Заваръчно");
