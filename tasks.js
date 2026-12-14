@@ -1380,6 +1380,10 @@ function renderWsPicker() {
   const sel = document.getElementById("task-workshop");
   if (!host || !sel) return;
   const cnt = v => (TASKS || []).filter(t => {
+    // Броят се само АКТИВНИТЕ задачи (както в списъка на цеха) — готовите и
+    // закритите (🗄 архива) не влизат. Иначе плочките показваха всичко от
+    // базата и числата изглеждаха огромни дори след чистка.
+    if (!taskIsOpen(t)) return false;
     if (t.source && t.source.kind === "extra") return false;
     if (v === "__mine") return myWorkshops().includes(t.workshop);
     return wsInScope(t.workshop, v);
