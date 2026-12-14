@@ -24,7 +24,9 @@ function erpRTWalk(pid, mult, anc, depth, ignoreStock) {
       const op = ERP.opById[l.operation_id] || {};
       let ws = (typeof erpEffectiveRoute === "function") ? (erpEffectiveRoute(op).primary || "") : (op.workshop || "");
       const dkey = (typeof erpDetailRouteKey === "function") ? erpDetailRouteKey(p.code, p.name, op.name) : "";
-      const dovr = (ERP.detailRouting || {})[dkey];
+      let dovr = (ERP.detailRouting || {})[dkey];
+      // Лентоотрезното желязно правило бие и ръчното прехвърляне по детайл.
+      if (dovr && typeof erpLentoOp === "function" && erpLentoOp(op.name)) dovr = "";
       if (dovr) ws = dovr;
       node.ops.push({
         opId: op.id, opCode: op.code, name: op.name || "", ws,

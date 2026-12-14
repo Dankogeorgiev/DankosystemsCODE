@@ -648,7 +648,9 @@ function erpFlowSteps(s, opts) {
         const op = ERP.opById[l.operation_id] || {};
         let ws = (route(op).primary) || "";
         // Ръчно прехвърляне по детайл+операция (постоянно) — има превес над всичко.
-        const dovr = (ERP.detailRouting || {})[erpDetailRouteKey(p.code, p.name, op.name)];
+        let dovr = (ERP.detailRouting || {})[erpDetailRouteKey(p.code, p.name, op.name)];
+        // Лентоотрезното желязно правило (erp-operations.js) бие и ръчното прехвърляне по детайл.
+        if (dovr && typeof erpLentoOp === "function" && erpLentoOp(op.name)) dovr = "";
         if (dovr) ws = dovr;
         // Бройка за цеха = брой ДЕТАЙЛИ (make); l.quantity (2 огъвки/брой) е
         // само технологичен множител (цена/време), не умножава детайлите.

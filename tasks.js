@@ -621,6 +621,8 @@ async function openTasks() {
   }
   // 🎨 „Склад Боя“ (прахово по снимка) → разнеси неприложените отчети към Бояджийно.
   if (typeof reconcilePaintJournal === "function") { reconcilePaintJournal().catch(() => {}); }
+  // 🪚 Еднократно: заблудени „лентоотрезни“ задачи → РАЗКРОЙ ТРЪБИ (само админ).
+  lentoMigrate().catch(() => {});
   // Зареждаме наличностите на материалите за индикатора „чака материал" (без да
   // бавим таблицата) и пре-рисуваме, щом дойдат.
   if (typeof erpEnsureLoaded === "function") {
@@ -1273,6 +1275,91 @@ async function staleTasksDialog() {
     if (PROD_MODE) renderProdWsBar();
     alert(back ? `Върнати ${ids.length} задачи.` : `Закрити ${ids.length} задачи.`);
   });
+
+  // ↩ Връщане на лентоотрезното прехвърляне (ако има снимка и още не е ползвана).
+  (async () => {
+    try {
+      const { data } = await sb.from("app_config").select("data").eq("id", "lento_ws_backup").maybeSingle();
+      const b = data && data.data;
+      if (!b || !(b.moved || []).length || b.restored) return;
+      const body = wrap.querySelector("#st-body");
+      if (!body) return;
+      body.insertAdjacentHTML("afterend",
+        `<p class="hint">🪚 На ${escapeHtml(String(b.saved || "").slice(0, 10))} ${b.moved.length} задачи „Рязане лентоотрезна“ бяха прехвърлени в РАЗКРОЙ ТРЪБИ. <button class="btn btn-small" id="st-lento">↩ Върни ги в предишния им цех</button></p>`);
+      const btn = wrap.querySelector("#st-lento");
+      if (btn) btn.addEventListener("click", () => { close(); lentoRestore(); });
+    } catch (e) {}
+  })();
+}
+
+/* ---------- 🪚 „Рязане лентоотрезна“ → РАЗКРОЙ ТРЪБИ (Данко, 14.12.2026) ----------
+   Желязното правило за НОВИТЕ задачи живее в erpEffectiveRoute (erp-operations.js):
+   лентоотрезна операция ВИНАГИ се маршрутизира към РАЗКРОЙ ТРЪБИ. Тук се
+   прехвърлят ВЕЧЕ създадените задачи: еднократна проверка при отваряне на
+   Цеховете (само за админ). Масов запис → снимка в app_config lento_ws_backup
+   + „↩ Върни“ в „🧹 Стари задачи“. */
+function lentoMatch(t) {
+  return taskIsOpen(t)
+    && /лент[а-я]*рез/i.test(String(t.operation || ""))
+    && String(t.workshop || "") !== "РАЗКРОЙ ТРЪБИ";
+}
+let LENTO_ASKED = false;
+async function lentoMigrate() {
+  if (LENTO_ASKED || amWorker()) return;
+  LENTO_ASKED = true;
+  const list = (TASKS || []).filter(lentoMatch);
+  if (!list.length) return;
+  // Ако Данко вече е ползвал „↩ Върни“, не предлагаме пак автоматично.
+  try {
+    const { data } = await sb.from("app_config").select("data").eq("id", "lento_ws_backup").maybeSingle();
+    if (data && data.data && data.data.restored) return;
+  } catch (e) {}
+  const wss = [...new Set(list.map(t => t.workshop || "—"))].join(", ");
+  const lines = list.slice(0, 15).map(t => {
+    const left = Math.max(0, (Number(t.qty) || 0) - (Number(t.produced) || 0));
+    return ` • ${t.code || t.product || "?"} — ${left} бр. (${t.workshop || "—"})`;
+  });
+  if (!confirm(`🪚 ${list.length} задачи с операция „Рязане лентоотрезна“ стоят в друг цех (${wss}), а мястото им е в РАЗКРОЙ ТРЪБИ:\n\n${lines.join("\n")}${list.length > 15 ? `\n … и още ${list.length - 15}` : ""}\n\nДа ги прехвърля ли СЕГА в РАЗКРОЙ ТРЪБИ?\n(Пази се снимка — връщат се от „🧹 Стари задачи“ → „↩ Върни“.)`)) return;
+  const backup = { saved: new Date().toISOString(), moved: list.map(t => ({ id: t.id, ws: t.workshop || "" })) };
+  try {
+    const { error } = await sb.from("app_config").upsert({ id: "lento_ws_backup", data: backup, updated_at: backup.saved });
+    if (error) throw error;
+  } catch (e) { alert("Снимката за връщане не се записа (" + ((e && e.message) || e) + ") — НИЩО не е прехвърлено."); return; }
+  let ok = 0; const bad = [];
+  for (const t of list) {
+    const prev = t.workshop;
+    t.workshop = "РАЗКРОЙ ТРЪБИ";
+    t.updatedAt = new Date().toISOString();
+    const qty = Number(t.qty) || 0, prod = Number(t.produced) || 0;
+    const done = !!t.closed || (qty > 0 && prod >= qty);
+    const { error } = await sb.from("tasks").update({ data: t, done, updated_at: t.updatedAt }).eq("id", t.id);
+    if (error) { t.workshop = prev; bad.push(t.code || t.product || String(t.id)); } else ok++;
+  }
+  alert(`✅ Прехвърлени ${ok} задачи в РАЗКРОЙ ТРЪБИ.`
+    + (bad.length ? `\n⚠ Неуспешни ${bad.length}: ${bad.join(", ")}` : "")
+    + `\n\nАко нещо не е наред: „🧹 Стари задачи“ → „↩ Върни“.`);
+  renderTasks();
+}
+async function lentoRestore() {
+  if (amWorker()) return;
+  let b = null;
+  try {
+    const { data } = await sb.from("app_config").select("data").eq("id", "lento_ws_backup").maybeSingle();
+    b = data && data.data;
+  } catch (e) {}
+  if (!b || !(b.moved || []).length || b.restored) { alert("Няма снимка за връщане."); return; }
+  if (!confirm(`↩ Връщам ${b.moved.length} задачи „Рязане лентоотрезна“ в предишния им цех (снимка от ${String(b.saved || "").slice(0, 10)}).\n\nНОВИТЕ задачи пак ще отиват в РАЗКРОЙ ТРЪБИ — правилото остава.\nПродължавам ли?`)) return;
+  let ok = 0, miss = 0;
+  for (const m of b.moved) {
+    const t = (TASKS || []).find(x => String(x.id) === String(m.id));
+    if (!t) { miss++; continue; }
+    t.workshop = m.ws || "Заготовки";
+    await tSaveTask(t); ok++;
+  }
+  b.restored = new Date().toISOString();
+  try { await sb.from("app_config").upsert({ id: "lento_ws_backup", data: b, updated_at: b.restored }); } catch (e) {}
+  alert(`↩ Върнати ${ok} задачи.` + (miss ? ` ${miss} не бяха намерени (вероятно закрити или изтрити).` : ""));
+  renderTasks();
 }
 
 /* Натовареност по служител в текущия цех: колко задачи, колко бройки

@@ -46,8 +46,15 @@ function erpSeedRoute(name) {
   return { primary: "", alt: [] };
 }
 
-// Ефективна маршрутизация за операция: запазена > начална карта > авто от импорт.
+// ЖЕЛЯЗНО ПРАВИЛО (Данко, 14.12.2026): операция „Рязане лентоотрезна“ ВИНАГИ
+// отива в цех РАЗКРОЙ ТРЪБИ — бие и запазената маршрутизация от „Операции“,
+// и ръчните прехвърляния по детайл. Хваща и правописните варианти
+// („лентоорезна“, „ленторезна“).
+function erpLentoOp(name) { return /лент[а-я]*рез/i.test(String(name || "")); }
+
+// Ефективна маршрутизация за операция: лентоотрезна > запазена > начална карта > авто от импорт.
 function erpEffectiveRoute(op) {
+  if (erpLentoOp(op && op.name)) return { primary: "РАЗКРОЙ ТРЪБИ", alt: [] };
   const saved = ERP.opRoutingSaved[op.code];
   if (saved && saved.primary !== undefined) return { primary: saved.primary || "", alt: (saved.alt || []).slice() };
   const seed = erpSeedRoute(op.name);
