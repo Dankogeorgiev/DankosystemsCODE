@@ -52,11 +52,13 @@ async function openLaserFill() {
   </select>`;
 
   const isHandled = r => r.status === "заприходен" || r.status === "в цех";
+  // 🗑 Масовото изтриване е САМО за Данко (по негово искане, 14.12.2026).
+  const isDanko = ((typeof MY_ACCESS !== "undefined" && MY_ACCESS && MY_ACCESS.email) || "").toLowerCase() === "dankog@gmail.com";
   const pending = (LFILL || []).filter(r => !isHandled(r)).sort((a, b) => String(b.date || "").localeCompare(a.date || ""));
   const posted = (LFILL || []).filter(isHandled).sort((a, b) => String(b.postedAt || "").localeCompare(a.postedAt || "")).slice(0, 30);
 
   const pendRow = r => `<tr data-id="${r.id}">
-    <td>${isAdmin ? `<input type="checkbox" class="lf-sel" data-id="${r.id}" title="Избери за обединяване с други редове на СЪЩИЯ детайл" /> ` : ""}${lfillFmt(r.date)}</td>
+    <td>${isAdmin ? `<input type="checkbox" class="lf-sel" data-id="${r.id}" title="Избери реда — за обединяване на един и същ детайл или за масово изтриване" /> ` : ""}${lfillFmt(r.date)}</td>
     <td>${escapeHtml(r.workshop || "Лазери")}</td>
     <td>${isAdmin ? `<input type="text" class="lf-code" data-id="${r.id}" value="${escapeAttr(r.code || "")}" list="lf-codes" style="width:110px" placeholder="код…" />` : `<b>${escapeHtml(r.code || "—")}</b>`}</td>
     <td>${escapeHtml(r.thickness || "")}</td>
@@ -91,7 +93,7 @@ async function openLaserFill() {
       : "Попълни каквото знаеш — кодът може да остане празен, офисът ще го сложи. Всяка бройка после се заприходява като готов детайл."}</p>
     <div class="lf-scroll">
     ${pending.length > LFILL_ALARM_OVER ? `<div class="lf-warn">🚨 Натрупали са се <b>${pending.length}</b> реда за заприходяване (${erpNum(pending.reduce((a, r) => a + (Number(r.qty) || 0), 0))} бр.). Докато не се заприходят, тази стока я няма в Склад детайли.</div>` : ""}
-    <h4 class="erp-group-head">⏳ Чакащи заприходяване (${pending.length})${isAdmin && pending.length > 1 ? ` <button class="btn btn-small" id="lf-merge" title="Маркирай с отметките редовете, които са ЕДИН И СЪЩ детайл (напр. рязан в различни дни) — стават един ред със сборната бройка, който заприходяваш с един клик">🔗 Обедини избраните</button>` : ""}</h4>
+    <h4 class="erp-group-head">⏳ Чакащи заприходяване (${pending.length})${isAdmin && pending.length > 1 ? ` <button class="btn btn-small" id="lf-merge" title="Маркирай с отметките редовете, които са ЕДИН И СЪЩ детайл (напр. рязан в различни дни) — стават един ред със сборната бройка, който заприходяваш с един клик">🔗 Обедини избраните</button>` : ""}${isDanko && pending.length ? ` <button class="btn btn-small btn-danger" id="lf-del-sel" title="Маркирай с отметките редовете и ги изтрий НАВЕДНЪЖ — изчезват от списъка, БЕЗ да влизат в Склад детайли и без да се изписва материал">🗑 Изтрий избраните</button>` : ""}</h4>
     ${pending.length ? `<table class="report-table erp-table"><thead><tr><th>Дата</th><th>Цех</th><th>Код</th><th>Дебелина</th><th>Наименование</th><th class="num">Брой</th><th>Служител</th><th></th></tr></thead>
       <tbody id="lf-pending">${pending.map(pendRow).join("")}</tbody></table>`
       : `<p class="hint">Няма чакащи редове. ${isAdmin ? "Когато лазерджиите запишат пълнеж, редовете излизат тук — слагаш код и заприходяваш." : "Попълни долу и натисни Запази."}</p>`}
@@ -163,6 +165,23 @@ async function openLaserFill() {
     };
     LFILL = (LFILL || []).filter(r => !ids.includes(Number(r.id)));
     LFILL.push(merged);
+    if (await lfillSave()) { try { await lfillAlarmRefresh(true); } catch (e) {} close(); openLaserFill(); }
+  });
+  // 🗑 Масово изтриване на избраните (САМО Данко): редовете изчезват от
+  // списъка, БЕЗ движения по складовете — нищо не се заприходява/изписва.
+  const delSelBtn = wrap.querySelector("#lf-del-sel");
+  if (delSelBtn) delSelBtn.addEventListener("click", async () => {
+    const ids = [...wrap.querySelectorAll(".lf-sel:checked")].map(x => Number(x.dataset.id));
+    if (!ids.length) { alert("Маркирай с отметките вляво редовете, които да изтрия."); return; }
+    await lfillLoad();
+    const rowsSel = (LFILL || []).filter(r => ids.includes(Number(r.id)) && !isHandled(r));
+    if (!rowsSel.length) { alert("Избраните редове вече не са чакащи — затвори и отвори прозореца наново."); return; }
+    const total = rowsSel.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+    if (!confirm(`🗑 ИЗТРИВАМ ${rowsSel.length} ${rowsSel.length === 1 ? "ред" : "реда"} (общо ${erpNum(total)} бр.):\n`
+      + rowsSel.map(r => `• ${lfillFmt(r.date)} · ${r.name || r.code || "—"} · ${erpNum(r.qty)} бр. (${r.worker || "?"})`).join("\n")
+      + `\n\nНЕ влизат в Склад детайли и материал НЕ се изписва.\nИзтриването не може да се върне. Да продължа ли?`)) return;
+    const delIds = rowsSel.map(r => Number(r.id));
+    LFILL = (LFILL || []).filter(r => !delIds.includes(Number(r.id)));
     if (await lfillSave()) { try { await lfillAlarmRefresh(true); } catch (e) {} close(); openLaserFill(); }
   });
   // Админ: код + заприходяване + изтриване.
