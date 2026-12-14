@@ -2354,9 +2354,10 @@ async function erpCOProgressHtml(o) {
     g.ops.push({ step: Number(src.step) || 0, op: String(d.operation || ""), ws: String(d.workshop || ""), qty: Number(d.qty) || 0, made: Number(d.produced) || 0, done: !!r.done,
       gate: Array.isArray(src.gate) ? src.gate : null, mats: Array.isArray(src.materials) ? src.materials : null });
   });
-  const list = Object.values(chains);
-  list.forEach(g => g.ops.sort((a, b) => a.step - b.step));
-  list.sort((a, b) => (a.role === "final" ? 0 : 1) - (b.role === "final" ? 0 : 1) || a.code.localeCompare(b.code, "bg", { numeric: true }));
+  Object.values(chains).forEach(g => g.ops.sort((a, b) => a.step - b.step));
+  const chainKeys = Object.keys(chains).sort((a, b) =>
+    (chains[a].role === "final" ? 0 : 1) - (chains[b].role === "final" ? 0 : 1) ||
+    chains[a].code.localeCompare(chains[b].code, "bg", { numeric: true }));
   const opChip = s => {
     const ok = s.done || (s.qty > 0 && s.made >= s.qty);
     const col = ok ? "#15803d" : (s.made > 0 ? "#b45309" : "#64748b");
@@ -2403,27 +2404,64 @@ async function erpCOProgressHtml(o) {
     const navail = nxt ? Math.max(0, pend.made - nxt.made) : 0;
     return `<span style="color:#2563eb">${base}${nxt && navail > 0 ? ` · „${escapeHtml(nxt.op)}“ (${escapeHtml(nxt.ws)}) може да продължи с ${erpNum(navail)} бр.` : ""}</span>`;
   };
-  const linesHtml = (o.lines || []).map(l => {
-    const q = erpToNum(l.qty) || 0, dl = Math.min(Math.max(0, Number(l.delivered) || 0), q);
-    return `<tr>
-      <td data-label="Код" style="white-space:nowrap"><b>${escapeHtml(l.code || "—")}</b></td>
-      <td data-label="Изделие">${escapeHtml(l.name || "")}</td>
-      <td class="num" data-label="Поръчани">${erpNum(q)}</td>
-      <td class="num" data-label="Доставени">${dl ? erpNum(dl) : "—"}${dl && dl >= q ? " ✅" : ""}</td>
-    </tr>`;
-  }).join("");
-  const prodHtml = list.length ? list.map(g => `
+  const chainBlock = g => `
     <div style="margin:3px 0">
       <b>${escapeHtml(g.code)}</b> ${escapeHtml(g.name)} <span class="erp-muted">· дял на заявката: ${erpNum(g.share)} бр.${g.shared ? " · обща серия с други заявки (бройките по операциите са общите)" : ""}</span><br>
       <span style="font-size:12.5px">${g.ops.map(opChip).join(' <span class="erp-muted">→</span> ')}</span>
       <div style="font-size:12.5px;margin-top:1px">${reasonOf(g)}</div>
-    </div>`).join("")
-    : `<p class="erp-muted" style="margin:4px 0">Няма пуснато производство по тази заявка (или всичко е покрито от склада).</p>`;
+    </div>`;
+  // ПО ИЗДЕЛИЯ (Данко, 14.12.2026): всеки ред от заявката носи СВОИТЕ вериги —
+  // тази на самото изделие + възлите от рецептата му. Клик на реда ги разгъва.
+  const allDone = g => g.ops.every(s => s.done || (s.qty > 0 && s.made >= s.qty));
+  const usedKeys = new Set();
+  const lineKeys = (o.lines || []).map(l => {
+    const pid0 = l.productId || null;
+    const set = new Set();
+    if (pid0 != null) {
+      set.add(String(pid0));
+      if (typeof ERP !== "undefined" && ERP.linesByProduct) {
+        (function walk(pid, anc, depth) {
+          if (depth > 6) return;
+          (ERP.linesByProduct[pid] || []).forEach(rl => {
+            const cid = rl.child_product_id;
+            if (!cid || anc.has(cid)) return;
+            set.add(String(cid));
+            walk(cid, new Set([...anc, cid]), depth + 1);
+          });
+        })(pid0, new Set([pid0]), 0);
+      }
+    }
+    const lc = String(l.code || "").trim();
+    const ks = chainKeys.filter(k => set.has(k) || (lc && chains[k].code === lc));
+    // Веригата на САМОТО изделие най-отгоре, после възлите по код.
+    ks.sort((a, b) => ((chains[a].code === lc || (pid0 != null && a === String(pid0))) ? 0 : 1) - ((chains[b].code === lc || (pid0 != null && b === String(pid0))) ? 0 : 1));
+    ks.forEach(k => usedKeys.add(k));
+    return ks;
+  });
+  const linesHtml = (o.lines || []).map((l, i) => {
+    const q = erpToNum(l.qty) || 0, dl = Math.min(Math.max(0, Number(l.delivered) || 0), q);
+    const ks = lineKeys[i];
+    const state = !ks.length
+      ? `<span class="erp-muted" title="Няма пуснати задачи за това изделие">—</span>`
+      : (ks.every(k => allDone(chains[k])) ? `<span style="color:#15803d;font-weight:700">✅ готово ▾</span>`
+        : (ks.some(k => reasonOf(chains[k]).indexOf("⏸") >= 0) ? `<span style="color:#b91c1c;font-weight:700">⏸ стои — виж защо ▾</span>`
+          : `<span style="color:#2563eb;font-weight:700">▶ върви ▾</span>`));
+    return `<tr class="erp-clickable" data-progline="${i}" title="Клик: напредъкът на ТОВА изделие по цеховете — и защо стои">
+      <td data-label="Код" style="white-space:nowrap"><b>${escapeHtml(l.code || "—")}</b></td>
+      <td data-label="Изделие">${escapeHtml(l.name || "")}</td>
+      <td class="num" data-label="Поръчани">${erpNum(q)}</td>
+      <td class="num" data-label="Доставени">${dl ? erpNum(dl) : "—"}${dl && dl >= q ? " ✅" : ""}</td>
+      <td data-label="Производство">${state}</td>
+    </tr>
+    <tr class="co-prog-sub" data-sub="${i}" style="display:none"><td colspan="5" style="background:#fff">${ks.length
+      ? ks.map(k => chainBlock(chains[k])).join("")
+      : `<p class="erp-muted" style="margin:4px 0">Няма пуснато производство за това изделие (или е покрито от склада / външна доставка).</p>`}</td></tr>`;
+  }).join("");
+  const rest = chainKeys.filter(k => !usedKeys.has(k));
   return `
     <div style="padding:6px 4px 2px">
-      <table class="report-table erp-table" style="margin:0 0 8px"><thead><tr><th>Код</th><th>Изделие</th><th class="num">Поръчани</th><th class="num">Доставени</th></tr></thead><tbody>${linesHtml}</tbody></table>
-      <div style="font-weight:700;margin:2px 0 4px">🏭 Докъде е стигнало производството</div>
-      ${prodHtml}
+      <table class="report-table erp-table" style="margin:0 0 4px"><thead><tr><th>Код</th><th>Изделие</th><th class="num">Поръчани</th><th class="num">Доставени</th><th>Производство</th></tr></thead><tbody>${linesHtml}</tbody></table>
+      ${rest.length ? `<div style="font-weight:700;margin:6px 0 2px">🏭 Други вериги по заявката (извън рецептите на редовете)</div>${rest.map(k => chainBlock(chains[k])).join("")}` : ""}
     </div>`;
 }
 function erpCOPlanRowToggle(tr) {
@@ -2438,8 +2476,14 @@ function erpCOPlanRowToggle(tr) {
   det.className = "co-prog-row";
   det.innerHTML = `<td colspan="11" style="background:#f8fafc"><p class="erp-loading" style="margin:6px 0">Гледам докъде е стигнало производството…</p></td>`;
   tr.after(det);
-  erpCOProgressHtml(o).then(html => { det.firstElementChild.innerHTML = html; })
-    .catch(e => { det.firstElementChild.innerHTML = `<p class="erp-error" style="margin:6px 0">${escapeHtml((e && e.message) || String(e))}</p>`; });
+  erpCOProgressHtml(o).then(html => {
+    det.firstElementChild.innerHTML = html;
+    // Клик върху ред-изделие → разгъва неговите вериги (и „защо стои“).
+    det.querySelectorAll("tr[data-progline]").forEach(tr2 => tr2.addEventListener("click", () => {
+      const sub = det.querySelector(`tr.co-prog-sub[data-sub="${tr2.dataset.progline}"]`);
+      if (sub) sub.style.display = sub.style.display === "none" ? "" : "none";
+    }));
+  }).catch(e => { det.firstElementChild.innerHTML = `<p class="erp-error" style="margin:6px 0">${escapeHtml((e && e.message) || String(e))}</p>`; });
 }
 
 /* ---------- 🛒 „Какво поръчва клиентът“ (Данко, 03.12.2026) ----------
