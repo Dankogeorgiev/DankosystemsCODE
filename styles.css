@@ -1608,6 +1608,11 @@ tr.times-click:hover td { background: #ecfdf5; }
 .lf-sugg-btn.picked { background: #16a34a; border-color: #16a34a; color: #fff; }
 .lf-sugg-nm { color: #64748b; font-weight: 400; }
 .lf-sugg-btn.picked .lf-sugg-nm { color: #dcfce7; }
+/* Предложението е и dp-code котва (hover → чертеж), но пази вида си на бутон. */
+.lf-sugg-btn.dp-code { border-bottom: 1px solid #c7d2fe; cursor: pointer; }
+.lf-sugg-btn.dp-code:hover { border-bottom-color: #818cf8; }
+.lf-sugg-btn.dp-code.picked { border-bottom-color: #16a34a; }
+.lf-sugg-btn.dp-code::after { content: " 📄"; font-size: 0.85em; opacity: 0.7; }
 @media (prefers-reduced-motion: reduce) { #btn-laser-fill.lf-alarm, #btn-laser-fill.lf-alarm .lf-badge { animation: none; } }
 
 /* 🗄 Резервно копие — редовете в прозореца */

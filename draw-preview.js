@@ -105,6 +105,10 @@
     return DP._busy;
   }
 
+  // Публично прогряване на индекса (напр. ПЪЛНЕЖ го вика при отваряне, за да
+  // е готово превюто на предложените кодове още при първото посочване).
+  DP.ensure = loadIndex;
+
   /* ---- Разпознаване в текста ---- */
   function lookupToken(tok, codeish) {
     const k = norm(tok);
@@ -274,6 +278,9 @@
       list = [{ url: anchor.dataset.url, name: anchor.dataset.name || "", type: anchor.dataset.type || "" }];
     } else {
       const code = anchor.dataset.code;
+      // Индексът може още да не е зареждан (напр. котва в диалог, преди
+      // първото сканиране на текст) — дозареждаме го тук.
+      if (!DP.loaded) { try { await loadIndex(); } catch (e) {} }
       rec = DP.byCode[norm(code)] || Object.values(DP.byName).find(r => r.pid && String(r.pid) === anchor.dataset.pid);
     }
     if (!rec) return;

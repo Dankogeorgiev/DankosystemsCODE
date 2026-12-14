@@ -31,6 +31,9 @@ async function openLaserFill() {
   // и за списъка с клиенти. Псевдонимите (наученото от AI заявките) — също.
   if (typeof erpEnsureLoaded === "function") { try { await erpEnsureLoaded(); } catch (e) {} }
   if (typeof erpAILoadAliases === "function") { try { await erpAILoadAliases(); } catch (e) {} }
+  // Прогряваме индекса на чертежите (фоново) — посочиш ли предложен код,
+  // миниатюрата да излиза веднага.
+  if (window.DrawPreview && DrawPreview.ensure) { try { DrawPreview.ensure(); } catch (e) {} }
   const meWorker = (typeof MY_WORKER !== "undefined" && MY_WORKER) || "";
   const NEW_ROWS = 10;
   // ПЪЛНЕЖ важи за Лазери и Преси. Служителите идват от настройката на цеха;
@@ -143,8 +146,10 @@ async function openLaserFill() {
     (m.suggestions || []).forEach(s => { if (!seen.has(s.id)) { seen.add(s.id); out.push(s); } });
     return out.slice(0, 5);
   };
+  // dp-code: посочиш ли предложението с мишката (или го докоснеш на таблет),
+  // глобалното превю (draw-preview) показва ЧЕРТЕЖА на този код в прозорче.
   const suggHtml = list => list.length
-    ? list.map(s => `<button type="button" class="lf-sugg-btn" data-code="${escapeAttr(s.code || "")}" title="${escapeAttr((s.name || "") + " — цъкни и кодът се попълва")}">${s.learned ? "⭐" : "💡"} <b>${escapeHtml(s.code || "?")}</b> <span class="lf-sugg-nm">${escapeHtml(String(s.name || "").slice(0, 34))}</span></button>`).join("")
+    ? list.map(s => `<button type="button" class="lf-sugg-btn dp-code" data-code="${escapeAttr(s.code || "")}" title="${escapeAttr((s.name || "") + " — цъкни и кодът се попълва; посочи за чертежа")}">${s.learned ? "⭐" : "💡"} <b>${escapeHtml(s.code || "?")}</b> <span class="lf-sugg-nm">${escapeHtml(String(s.name || "").slice(0, 34))}</span></button>`).join("")
     : "";
 
   // Нови редове: предложенията излизат под наименованието, докато пишеш.
