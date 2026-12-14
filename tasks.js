@@ -1362,12 +1362,13 @@ function lv2KindBadge(t) {
     : `<span class="lv2-kind lv2-sheet" title="Листов детайл">Лист</span>`;
 }
 
-/* ---------- 📐 АБКАНТ V2 (проба, по Данко 14.12.2026) ----------
-   Изглед за цех Абкант: едър код на детайла + МИНИАТЮРА от чертежа направо
-   в реда, за да се познава детайлът от пръв поглед при отчитане. Снимките
-   излизат директно; PDF чертежите се рендерират лениво (първата страница,
-   pdf.js на canvas) и се кешират по url за цялата сесия. */
-let ABKANT_V2 = false;
+/* ---------- 📐 МИНИАТЮРИ ОТ ЧЕРТЕЖИТЕ (Абкант и Преси) ----------
+   За цеховете Абкант и Преси това е ОСНОВНИЯТ изглед (одобрен от Данко,
+   14.12.2026, без бутон за включване): едър код на детайла + МИНИАТЮРА от
+   чертежа направо в реда, за да се познава детайлът от пръв поглед при
+   отчитане. Снимките излизат директно; PDF чертежите се рендерират лениво
+   (първата страница, pdf.js на canvas) и се кешират по url за цялата сесия. */
+const ABK_THUMB_WORKSHOPS = ["Абкант", "Преси"];
 const ABK_THUMBS = {};          // url → dataURL на миниатюрата (null = неуспех)
 const ABK_PENDING = new Set();  // url-и, които в момента се рендерират
 const ABK_QUEUE = [];           // опашка — по един PDF наведнъж, да не задави таблета
@@ -1466,11 +1467,14 @@ function abkThumbFile(t) {
 
 function abkThumbCell(t) {
   const f = abkThumbFile(t);
-  if (!f) return `<span class="abk-nothumb" title="Детайлът няма прикачен чертеж — офисът може да го закачи от стария изглед (↩ Абкант V1)">— няма чертеж —</span>`;
+  // Офисът пази бутоните „Прикачи“ и 🔄 (презареждане от продукта) и тук —
+  // класовете са същите като в стандартната клетка, закачането им важи.
+  const tools = amWorker() ? "" : `<div class="abk-tools"><button type="button" class="btn btn-small tf-add">${f ? "+" : "Прикачи"}</button>${t.code ? `<button type="button" class="btn btn-small tf-sync" title="Презарежда чертежите от продукта (Склад детайли) за ВСИЧКИ операции на детайла — ако миниатюрата носи стар или грешен чертеж от пускането">🔄</button>` : ""}</div>`;
+  if (!f) return `<span class="abk-nothumb" title="Детайлът няма прикачен чертеж">— няма чертеж —</span>` + tools;
   const inner = f.kind === "image"
     ? `<img src="${escapeAttr(f.url)}" alt="" loading="lazy" />`
     : `<span class="abk-pdf-wait">⏳ зарежда…</span>`;
-  return `<a href="${escapeAttr(f.url)}" target="_blank" rel="noopener" class="dp-file abk-thumb${f.kind === "pdf" ? " abk-ispdf" : ""}" data-url="${escapeAttr(f.url)}" data-name="${escapeAttr(f.name)}" data-type="${escapeAttr(f.type)}" data-code="${escapeAttr(t.code || "")}" title="${escapeAttr(f.name || "Чертеж")} — посочи за голям преглед, клик за отваряне">${inner}</a>`;
+  return `<a href="${escapeAttr(f.url)}" target="_blank" rel="noopener" class="dp-file abk-thumb${f.kind === "pdf" ? " abk-ispdf" : ""}" data-url="${escapeAttr(f.url)}" data-name="${escapeAttr(f.name)}" data-type="${escapeAttr(f.type)}" data-code="${escapeAttr(t.code || "")}" title="${escapeAttr(f.name || "Чертеж")} — посочи за голям преглед, клик за отваряне">${inner}</a>` + tools;
 }
 
 function applyTasksAccess() {
@@ -1501,27 +1505,6 @@ function applyTasksAccess() {
         }
         lv2b.classList.toggle("btn-primary", LASERS_V2);
         lv2b.textContent = LASERS_V2 ? "↩ Лазери V1" : "🔦 Лазери V2";
-        renderTasks();
-      });
-    }
-  }
-  // „📐 Абкант V2“ — за админи и за служителите на Абканта (пробният изглед
-  // с едър код + миниатюра от чертежа, за лесно разпознаване при отчитане).
-  const av2b = document.getElementById("tasks-abkant-v2");
-  if (av2b) {
-    av2b.hidden = !(!w || MY_ACCESS.workshop === "Абкант" || (MY_ACCESS.workshops || []).includes("Абкант"));
-    av2b.classList.toggle("btn-primary", ABKANT_V2);
-    av2b.textContent = ABKANT_V2 ? "↩ Абкант V1" : "📐 Абкант V2";
-    if (!av2b._wired) {
-      av2b._wired = true;
-      av2b.addEventListener("click", () => {
-        ABKANT_V2 = !ABKANT_V2;
-        if (ABKANT_V2) {
-          const sel = document.getElementById("task-workshop");
-          if (sel && [...sel.options].some(o => o.value === "Абкант")) sel.value = "Абкант";
-        }
-        av2b.classList.toggle("btn-primary", ABKANT_V2);
-        av2b.textContent = ABKANT_V2 ? "↩ Абкант V1" : "📐 Абкант V2";
         renderTasks();
       });
     }
@@ -1887,8 +1870,8 @@ function renderTasks() {
   // 🔦 Лазери V2: папки по клиент + „Вид" (Лист/Тръба) на мястото на ★.
   // ВАЖНО: v2 се дефинира ТУК (преди сорта) — декларация по-долу гърмеше.
   const v2 = LASERS_V2 && ws === "Лазери";
-  // 📐 Абкант V2: едър код + миниатюра на чертежа в колоната „Чертеж".
-  const v2abk = ABKANT_V2 && ws === "Абкант";
+  // 📐 Абкант и Преси: едър код + миниатюра на чертежа в колоната „Чертеж“.
+  const v2abk = ABK_THUMB_WORKSHOPS.includes(ws);
   // V2: групиране по клиент — стабилният сорт пази реда по срок ВЪТРЕ в папката.
   if (v2) rows.sort((a, b) => lv2ClientOf(a).localeCompare(lv2ClientOf(b), "bg"));
   let lv2LastClient = null;

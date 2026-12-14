@@ -1857,6 +1857,7 @@ body.samples-hidden .btn-todo-fab { left: 18px; }
 .abk-thumb img { display: block; width: 100%; max-width: 190px; max-height: 130px; object-fit: contain; background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; }
 .abk-thumb .abk-pdf-wait { display: block; width: 100%; max-width: 190px; box-sizing: border-box; text-align: center; padding: 28px 4px; background: #f1f5f9; border: 1px dashed #cbd5e1; border-radius: 6px; color: #64748b; font-size: 12px; }
 .abk-nothumb { color: #94a3b8; font-size: 12px; }
+.abk-tools { margin-top: 4px; display: flex; gap: 4px; }
 @media (max-width: 760px) {
   .abk-thumb img, .abk-thumb .abk-pdf-wait { max-width: 100%; max-height: 180px; }
 }
