@@ -1903,3 +1903,51 @@ body.samples-hidden .btn-todo-fab { left: 18px; }
 @media (max-width: 760px) {
   .abk-thumb img, .abk-thumb .abk-pdf-wait { max-width: 100%; max-height: 180px; }
 }
+
+/* ===== 🪚 РАЗКРОЙ ТРЪБИ — прост изглед V2 (големите правоъгълници) =====
+   Целият екран е за оператора: контролите и таблицата се крият, остават
+   горните табове и гридът с плочките-задачи. */
+#tasks-modal.tubes2-mode .tasks-controls,
+#tasks-modal.tubes2-mode #tasks-view > :not(#tubes-v2) { display: none !important; }
+.tubes-v2 { padding: 2px 0 30px; }
+.tv2-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 14px; }
+.tv2-title { font-size: 24px; font-weight: 800; }
+.tv2-cnt { font-size: 15px; color: #64748b; font-weight: 600; margin-left: 6px; }
+.tv2-big { font-size: 17px; padding: 12px 18px; }
+.tv2-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.tv2-group { grid-column: 1 / -1; background: #e2e8f0; border-radius: 8px; padding: 7px 14px; font-size: 17px; font-weight: 800; }
+.tv2-tile {
+  border: 3px solid #94a3b8; border-radius: 14px; background: #fff;
+  padding: 12px 14px 10px; min-height: max(160px, calc((100vh - 280px) / 4));
+  display: flex; flex-direction: column; gap: 3px; cursor: pointer;
+  -webkit-tap-highlight-color: rgba(37, 99, 235, .15);
+}
+.tv2-tile:hover { border-color: #2563eb; box-shadow: 0 4px 14px rgba(37, 99, 235, .18); }
+.tv2-wait { opacity: .6; background: #f8fafc; border-style: dashed; }
+.tv2-type { font-size: 16px; font-weight: 700; line-height: 1.25; }
+.tv2-len { font-size: 27px; font-weight: 900; }
+.tv2-len small, .tv2-qty small { font-size: .55em; font-weight: 700; color: #64748b; }
+.tv2-qty { font-size: 32px; font-weight: 900; color: #b45309; line-height: 1.05; }
+.tv2-done-note { font-size: 12.5px; color: #166534; font-weight: 600; }
+.tv2-waitlbl { font-size: 13px; color: #92400e; font-weight: 700; }
+.tv2-meta { font-size: 13.5px; color: #334155; margin-top: auto; font-weight: 600; }
+.tv2-code { font-size: 12px; color: #64748b; font-family: ui-monospace, monospace; }
+.tv2-go {
+  margin-top: 6px; background: #16a34a; color: #fff; border-radius: 10px;
+  text-align: center; font-size: 15px; font-weight: 800; padding: 9px 6px;
+}
+.tv2-tile:hover .tv2-go { background: #15803d; }
+.tv2-empty { font-size: 20px; font-weight: 700; color: #166534; padding: 30px 10px; text-align: center; }
+/* Диалогът за отчитане: едро, едно число, един зелен бутон. */
+.tv2-rep { border: 1px solid #e2e8f0; border-radius: 12px; padding: 10px 14px; margin: 0 0 10px; }
+.tv2-rep-type { font-size: 18px; font-weight: 800; }
+.tv2-rep-len { font-size: 24px; font-weight: 900; }
+.tv2-rep-left { font-size: 18px; margin-top: 2px; }
+.tv2-rep-left b { font-size: 26px; color: #b45309; }
+.tv2-rep-meta { font-size: 13.5px; color: #334155; margin-top: 4px; }
+.tv2-rep-lbl { display: block; font-size: 16px; font-weight: 700; margin: 6px 0 4px; }
+#tv2-qty { font-size: 32px; font-weight: 900; width: 170px; text-align: center; padding: 8px 10px; }
+.tv2-sheet-btn { font-size: 14.5px; padding: 8px 12px; }
+@media (max-width: 1100px) { .tv2-grid { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 760px)  { .tv2-grid { grid-template-columns: repeat(2, 1fr); } .tv2-tile { min-height: 150px; } }
+@media (max-width: 480px)  { .tv2-grid { grid-template-columns: 1fr; } }

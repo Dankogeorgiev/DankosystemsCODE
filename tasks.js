@@ -1577,6 +1577,25 @@ function applyTasksAccess() {
       });
     }
   }
+  // „🪚 Прост Разкрой тръби“ — връщане към простия изглед, ако е изключен
+  // с „↩ Обикновен изглед“. За админи и за служителите на цеха.
+  const tv2b = document.getElementById("tasks-tubes-v2");
+  if (tv2b) {
+    const tubeW = MY_ACCESS && (MY_ACCESS.workshop === "РАЗКРОЙ ТРЪБИ" || (MY_ACCESS.workshops || []).includes("РАЗКРОЙ ТРЪБИ"));
+    tv2b.hidden = !(!w || tubeW) || (typeof TUBES_V2 !== "undefined" && TUBES_V2);
+    if (!tv2b._wired) {
+      tv2b._wired = true;
+      tv2b.addEventListener("click", () => {
+        TUBES_V2 = true;
+        try { localStorage.setItem("tubes_v2", "1"); } catch (e) {}
+        const sel = document.getElementById("task-workshop");
+        if (sel && [...sel.options].some(o => o.value === "РАЗКРОЙ ТРЪБИ")) sel.value = "РАЗКРОЙ ТРЪБИ";
+        WS_PICKED = true;
+        applyTasksAccess();
+        renderTasks();
+      });
+    }
+  }
   // „Отчет боядисване“ — за админи и за служители от Цех Боя (Бояджийно)
   const pb = document.getElementById("tasks-painting");
   if (pb) pb.hidden = !(!w || MY_ACCESS.workshop === "Бояджийно");
@@ -1822,8 +1841,16 @@ function renderTasks() {
   updateWorkersCount();
   setTimeout(renderMyShiftPlan, 0);
 
+  // 🪚 РАЗКРОЙ ТРЪБИ V2: класът и контейнерът падат на ВСЕКИ друг екран
+  // (кой си ти, плочките, другите цехове) — включват се само в tubesV2Render.
+  const tubesOff = () => {
+    const tmx = document.getElementById("tasks-modal");
+    if (tmx) tmx.classList.remove("tubes2-mode");
+    const tvx = document.getElementById("tubes-v2");
+    if (tvx) tvx.hidden = true;
+  };
   // Цехов достъп: първо избор „кой си ти“
-  if (amWorker() && !MY_WORKER) { renderIdentityPicker(); return; }
+  if (amWorker() && !MY_WORKER) { tubesOff(); renderIdentityPicker(); return; }
   document.getElementById("identity-picker").hidden = true;
   // 🏭 Екран-избор на цех: плочките излизат първи (не и в Планирането и
   // не за служител с един-единствен цех — той влиза направо в него).
@@ -1831,7 +1858,10 @@ function renderTasks() {
   const selPick = document.getElementById("task-workshop");
   const pickMode = !WS_PICKED && !PROD_MODE && selPick && selPick.options.length > 1;
   if (tmPick) tmPick.classList.toggle("ws-pick-mode", pickMode);
-  if (pickMode) { renderWsPicker(); return; }
+  if (pickMode) { tubesOff(); renderWsPicker(); return; }
+  // 🪚 РАЗКРОЙ ТРЪБИ — простият изглед за оператора (големите правоъгълници).
+  if (typeof tubesV2Active === "function" && tubesV2Active()) { tubesV2Render(); return; }
+  tubesOff();
   renderTasksIncompleteWarn();
 
   renderWorkerBar();
