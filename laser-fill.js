@@ -508,26 +508,10 @@ async function lfillAlarmRefresh(force) {
     b.classList.toggle("lf-alarm", on);
   }
 
+  // Голямата червена лента е МАХНАТА (Данко, 14.12.2026): алармата е само
+  // мигащият бутон „🔥 ПЪЛНЕЖ“ с брояча — на мястото на Excel (за печат).
   const host = document.getElementById("lfill-alarm");
-  if (!host) return;
-  // Лентата е за този, който заприходява (офиса). Служителят си вижда брояча.
-  const isAdmin = !(typeof amWorker === "function" && amWorker());
-  if (!on || !isAdmin) { host.hidden = true; host.innerHTML = ""; return; }
-  const qty = rows.reduce((a, r) => a + (Number(r.qty) || 0), 0);
-  const noCode = rows.filter(r => !String(r.code || "").trim()).length;
-  const chips = rows.slice(0, 8).map(r => `<span class="ua-chip">${escapeHtml(r.code || r.name || "—")} <span class="ua-op">${erpNum(r.qty)} бр.</span></span>`).join("");
-  host.hidden = false;
-  host.innerHTML = `
-    <div class="ua-flash"><span class="ua-siren">🚨</span>
-      <span class="ua-title">ПЪЛНЕЖ — ${n} детайла чакат заприходяване</span>
-      <span class="ua-siren">🚨</span></div>
-    <div class="ua-list">${chips}${rows.length > 8 ? `<span class="ua-more">+ още ${rows.length - 8}</span>` : ""}</div>
-    <div class="ua-actions">
-      <span style="display:block;margin-bottom:6px">Общо ${erpNum(qty)} бр. готова стока още НЕ е в Склад детайли${noCode ? ` · ${noCode} без код` : ""}.</span>
-      <button type="button" class="btn btn-small" id="lf-alarm-open">🔥 Отвори ПЪЛНЕЖ и заприходи</button>
-    </div>`;
-  const ob = host.querySelector("#lf-alarm-open");
-  if (ob) ob.addEventListener("click", openLaserFill);
+  if (host) { host.hidden = true; host.innerHTML = ""; }
 }
 
 /* ---------- Бутонът ---------- */

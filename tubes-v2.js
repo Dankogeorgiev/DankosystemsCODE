@@ -85,8 +85,11 @@ function tubesV2Render() {
     </div>`;
   }).join("");
 
+  const sel = document.getElementById("task-workshop");
+  const canBack = sel && sel.options.length > 1;
   box.innerHTML = `
     <div class="tv2-bar">
+      ${canBack ? `<button type="button" class="btn btn-small" id="tv2-back" title="Обратно към екрана с всички цехове">← Цехове</button>` : ""}
       <span class="tv2-title">🪚 РАЗКРОЙ НА ТРЪБИ <span class="tv2-cnt">${rows.length} ${rows.length === 1 ? "задача" : "задачи"}${me}</span></span>
       <span class="spacer"></span>
       <button type="button" class="btn btn-primary tv2-big" id="tv2-sheets">🖨 Листове · Етикети · Чертежи</button>
@@ -103,6 +106,8 @@ function tubesV2Render() {
   const tFor = b => (TASKS || []).find(x => String(x.id) === b.dataset.tid);
   box.querySelectorAll(".tv2-lbl").forEach(b => b.addEventListener("click", () => { const t = tFor(b); if (t) tubesV2Label(t, b); }));
   box.querySelectorAll(".tv2-drw").forEach(b => b.addEventListener("click", () => { const t = tFor(b); if (t) tubesV2Drawing(t, b); }));
+  const back = box.querySelector("#tv2-back");
+  if (back) back.addEventListener("click", () => { WS_PICKED = false; renderTasks(); });
   const sb2 = box.querySelector("#tv2-sheets");
   if (sb2) sb2.addEventListener("click", tubesV2Sheets);
   const v1 = box.querySelector("#tv2-v1");
