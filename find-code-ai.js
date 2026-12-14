@@ -194,6 +194,21 @@ function openFindCode(prefill, onPick) {
   wrap.querySelector(".erp-dialog-box").classList.add("erp-dialog-wide");
   wrap.querySelector("#fc-close").addEventListener("click", close);
 
+  // От началния екран каталогът може още да не е зареден — дърпаме го отзад
+  // и допълваме списъка с клиентите, щом дойде.
+  if (typeof erpEnsureLoaded === "function") {
+    try {
+      erpEnsureLoaded().then(() => {
+        const dl = wrap.querySelector("#fc-clients");
+        if (dl && !dl.children.length) {
+          const cs = [...new Set(((typeof ERP !== "undefined" && ERP.products) || [])
+            .map(p => String(p.owner_client || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "bg"));
+          dl.innerHTML = cs.map(c => `<option value="${escapeAttr(c)}"></option>`).join("");
+        }
+      }).catch(() => {});
+    } catch (e) {}
+  }
+
   let photoData = null;   // JPEG dataURL на качената снимка
   const photoInp = wrap.querySelector("#fc-photo");
   wrap.querySelector("#fc-photo-btn").addEventListener("click", () => photoInp.click());
@@ -207,6 +222,9 @@ function openFindCode(prefill, onPick) {
       wrap.querySelector("#fc-photo-nm").textContent = f.name || "снимка";
     } catch (e) { alert("Снимката не се прочете: " + (e.message || e)); }
   });
+  // 📷 prefill.camera: на телефон/таблет камерата се пуска ДИРЕКТНО при отваряне
+  // (Данко, 14.12.2026). Работи, защото сме още в жеста на цъкването.
+  if (prefill.camera) { try { photoInp.click(); } catch (e) {} }
 
   const status = t => { const el = wrap.querySelector("#fc-status"); if (el) el.textContent = t || ""; };
   const resBox = wrap.querySelector("#fc-results");
@@ -404,3 +422,16 @@ function openFindCode(prefill, onPick) {
     }
   });
 }
+
+/* ---------- Закачане по екраните ---------- */
+/* На устройство с пръст (телефон/таблет) камерата се пуска направо. */
+function fcTouchCam() { return "ontouchstart" in window || (navigator.maxTouchPoints || 0) > 0; }
+
+/* Бутонът на НАЧАЛНИЯ екран (Данко, 14.12.2026): отваря търсенето;
+   на телефон/таблет направо пуска камерата за снимка на детайла. */
+(function fcWireMainBtn() {
+  const b = document.getElementById("btn-findcode");
+  if (!b || b._fcWired) return;
+  b._fcWired = true;
+  b.addEventListener("click", () => openFindCode({ camera: fcTouchCam() }, null));
+})();

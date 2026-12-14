@@ -261,6 +261,7 @@ function erpRenderProducts() {
       <button class="btn btn-small" id="erp-prod-fillclients" title="Задай клиент-собственик автоматично от историята на заявките/продажбите (само където е поръчван от точно един клиент)">👥 Попълни клиентите</button>
       <button class="btn btn-small" id="erp-prod-whereused" title="Обратна справка: избери възел/детайл и виж в кои продукти се влага (директно и до кои крайни стига)">🔎 Къде се влага?</button>
       <button class="btn btn-small" id="erp-prod-times" title="Преизчислява средното време за производство на бройка от РЕАЛНИТЕ отчети (вечния дневник) — по операции и общо за кода">⏱ Обнови времената</button>
+      <button class="btn btn-small" id="erp-prod-findai" title="Опиши детайла (клиент, дебелина, вид, име) или го снимай — AI намира кода по описанието и по чертежите. На избрания код таблицата се филтрира.">🔍 Намери код с AI</button>
       <span class="spacer"></span>
       <span class="erp-count" id="erp-prod-count"></span>
       <button class="btn btn-primary" id="erp-prod-add">🛠 Създай технология</button>
@@ -287,6 +288,21 @@ function erpRenderProducts() {
   if (fillBtn) fillBtn.addEventListener("click", erpFillProductClients);
   const wuBtn = document.getElementById("erp-prod-whereused");
   if (wuBtn) wuBtn.addEventListener("click", () => erpWhereUsedDialog());
+  // 🔍 Намери код с AI (Данко, 14.12.2026) — същото екранче като в ПЪЛНЕЖ;
+  // на телефон/таблет пуска направо камерата. Избор → търсачката се филтрира.
+  const faBtn = document.getElementById("erp-prod-findai");
+  if (faBtn) faBtn.addEventListener("click", () => {
+    if (typeof openFindCode !== "function") return;
+    openFindCode({
+      camera: typeof fcTouchCam === "function" && fcTouchCam(),
+      client: (erpProdClient && erpProdClient !== "__none") ? erpProdClient : "",
+    }, code => {
+      erpProdSearch = String(code || "");
+      const se = document.getElementById("erp-prod-search");
+      if (se) se.value = erpProdSearch;
+      erpProdFillRows();
+    });
+  });
   const ptBtn = document.getElementById("erp-prod-times");
   if (ptBtn) ptBtn.addEventListener("click", async () => {
     ptBtn.disabled = true; ptBtn.textContent = "⏱ Смята…";
