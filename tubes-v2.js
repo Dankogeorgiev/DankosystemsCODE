@@ -48,6 +48,44 @@ function tv2TypeKey(t) {
     .replace(/\s+/g, " ").trim();
 }
 
+/* Наличност на материала за цяла ГРУПА (вид тръба) — за сивата лента
+   (Данко, 14.12.2026): сумира оставащите бройки и разхода по рецептата
+   (t.source.materials: mid + per) на задачите от групата и гледа склада
+   (ERP.matById[mid].stock, зарежда се от erpRefreshMatStock). Връща null,
+   докато складът не е зареден или задачите нямат материал (ръчни). */
+function tv2GroupMat(list) {
+  if (typeof ERP === "undefined" || !ERP.matById) return null;
+  const agg = {};   // mid -> { need }
+  let remAll = 0;
+  list.forEach(t => {
+    const rem = Math.max(0, (Number(t.qty) || 0) - (Number(t.produced) || 0));
+    const mats = (t.source && t.source.flow && Array.isArray(t.source.materials)) ? t.source.materials : [];
+    if (!rem || !mats.length) return;
+    let counted = false;
+    mats.forEach(m => {
+      const per = Number(m.per) || 0;
+      if (!(per > 0)) return;
+      (agg[m.mid] || (agg[m.mid] = { need: 0 })).need += per * rem;
+      counted = true;
+    });
+    if (counted) remAll += rem;
+  });
+  const mids = Object.keys(agg);
+  if (!mids.length || !remAll) return null;
+  // Водещият материал: самата тръба/профилът; ако не се познае по името —
+  // този с най-голям разход.
+  let mid = mids.find(k => /тръб|проф|квадрат/i.test(String((ERP.matById[k] || {}).name || "")));
+  if (!mid) { mid = mids[0]; mids.forEach(k => { if (agg[k].need > agg[mid].need) mid = k; }); }
+  const mat = ERP.matById[mid];
+  if (!mat || mat.stock === undefined || mat.stock === null) return null;
+  const need = agg[mid].need, have = Math.max(0, Number(mat.stock) || 0);
+  const approx = need > 0 ? Math.floor(have * remAll / need) : 0;
+  return {
+    name: mat.name || "", code: mat.code || "", unit: mat.unit || "",
+    need, have, rem: remAll, approx: Math.min(approx, 999999), enough: have >= need - 1e-9,
+  };
+}
+
 function tubesV2Render() {
   const tm = document.getElementById("tasks-modal");
   const box = document.getElementById("tubes-v2");
@@ -72,16 +110,12 @@ function tubesV2Render() {
   // бутонът „ЧЕРТЕЖ“ показва голям прозорец при hover, кликът си печата.
   // На таблет/телефон (без hover) бутонът е обикновен — само печата.
   const hov = typeof matchMedia === "function" && matchMedia("(hover: hover)").matches;
-  let lastKey = null;
-  const tiles = rows.map(t => {
+  const tileHtml = t => {
     const q = Number(t.qty) || 0, pr = Number(t.produced) || 0, left = Math.max(0, q - pr);
     const ready = (typeof taskIsReady !== "function") || taskIsReady(t, flowMap);
     const len = tv2Len(t);
     const nos = (typeof taskOrderNos === "function" ? taskOrderNos(t) : []).filter(Boolean);
-    const key = tv2TypeKey(t);
-    const grp = key !== lastKey ? `<div class="tv2-group">▶ ${escapeHtml(tv2Type(t))}</div>` : "";
-    lastKey = key;
-    return `${grp}<div class="tv2-tile${ready ? "" : " tv2-wait"}" data-tid="${escapeAttr(String(t.id))}">
+    return `<div class="tv2-tile${ready ? "" : " tv2-wait"}" data-tid="${escapeAttr(String(t.id))}">
       <div class="tv2-type">${escapeHtml(tv2Type(t))}</div>
       <div class="tv2-len">${len ? `L = ${erpNum(len)} <small>мм</small>` : "&nbsp;"}</div>
       <div class="tv2-qty">${erpNum(left)} <small>бр.</small></div>
@@ -102,6 +136,27 @@ function tubesV2Render() {
       </div>
       <div class="tv2-go">✅ ОТЧЕТИ НАРЯЗАНОТО</div>
     </div>`;
+  };
+
+  // Групите (вид тръба) с лентата им + наличността на материала.
+  const groups = [];
+  rows.forEach(t => {
+    const key = tv2TypeKey(t);
+    if (!groups.length || groups[groups.length - 1].key !== key) groups.push({ key, type: tv2Type(t), list: [] });
+    groups[groups.length - 1].list.push(t);
+  });
+  const tiles = groups.map(g => {
+    const m = tv2GroupMat(g.list);
+    let matHtml = "";
+    if (m) {
+      const tip = `${m.code ? m.code + " " : ""}${m.name}: налично ${erpNum(m.have)} ${m.unit}, трябват ~${erpNum(Math.ceil(m.need))} ${m.unit} за оставащите ${erpNum(m.rem)} бр.`;
+      matHtml = m.enough
+        ? `<span class="tv2-mat tv2-mat-ok" title="${escapeAttr(tip)}">✅ има материал (${erpNum(m.have)} ${escapeHtml(m.unit || "")})</span>`
+        : m.approx > 0
+          ? `<span class="tv2-mat tv2-mat-low" title="${escapeAttr(tip)}">⚠ материалът стига за приблизително ${erpNum(m.approx)} от ${erpNum(m.rem)} бр. (налично ${erpNum(m.have)} ${escapeHtml(m.unit || "")})</span>`
+          : `<span class="tv2-mat tv2-mat-no" title="${escapeAttr(tip)}">⛔ няма материал в склада</span>`;
+    }
+    return `<div class="tv2-group"><span>▶ ${escapeHtml(g.type)}</span>${matHtml}</div>` + g.list.map(tileHtml).join("");
   }).join("");
 
   const sel = document.getElementById("task-workshop");
