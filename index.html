@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>СИСТЕМАТА</title>
-  <link rel="stylesheet" href="styles.css?v=365" />
+  <link rel="stylesheet" href="styles.css?v=366" />
   <link rel="stylesheet" href="erp.css?v=343" />
   <link rel="stylesheet" href="crm.css?v=2" />
 </head>
@@ -30,7 +30,7 @@
       </label>
       <p id="login-error" class="login-error"></p>
       <button type="submit" id="login-submit" class="btn btn-primary btn-block">Вход</button>
-      <p class="login-version">версия 1138</p>
+      <p class="login-version">версия 1139</p>
     </form>
   </div>
 
@@ -509,11 +509,13 @@
         <button id="btn-task-report" class="btn btn-small">📊 Производствен отчет</button>
         <!-- „⤓ Excel (за печат)“ е махнат (Данко, 14.12.2026) — ПЪЛНЕЖ стои на мястото му. -->
         <button id="btn-laser-fill" class="btn btn-small btn-accent" hidden title="Единични бройки, с които се пълнят листовете (мостри / рязано за нас)">🔥 ПЪЛНЕЖ</button>
+        <span id="tasks-parts-btns" hidden><button id="tasks-parts-prozorec" class="btn btn-small" type="button" title="Прозорците по текущите заявки: трябват / налични / в производство / да се пуснат">🪟 Прозорец</button><button id="tasks-parts-planka" class="btn btn-small" type="button" title="Планките за колело по текущите заявки: трябват / налични / в производство / да се пуснат">🛞 Планка за колело</button></span>
       </div>
 
       <div id="tasks-view">
         <div id="ws-picker" class="ws-picker"></div>
         <div id="tubes-v2" class="tubes-v2" hidden></div>
+        <div id="tasks-parts-panel" class="tasks-parts-panel" hidden></div>
         <div id="lfill-alarm" class="urgent-alarm lfill-alarm" hidden></div>
         <div id="urgent-alarm" class="urgent-alarm" hidden></div>
         <div id="flow-arrivals" class="flow-arrivals" hidden></div>
@@ -746,7 +748,8 @@
   <script src="app.js?v=269"></script>
   <script src="activity-log.js?v=5"></script>
   <script src="quality.js?v=3"></script>
-  <script src="tasks.js?v=350"></script>
+  <script src="tasks.js?v=351"></script>
+  <script src="parts-report.js?v=1"></script>
   <script src="laser-fill.js?v=11"></script>
   <script src="find-code-ai.js?v=2"></script>
   <script src="master-report.js?v=15"></script>
@@ -785,7 +788,7 @@
   <script src="erp-workcard.js?v=166"></script>
   <script src="erp-recipe-edit.js?v=235"></script>
   <script src="erp-recipe-auto.js?v=9"></script>
-  <script src="erp-customer-orders.js?v=338"></script>
+  <script src="erp-customer-orders.js?v=339"></script>
   <script src="erp-co-calendar.js?v=2"></script>
   <script src="erp-quick-items.js?v=8"></script>
   <script src="erp-orders-inbox.js?v=4"></script>

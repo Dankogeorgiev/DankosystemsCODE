@@ -1935,6 +1935,8 @@ let TASKS_ARCHIVE = false;   // 🗄 изглед „Архив производ
 function renderTasks() {
   showSub("tasks");
   FD_IDX = null; MSG_TASK_IDX = null; WS_WORKERS_MEMO = {};
+  // 🪟/🛞 Бутоните „Прозорец“/„Планка за колело“ излизат само в Преси (parts-report.js).
+  if (typeof tasksPartsRefresh === "function") tasksPartsRefresh();
   // Планирането: натовареността по служител се опреснява при всяко рисуване.
   if (PROD_MODE) setTimeout(renderProdLoadBar, 0);
   updateWorkersCount();
