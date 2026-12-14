@@ -1362,6 +1362,117 @@ function lv2KindBadge(t) {
     : `<span class="lv2-kind lv2-sheet" title="Листов детайл">Лист</span>`;
 }
 
+/* ---------- 📐 АБКАНТ V2 (проба, по Данко 14.12.2026) ----------
+   Изглед за цех Абкант: едър код на детайла + МИНИАТЮРА от чертежа направо
+   в реда, за да се познава детайлът от пръв поглед при отчитане. Снимките
+   излизат директно; PDF чертежите се рендерират лениво (първата страница,
+   pdf.js на canvas) и се кешират по url за цялата сесия. */
+let ABKANT_V2 = false;
+const ABK_THUMBS = {};          // url → dataURL на миниатюрата (null = неуспех)
+const ABK_PENDING = new Set();  // url-и, които в момента се рендерират
+const ABK_QUEUE = [];           // опашка — по един PDF наведнъж, да не задави таблета
+let ABK_BUSY = false;
+let ABK_PDFJS = null;           // Promise за зареждането на pdf.js
+
+function abkPdfJs() {
+  if (ABK_PDFJS) return ABK_PDFJS;
+  ABK_PDFJS = new Promise((res, rej) => {
+    if (window.pdfjsLib) { window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"; res(window.pdfjsLib); return; }
+    const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+    s.onload = () => {
+      if (!window.pdfjsLib) { rej(new Error("pdf.js не се зареди")); return; }
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      res(window.pdfjsLib);
+    };
+    s.onerror = () => rej(new Error("pdf.js не се зареди"));
+    document.head.appendChild(s);
+  });
+  return ABK_PDFJS;
+}
+
+async function abkRenderPdfThumb(url) {
+  const lib = await abkPdfJs();
+  const pdf = await lib.getDocument({ url }).promise;
+  try {
+    const page = await pdf.getPage(1);
+    const v1 = page.getViewport({ scale: 1 });
+    const scale = 320 / Math.max(v1.width, v1.height);   // ~320px по дългата страна
+    const vp = page.getViewport({ scale });
+    const c = document.createElement("canvas");
+    c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    return c.toDataURL("image/png");
+  } finally {
+    try { pdf.destroy(); } catch (e) { /* няма значение */ }
+  }
+}
+
+function abkQueuePdf(url) {
+  if (!url || ABK_PENDING.has(url) || ABK_THUMBS[url] !== undefined) return;
+  ABK_PENDING.add(url);
+  ABK_QUEUE.push(url);
+  abkPump();
+}
+async function abkPump() {
+  if (ABK_BUSY) return;
+  ABK_BUSY = true;
+  while (ABK_QUEUE.length) {
+    const url = ABK_QUEUE.shift();
+    try { ABK_THUMBS[url] = await abkRenderPdfThumb(url); }
+    catch (e) { ABK_THUMBS[url] = null; }
+    ABK_PENDING.delete(url);
+    abkApplyThumbs();
+  }
+  ABK_BUSY = false;
+}
+
+// Слага готовите миниатюри в чакащите клетки (и заявява рендер на новите).
+function abkApplyThumbs() {
+  document.querySelectorAll("a.abk-thumb.abk-ispdf").forEach(a => {
+    const url = a.dataset.url;
+    const got = ABK_THUMBS[url];
+    if (typeof got === "string") {
+      a.innerHTML = `<img src="${got}" alt="" />`;
+      a.classList.remove("abk-ispdf");
+    } else if (got === null) {
+      a.innerHTML = `<span class="abk-pdf-wait" title="Миниатюрата не се зареди — клик отваря чертежа">📄 PDF</span>`;
+      a.classList.remove("abk-ispdf");
+    } else {
+      abkQueuePdf(url);
+    }
+  });
+}
+
+// Първият подходящ чертеж на задачата: снимка с предимство, после PDF;
+// резерва — чертежът на бързото изделие (QUICK_DRAW) по код.
+function abkThumbFile(t) {
+  const kindOf = f => {
+    const s = ((f.type || "") + " " + (f.url || "") + " " + (f.name || "")).toLowerCase();
+    if (/pdf/.test(s)) return "pdf";
+    if (/image|\.(png|jpe?g|gif|webp|bmp)(\?|$)/.test(s)) return "image";
+    return "other";
+  };
+  const files = (t.files || []).filter(f => f && f.url);
+  let f = files.find(x => kindOf(x) === "image") || files.find(x => kindOf(x) === "pdf");
+  if (!f) {
+    const qd = (typeof QUICK_DRAW !== "undefined" && QUICK_DRAW) ? QUICK_DRAW[String(t.code || "").trim()] : null;
+    if (qd) f = { url: qd, name: t.product || "", type: "" };
+  }
+  return f ? { url: f.url, name: f.name || "", type: f.type || "", kind: kindOf(f) } : null;
+}
+
+function abkThumbCell(t) {
+  const f = abkThumbFile(t);
+  if (!f) return `<span class="abk-nothumb" title="Детайлът няма прикачен чертеж — офисът може да го закачи от стария изглед (↩ Абкант V1)">— няма чертеж —</span>`;
+  const inner = f.kind === "image"
+    ? `<img src="${escapeAttr(f.url)}" alt="" loading="lazy" />`
+    : `<span class="abk-pdf-wait">⏳ зарежда…</span>`;
+  return `<a href="${escapeAttr(f.url)}" target="_blank" rel="noopener" class="dp-file abk-thumb${f.kind === "pdf" ? " abk-ispdf" : ""}" data-url="${escapeAttr(f.url)}" data-name="${escapeAttr(f.name)}" data-type="${escapeAttr(f.type)}" data-code="${escapeAttr(t.code || "")}" title="${escapeAttr(f.name || "Чертеж")} — посочи за голям преглед, клик за отваряне">${inner}</a>`;
+}
+
 function applyTasksAccess() {
   const w = amWorker();
   ["btn-add-task", "btn-times", "btn-planning", "btn-workers", "btn-task-report", "tasks-close"].forEach(id => {
@@ -1390,6 +1501,27 @@ function applyTasksAccess() {
         }
         lv2b.classList.toggle("btn-primary", LASERS_V2);
         lv2b.textContent = LASERS_V2 ? "↩ Лазери V1" : "🔦 Лазери V2";
+        renderTasks();
+      });
+    }
+  }
+  // „📐 Абкант V2“ — за админи и за служителите на Абканта (пробният изглед
+  // с едър код + миниатюра от чертежа, за лесно разпознаване при отчитане).
+  const av2b = document.getElementById("tasks-abkant-v2");
+  if (av2b) {
+    av2b.hidden = !(!w || MY_ACCESS.workshop === "Абкант" || (MY_ACCESS.workshops || []).includes("Абкант"));
+    av2b.classList.toggle("btn-primary", ABKANT_V2);
+    av2b.textContent = ABKANT_V2 ? "↩ Абкант V1" : "📐 Абкант V2";
+    if (!av2b._wired) {
+      av2b._wired = true;
+      av2b.addEventListener("click", () => {
+        ABKANT_V2 = !ABKANT_V2;
+        if (ABKANT_V2) {
+          const sel = document.getElementById("task-workshop");
+          if (sel && [...sel.options].some(o => o.value === "Абкант")) sel.value = "Абкант";
+        }
+        av2b.classList.toggle("btn-primary", ABKANT_V2);
+        av2b.textContent = ABKANT_V2 ? "↩ Абкант V1" : "📐 Абкант V2";
         renderTasks();
       });
     }
@@ -1755,6 +1887,8 @@ function renderTasks() {
   // 🔦 Лазери V2: папки по клиент + „Вид" (Лист/Тръба) на мястото на ★.
   // ВАЖНО: v2 се дефинира ТУК (преди сорта) — декларация по-долу гърмеше.
   const v2 = LASERS_V2 && ws === "Лазери";
+  // 📐 Абкант V2: едър код + миниатюра на чертежа в колоната „Чертеж".
+  const v2abk = ABKANT_V2 && ws === "Абкант";
   // V2: групиране по клиент — стабилният сорт пази реда по срок ВЪТРЕ в папката.
   if (v2) rows.sort((a, b) => lv2ClientOf(a).localeCompare(lv2ClientOf(b), "bg"));
   let lv2LastClient = null;
@@ -1765,6 +1899,7 @@ function renderTasks() {
   // търсене) се крият; остават горните табове, бутоните и списъкът-папки.
   const tmEl = document.getElementById("tasks-modal");
   if (tmEl) tmEl.classList.toggle("lv2-mode", v2);
+  if (tmEl) tmEl.classList.toggle("abk2-mode", v2abk);
   const thPrio = document.querySelector('.tasks-table th[data-sort="priority"]');
   if (thPrio) { thPrio.textContent = v2 ? "Вид" : "★"; thPrio.title = v2 ? "Лист или Тръба — тръбните не са за Димитър Павлов и Кръстьо" : "Приоритет"; }
   const tbl = document.querySelector(".tasks-table");
@@ -1789,6 +1924,14 @@ function renderTasks() {
     const cols = colgroup.querySelectorAll("col");
     if (cols[10]) cols[10].insertAdjacentElement("afterend", colClaim); else colgroup.appendChild(colClaim);
   } else if (!showClaim && colClaim) { colClaim.remove(); }
+  // 📐 Абкант V2: колоната „Чертеж" се разширява за миниатюрата (взима
+  // от „Отговорник" и от последната колона); V1 връща нормалните ширини.
+  if (colgroup) {
+    const cols = colgroup.querySelectorAll("col:not(.col-claim)");
+    if (cols[3]) cols[3].style.width = v2abk ? "16%" : "6%";
+    if (cols[10]) cols[10].style.width = v2abk ? "8%" : "13%";
+    if (cols[12]) cols[12].style.width = v2abk ? "11%" : "16%";
+  }
   // Цех Заваряване: „Коментар" вместо „Въпрос".
   const thQ = document.getElementById("th-question");
   if (thQ) thQ.textContent = isZavView ? "Коментар" : "Въпрос";
@@ -1907,7 +2050,7 @@ function renderTasks() {
         return `<div class="t-orderno" title="Номер на поръчката / пореден номер на операцията в потока">📋 № ${escapeHtml(label)}</div>${bd}`;
       })()}</td>
       <td data-label="Продукт">${escapeHtml(t.product) || "—"}<div class="t-code">${escapeHtml(t.code || "")}</div>${!amWorker() && isManualTask(t) ? `<div class="t-manual" title="Ръчно въведена — не е пусната в производство от системата. При отчитане НЕ влиза в Склад детайли.">✋ ръчна</div>` : ""}${(function () { const pr = flowDetailProgress(t); return pr ? `<div class="t-detail-pct" title="Готовност на цялото изделие по операциите му">✔ готово ${pr.pct}% · ${pr.total} оп.</div>` : ""; })()}${(Number(t.brakNeed) || 0) > 0 ? `<div class="t-brak-need" title="Спешно допълнително нарязване заради брак при настройка на следваща операция">🔴 брак: спешно +${Number(t.brakNeed)} нарязване</div>` : ""}${(Number(t.brak) || 0) > 0 ? `<div class="t-brak" title="Брак при настройка на тази операция — толкова допълнителни детайла се набавят от първата операция">♻ брак настройка: ${Number(t.brak)} бр.</div>` : ""}${stockedHtml}${matHtml}</td>
-      <td class="t-files" data-label="Чертеж">${taskFilesCell(t)}</td>
+      <td class="t-files" data-label="Чертеж">${v2abk ? abkThumbCell(t) : taskFilesCell(t)}</td>
       <td data-label="Дебелина">${(amWorker() && t.workshop !== "Лазери")
         ? (escapeHtml(t.thickness) || "—")
         : `<select class="t-thick"><option value="">—</option>${THICKNESS_OPTIONS.map(v => `<option ${t.thickness === v ? "selected" : ""}>${v}</option>`).join("")}</select>`}</td>
@@ -2006,6 +2149,8 @@ function renderTasks() {
     const prio = tr.querySelector(".t-prio"); if (prio) prio.addEventListener("click", () => cyclePriority(t));
     tbody.appendChild(tr);
   });
+
+  if (v2abk) abkApplyThumbs();   // 📐 PDF миниатюрите се рендерират лениво след показването
 
   renderBulkBar(rows, ws);
 }
