@@ -26,9 +26,11 @@ function lfillFmt(s) { const m = String(s || "").match(/^(\d{4})-(\d{2})-(\d{2})
 async function openLaserFill() {
   await lfillLoad();
   const isAdmin = !(typeof amWorker === "function" && amWorker());
-  // За офиса зареждаме ЕРП предварително — по рецептата се вижда дали детайлът
-  // има още операции (и бутонът да пише „Пусни в цеха", а не „Заприходи").
-  if (isAdmin && typeof erpEnsureLoaded === "function") { try { await erpEnsureLoaded(); } catch (e) {} }
+  // ЕРП се зарежда за ВСИЧКИ (не само офиса): по рецептата се вижда дали
+  // детайлът има още операции, а продуктите трябват за 💡 подсказките на кода
+  // и за списъка с клиенти. Псевдонимите (наученото от AI заявките) — също.
+  if (typeof erpEnsureLoaded === "function") { try { await erpEnsureLoaded(); } catch (e) {} }
+  if (typeof erpAILoadAliases === "function") { try { await erpAILoadAliases(); } catch (e) {} }
   const meWorker = (typeof MY_WORKER !== "undefined" && MY_WORKER) || "";
   const NEW_ROWS = 10;
   // ПЪЛНЕЖ важи за Лазери и Преси. Служителите идват от настройката на цеха;
@@ -60,7 +62,8 @@ async function openLaserFill() {
   const pendRow = r => `<tr data-id="${r.id}">
     <td>${isAdmin ? `<input type="checkbox" class="lf-sel" data-id="${r.id}" title="Избери реда — за обединяване на един и същ детайл или за масово изтриване" /> ` : ""}${lfillFmt(r.date)}</td>
     <td>${escapeHtml(r.workshop || "Лазери")}</td>
-    <td>${isAdmin ? `<input type="text" class="lf-code" data-id="${r.id}" value="${escapeAttr(r.code || "")}" list="lf-codes" style="width:110px" placeholder="код…" />` : `<b>${escapeHtml(r.code || "—")}</b>`}</td>
+    <td>${isAdmin ? `<input type="text" class="lf-client" data-id="${r.id}" value="${escapeAttr(r.client || "")}" list="lf-clients" style="width:105px" placeholder="клиент…" title="За кого е рязано — стеснява подсказките за кода" />` : escapeHtml(r.client || "")}</td>
+    <td>${isAdmin ? `<input type="text" class="lf-code" data-id="${r.id}" value="${escapeAttr(r.code || "")}" list="lf-codes" style="width:110px" placeholder="код…" /><div class="lf-sugg-slot" data-id="${r.id}"></div>` : `<b>${escapeHtml(r.code || "—")}</b>`}</td>
     <td>${escapeHtml(r.thickness || "")}</td>
     <td>${escapeHtml(r.name || "")}${r.merged ? `<div class="erp-muted" style="font-size:11px" title="${escapeAttr(r.merged.map(x => lfillFmt(x.date) + " · " + x.qty + " бр. · " + (x.worker || "")).join("\n"))}">🔗 обединени ${r.merged.length} реда</div>` : ""}</td>
     <td class="num"><b>${erpNum(r.qty)}</b></td>
@@ -79,9 +82,10 @@ async function openLaserFill() {
 
   const newRow = i => `<tr class="lf-new">
     <td><input type="date" class="lfn-date" data-i="${i}" value="${lfillToday()}" style="width:125px" /></td>
+    <td><input type="text" class="lfn-client" data-i="${i}" list="lf-clients" style="width:105px" placeholder="за кого е" title="Клиентът, за когото е рязано — помага кодът да се намери сам" /></td>
     <td><input type="text" class="lfn-code" data-i="${i}" list="lf-codes" style="width:100px" placeholder="ако го знаеш" /></td>
     <td><input type="text" class="lfn-thick" data-i="${i}" style="width:70px" placeholder="напр. 3" /></td>
-    <td><input type="text" class="lfn-name" data-i="${i}" style="min-width:150px;width:100%" placeholder="наименование / мостра / за нас" /></td>
+    <td><input type="text" class="lfn-name" data-i="${i}" style="min-width:150px;width:100%" placeholder="наименование / мостра / за нас" /><div class="lf-sugg-slot" data-i="${i}"></div></td>
     <td><input type="number" class="lfn-qty" data-i="${i}" min="0" step="1" style="width:65px" placeholder="бр." /></td>
     <td>${workerSel("lfn-worker", i, meWorker)}</td>
     <td></td></tr>`;
@@ -94,17 +98,18 @@ async function openLaserFill() {
     <div class="lf-scroll">
     ${pending.length > LFILL_ALARM_OVER ? `<div class="lf-warn">🚨 Натрупали са се <b>${pending.length}</b> реда за заприходяване (${erpNum(pending.reduce((a, r) => a + (Number(r.qty) || 0), 0))} бр.). Докато не се заприходят, тази стока я няма в Склад детайли.</div>` : ""}
     <h4 class="erp-group-head">⏳ Чакащи заприходяване (${pending.length})${isAdmin && pending.length > 1 ? ` <button class="btn btn-small" id="lf-merge" title="Маркирай с отметките редовете, които са ЕДИН И СЪЩ детайл (напр. рязан в различни дни) — стават един ред със сборната бройка, който заприходяваш с един клик">🔗 Обедини избраните</button>` : ""}${isDanko && pending.length ? ` <button class="btn btn-small btn-danger" id="lf-del-sel" title="Маркирай с отметките редовете и ги изтрий НАВЕДНЪЖ — изчезват от списъка, БЕЗ да влизат в Склад детайли и без да се изписва материал">🗑 Изтрий избраните</button>` : ""}</h4>
-    ${pending.length ? `<table class="report-table erp-table"><thead><tr><th>Дата</th><th>Цех</th><th>Код</th><th>Дебелина</th><th>Наименование</th><th class="num">Брой</th><th>Служител</th><th></th></tr></thead>
+    ${pending.length ? `<table class="report-table erp-table"><thead><tr><th>Дата</th><th>Цех</th><th>Клиент</th><th>Код</th><th>Дебелина</th><th>Наименование</th><th class="num">Брой</th><th>Служител</th><th></th></tr></thead>
       <tbody id="lf-pending">${pending.map(pendRow).join("")}</tbody></table>`
       : `<p class="hint">Няма чакащи редове. ${isAdmin ? "Когато лазерджиите запишат пълнеж, редовете излизат тук — слагаш код и заприходяваш." : "Попълни долу и натисни Запази."}</p>`}
     <h4 class="erp-group-head">➕ Нови редове</h4>
-    <table class="report-table erp-table"><thead><tr><th>Дата</th><th>Код</th><th>Дебелина м-л</th><th>Наименование</th><th class="num">Брой</th><th>Служител</th><th></th></tr></thead>
+    <table class="report-table erp-table"><thead><tr><th>Дата</th><th>Клиент</th><th>Код</th><th>Дебелина м-л</th><th>Наименование</th><th class="num">Брой</th><th>Служител</th><th></th></tr></thead>
       <tbody id="lf-new"></tbody></table>
     <button class="btn btn-small" id="lf-more">+ Още редове</button>
     ${isAdmin && posted.length ? `<h4 class="erp-group-head">✓ Обработени (последните ${posted.length})</h4>
       <table class="report-table erp-table"><tbody>${posted.map(r => `<tr><td>${lfillFmt(r.date)}</td><td>${escapeHtml(r.workshop || "Лазери")}</td><td><b>${escapeHtml(r.code || "")}</b></td><td>${escapeHtml(r.name || "")}</td><td class="num">${erpNum(r.qty)} бр.</td><td>${escapeHtml(r.worker || "")}</td><td class="erp-muted">${r.status === "в цех" ? "🏭 в цеха" : "📥 в склада"} · ${lfillFmt(r.postedAt)}</td></tr>`).join("")}</tbody></table>` : ""}
     </div>
     <datalist id="lf-codes">${(typeof ERP !== "undefined" && ERP.products ? ERP.products : []).slice(0, 4000).map(p => `<option value="${escapeAttr(p.code || "")}">${escapeAttr(p.name || "")}</option>`).join("")}</datalist>
+    <datalist id="lf-clients">${[...new Set((typeof ERP !== "undefined" && ERP.products ? ERP.products : []).map(p => String(p.owner_client || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "bg")).map(c => `<option value="${escapeAttr(c)}"></option>`).join("")}</datalist>
     <div class="erp-dialog-actions"><button class="btn" id="lf-close">Затвори</button><button class="btn btn-primary" id="lf-save">💾 Запази новите редове</button></div>`);
   wrap.querySelector(".erp-dialog-box").classList.add("erp-dialog-full");
 
@@ -115,6 +120,54 @@ async function openLaserFill() {
   wrap.querySelector("#lf-more").addEventListener("click", () => addRows(5));
   wrap.querySelector("#lf-close").addEventListener("click", close);
 
+  // 💡 ПОДСКАЗКИ ЗА КОДА (по Данко, 14.12.2026): лазерджиите не знаят кодовете.
+  // По наименованието (+ клиента, ако е попълнен) търсим в продуктите и в
+  // НАУЧЕНОТО от „Разчети заявка AI“ и от предишни заприходявания на ПЪЛНЕЖ
+  // (псевдонимите) — излизат до 5 предложения, цъкаш и кодът се попълва.
+  // Всичко е местно (без мрежа) — мигновено и на цеховия таблет.
+  const canSugg = typeof ERP !== "undefined" && ERP.products && ERP.prodById && typeof erpAIMatchLine === "function";
+  const suggFor = a => {
+    if (!canSugg) return [];
+    const out = [], seen = new Set();
+    const push = (id, learned) => {
+      if (!id || seen.has(id)) return;
+      const p = ERP.prodById[id]; if (!p) return;
+      seen.add(id); out.push({ id, code: p.code, name: p.name, learned });
+    };
+    if (typeof erpAIAliasFind === "function" && (a.client || "").trim()) {
+      push(erpAIAliasFind(null, a.client, a.name), true);     // научено по име
+      if (a.code) push(erpAIAliasFind(null, a.client, a.code), true);
+    }
+    const m = erpAIMatchLine({ client_code: a.code || "", client_name: a.name || "" }, { clientId: null, clientName: a.client || "" });
+    if (m.productId) push(m.productId, true);
+    (m.suggestions || []).forEach(s => { if (!seen.has(s.id)) { seen.add(s.id); out.push(s); } });
+    return out.slice(0, 5);
+  };
+  const suggHtml = list => list.length
+    ? list.map(s => `<button type="button" class="lf-sugg-btn" data-code="${escapeAttr(s.code || "")}" title="${escapeAttr((s.name || "") + " — цъкни и кодът се попълва")}">${s.learned ? "⭐" : "💡"} <b>${escapeHtml(s.code || "?")}</b> <span class="lf-sugg-nm">${escapeHtml(String(s.name || "").slice(0, 34))}</span></button>`).join("")
+    : "";
+
+  // Нови редове: предложенията излизат под наименованието, докато пишеш.
+  let lfSuggTimer = null;
+  newBody.addEventListener("input", e => {
+    const cls = e.target.classList;
+    if (!cls.contains("lfn-name") && !cls.contains("lfn-client") && !cls.contains("lfn-code")) return;
+    const tr = e.target.closest("tr"); if (!tr) return;
+    clearTimeout(lfSuggTimer);
+    lfSuggTimer = setTimeout(() => {
+      const g = c => { const el = tr.querySelector("." + c); return el ? el.value.trim() : ""; };
+      const slot = tr.querySelector(".lf-sugg-slot"); if (!slot) return;
+      const name = g("lfn-name"), client = g("lfn-client"), code = g("lfn-code");
+      slot.innerHTML = (name.length >= 3 || code.length >= 2) ? suggHtml(suggFor({ name, client, code })) : "";
+    }, 250);
+  });
+  newBody.addEventListener("click", e => {
+    const b = e.target.closest(".lf-sugg-btn"); if (!b) return;
+    const tr = b.closest("tr"); const inp = tr && tr.querySelector(".lfn-code");
+    if (inp) inp.value = b.dataset.code;
+    b.closest(".lf-sugg-slot").querySelectorAll(".lf-sugg-btn").forEach(x => x.classList.toggle("picked", x === b));
+  });
+
   // Запис на новите редове (взимат се само попълнените).
   wrap.querySelector("#lf-save").addEventListener("click", async () => {
     const rows = [];
@@ -124,7 +177,7 @@ async function openLaserFill() {
       const name = g("lfn-name"), code = g("lfn-code");
       if (!qty || (!name && !code)) return;   // празен ред
       const worker = g("lfn-worker") || meWorker;
-      rows.push({ id: 0, date: g("lfn-date") || lfillToday(), code, thickness: g("lfn-thick"), name, qty, worker, workshop: wsMine || workerToWs[worker] || "Лазери", status: "чакащ" });
+      rows.push({ id: 0, date: g("lfn-date") || lfillToday(), code, client: g("lfn-client"), thickness: g("lfn-thick"), name, qty, worker, workshop: wsMine || workerToWs[worker] || "Лазери", status: "чакащ" });
     });
     if (!rows.length) { alert("Попълни поне един ред (наименование/код + брой)."); return; }
     await lfillLoad();
@@ -189,6 +242,30 @@ async function openLaserFill() {
     const r = (LFILL || []).find(x => x.id === Number(inp.dataset.id)); if (!r) return;
     r.code = inp.value.trim(); await lfillSave();
   }));
+  // Клиентът на чакащ ред (помага на подсказките; пази се).
+  wrap.querySelectorAll(".lf-client").forEach(inp => inp.addEventListener("change", async () => {
+    const r = (LFILL || []).find(x => x.id === Number(inp.dataset.id)); if (!r) return;
+    r.client = inp.value.trim(); await lfillSave(); pendSlotFill(r.id);
+  }));
+  // 💡 Подсказки под „Код“ на чакащите БЕЗ код — още при отварянето.
+  function pendSlotFill(id) {
+    const r = (LFILL || []).find(x => Number(x.id) === Number(id)); if (!r) return;
+    const slot = wrap.querySelector(`.lf-sugg-slot[data-id="${id}"]`); if (!slot) return;
+    const inp = wrap.querySelector(`.lf-code[data-id="${id}"]`);
+    const typed = inp ? inp.value.trim() : (r.code || "");
+    slot.innerHTML = typed ? "" : suggHtml(suggFor({ name: r.name, client: r.client, code: "" }));
+  }
+  const pendBody = wrap.querySelector("#lf-pending");
+  if (pendBody) {
+    pending.forEach(r => pendSlotFill(r.id));
+    pendBody.addEventListener("click", e => {
+      const b = e.target.closest(".lf-sugg-btn"); if (!b) return;
+      const tr = b.closest("tr"); const inp = tr && tr.querySelector(".lf-code");
+      if (inp) { inp.value = b.dataset.code; inp.dispatchEvent(new Event("change")); }
+      const slot = b.closest(".lf-sugg-slot");
+      if (slot) slot.innerHTML = `<span class="erp-muted" style="font-size:11px">✓ сложен код <b>${escapeHtml(b.dataset.code)}</b></span>`;
+    });
+  }
   wrap.querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", async () => {
     const r = (LFILL || []).find(x => x.id === Number(b.dataset.del)); if (!r) return;
     if (!confirm(`Да изтрия ли реда „${r.name || r.code}" (${r.qty} бр.)?`)) return;
@@ -255,6 +332,19 @@ function lfillNeedsText(p, qty) {
   }).join("\n");
 }
 
+/* 🧠 Самообучение: при заприходяване запомняме „клиент + написаното име →
+   този продукт“ (псевдонимите на „Разчети заявка AI“). Следващият пълнеж
+   със същото описание за същия клиент получава кода като ⭐ предложение.
+   Тихо е — провал тук не пречи на заприходяването. */
+function lfillLearnName(r, p) {
+  if (typeof erpAILearnAliases !== "function") return;
+  const client = String((r && r.client) || "").trim();
+  const name = String((r && r.name) || "").trim();
+  if (!client || !name || !p || !p.id) return;
+  try { erpAILearnAliases(null, client, [{ code: name, productId: p.id, clientName: client }]).catch(() => {}); }
+  catch (e) { /* подсказките са бонус — не спират работата */ }
+}
+
 async function lfillPost(r, done) {
   if (typeof erpEnsureLoaded === "function") { try { await erpEnsureLoaded(); } catch (e) {} }
   const code = String(r.code || "").trim();
@@ -285,6 +375,7 @@ async function lfillPost(r, done) {
   r.status = "заприходен"; r.code = code; r.productId = p.id; r.postedAt = lfillToday();
   r.postedBy = (typeof MY_ACCESS !== "undefined" && MY_ACCESS.email) || "";
   await lfillSave();
+  lfillLearnName(r, p);   // 🧠 запомня „клиент + име → този код" за следващите подсказки
   try { await lfillAlarmRefresh(true); } catch (e) {}
   try { if (typeof erpLoadAll === "function") await erpLoadAll(); } catch (e) {}
   alert(`✅ Готово: ${qty} бр. „${p.code}" са в Склад Детайли${mat.count ? " и материалът е изписан" : ""}.`);
@@ -347,6 +438,7 @@ async function lfillToFlow(r, p, qty, nx, done) {
   r.postedAt = lfillToday();
   r.postedBy = (typeof MY_ACCESS !== "undefined" && MY_ACCESS.email) || "";
   await lfillSave();
+  lfillLearnName(r, p);   // 🧠 запомня „клиент + име → този код" за следващите подсказки
   try { await lfillAlarmRefresh(true); } catch (e) {}
   try { if (typeof erpLoadAll === "function") await erpLoadAll(); } catch (e) {}
   alert(`✅ Пуснато по веригата: ${qty} бр. „${p.code}".\n`
