@@ -2191,6 +2191,19 @@ function renderTasks() {
     const matShort = (typeof taskMaterialShort === "function") ? taskMaterialShort(t) : null;
     const matTitle = matShort ? matShort.map(m => `${m.code ? m.code + " " : ""}${m.name}: налично ${matQtyFmt(m.have)}, липсват ${matQtyFmt(m.short)} ${m.unit || ""}`).join("\n") : "";
     const matHtml = matShort ? `<div class="t-mat-wait" title="${escapeAttr(matTitle)}">⏳ чака материал: ${matShort.map(m => escapeHtml((m.code ? m.code + " " : "") + m.name) + " (липсват " + matQtyFmt(m.short) + " " + escapeHtml(m.unit || "") + ")").join(", ")}</div>` : "";
+    // ✅/⚠/⛔ Материалът в ПРЕСИ — под кода на изделието (Данко, 14.12.2026):
+    // същата сметка като сивата лента в Разкрой тръби (tv2GroupMat за една
+    // задача). Показва се винаги, щом задачата носи материал по рецепта;
+    // при недостиг замества „⏳ чака материал" (да не са два реда).
+    const pressMat = (/преси/i.test(String(t.workshop || "")) && typeof tv2GroupMat === "function") ? tv2GroupMat([t]) : null;
+    const pressMatHtml = pressMat ? (function () {
+      const tip = `${pressMat.code ? pressMat.code + " " : ""}${pressMat.name}: налично ${matQtyFmt(pressMat.have)} ${pressMat.unit}, трябват ~${matQtyFmt(Math.ceil(pressMat.need))} ${pressMat.unit} за оставащите ${matQtyFmt(pressMat.rem)} бр.`;
+      return pressMat.enough
+        ? `<div class="t-mat-chk t-mat-chk-ok" title="${escapeAttr(tip)}">✅ материал: има (${matQtyFmt(pressMat.have)} ${escapeHtml(pressMat.unit || "")})</div>`
+        : pressMat.approx > 0
+          ? `<div class="t-mat-chk t-mat-chk-low" title="${escapeAttr(tip)}">⚠ материал за ~${matQtyFmt(pressMat.approx)} от ${matQtyFmt(pressMat.rem)} бр.</div>`
+          : `<div class="t-mat-chk t-mat-chk-no" title="${escapeAttr(tip)}">⛔ няма материал в склада</div>`;
+    })() : "";
     // „в склада: N" — колко вече са заприходени в Склад детайли от последната операция.
     const stockedN = (t.source && t.source.flow && t.source.last) ? (Number(t.source.stocked) || 0) : 0;
     const stockedHtml = stockedN > 0 ? `<div class="t-stocked" title="Толкова бройки от този детайл вече са заприходени в Склад детайли (при последната операция)">📥 в склада: ${matQtyFmt(stockedN)}</div>` : "";
@@ -2241,7 +2254,7 @@ function renderTasks() {
           : "";
         return `<div class="t-orderno" title="Номер на поръчката / пореден номер на операцията в потока">📋 № ${escapeHtml(label)}</div>${bd}`;
       })()}</td>
-      <td data-label="Продукт">${escapeHtml(t.product) || "—"}<div class="t-code">${escapeHtml(t.code || "")}</div>${!amWorker() && isManualTask(t) ? `<div class="t-manual" title="Ръчно въведена — не е пусната в производство от системата. При отчитане НЕ влиза в Склад детайли.">✋ ръчна</div>` : ""}${(function () { const pr = flowDetailProgress(t); return pr ? `<div class="t-detail-pct" title="Готовност на цялото изделие по операциите му">✔ готово ${pr.pct}% · ${pr.total} оп.</div>` : ""; })()}${(Number(t.brakNeed) || 0) > 0 ? `<div class="t-brak-need" title="Спешно допълнително нарязване заради брак при настройка на следваща операция">🔴 брак: спешно +${Number(t.brakNeed)} нарязване</div>` : ""}${(Number(t.brak) || 0) > 0 ? `<div class="t-brak" title="Брак при настройка на тази операция — толкова допълнителни детайла се набавят от първата операция">♻ брак настройка: ${Number(t.brak)} бр.</div>` : ""}${stockedHtml}${matHtml}</td>
+      <td data-label="Продукт">${escapeHtml(t.product) || "—"}<div class="t-code">${escapeHtml(t.code || "")}</div>${pressMatHtml}${!amWorker() && isManualTask(t) ? `<div class="t-manual" title="Ръчно въведена — не е пусната в производство от системата. При отчитане НЕ влиза в Склад детайли.">✋ ръчна</div>` : ""}${(function () { const pr = flowDetailProgress(t); return pr ? `<div class="t-detail-pct" title="Готовност на цялото изделие по операциите му">✔ готово ${pr.pct}% · ${pr.total} оп.</div>` : ""; })()}${(Number(t.brakNeed) || 0) > 0 ? `<div class="t-brak-need" title="Спешно допълнително нарязване заради брак при настройка на следваща операция">🔴 брак: спешно +${Number(t.brakNeed)} нарязване</div>` : ""}${(Number(t.brak) || 0) > 0 ? `<div class="t-brak" title="Брак при настройка на тази операция — толкова допълнителни детайла се набавят от първата операция">♻ брак настройка: ${Number(t.brak)} бр.</div>` : ""}${stockedHtml}${pressMatHtml ? "" : matHtml}</td>
       <td class="t-files" data-label="Чертеж">${v2abk ? abkThumbCell(t) : taskFilesCell(t)}</td>
       <td data-label="Дебелина">${(amWorker() && t.workshop !== "Лазери")
         ? (escapeHtml(t.thickness) || "—")
