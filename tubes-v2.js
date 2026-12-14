@@ -24,20 +24,28 @@ function tubesV2Active() {
   return /разкрой\s*тръби/i.test(String(ws || ""));
 }
 
-/* Дължината за рязане — от името на детайла („Тръба … L=940“). */
+/* Дължината за рязане — от името на детайла („Тръба … L=940“, и къси L=60). */
 function tv2Len(t) {
-  const m = String(t.product || "").match(/L\s*=?\s*(\d{3,5})(?!\d)/i);
+  const m = String(t.product || "").match(/L\s*=?\s*(\d{2,5})(?!\d)/i);
   return m ? Number(m[1]) : 0;
 }
 /* Видът тръба = името БЕЗ частта с дължината (по нея се групира). */
 function tv2Type(t) {
   const s = String(t.product || "")
-    .replace(/[,·]?\s*L\s*=?\s*\d{3,5}\s*(мм|mm)?\.?/i, " ")
-    .replace(/\s{2,}/g, " ").trim();
+    .replace(/[,·]?\s*L\s*=?\s*\d{2,5}\s*(мм|mm)?\.?/i, " ")
+    .replace(/\s{2,}/g, " ").replace(/[\s,·\-–]+$/, "").trim();
   return s || String(t.product || "—");
 }
+/* Ключът за групиране търпи различните изписвания на един и същи вид:
+   „30 х 20 х 0.9“ = „30х20х0,9“ (кирилско/латинско х, запетая/точка,
+   интервали около х-а) — иначе един вид се пръска на няколко групи
+   и плочките излизат една под друга (Данко, 14.12.2026). */
 function tv2TypeKey(t) {
-  return tv2Type(t).toLowerCase().replace(/х/g, "x").replace(/ø|ф/g, "d").replace(/\s+/g, " ").trim();
+  return tv2Type(t).toLowerCase()
+    .replace(/х/g, "x").replace(/ø|ф/g, "d")
+    .replace(/,/g, ".")
+    .replace(/\s*x\s*/g, "x")
+    .replace(/\s+/g, " ").trim();
 }
 
 function tubesV2Render() {
@@ -60,6 +68,10 @@ function tubesV2Render() {
       || String(a.code || "").localeCompare(String(b.code || ""), "bg"));
 
   const me = (typeof MY_WORKER !== "undefined" && MY_WORKER) ? ` · 👷 ${escapeHtml(MY_WORKER)}` : "";
+  // Преглед на чертежа при посочване с МИШКА (draw-preview.js): на компютър
+  // бутонът „ЧЕРТЕЖ“ показва голям прозорец при hover, кликът си печата.
+  // На таблет/телефон (без hover) бутонът е обикновен — само печата.
+  const hov = typeof matchMedia === "function" && matchMedia("(hover: hover)").matches;
   let lastKey = null;
   const tiles = rows.map(t => {
     const q = Number(t.qty) || 0, pr = Number(t.produced) || 0, left = Math.max(0, q - pr);
@@ -79,7 +91,14 @@ function tubesV2Render() {
       <div class="tv2-code">${escapeHtml(t.code || "")}</div>
       <div class="tv2-acts">
         <button type="button" class="btn tv2-lbl${t.lblPrintedAt ? " tv2-printed" : ""}" data-tid="${escapeAttr(String(t.id))}" title="${t.lblPrintedAt ? `Етикетът е принтиран на ${escapeAttr(typeof erpDMY === "function" ? (erpDMY(t.lblPrintedAt) || t.lblPrintedAt) : t.lblPrintedAt)}${t.lblPrintedBy ? " от " + escapeAttr(t.lblPrintedBy) : ""} — може пак` : "Принтира палетния етикет на тази задача"}">🏷 ЕТИКЕТ${t.lblPrintedAt ? ` <span class="tv2-ok">✓</span>` : ""}</button>
-        <button type="button" class="btn tv2-drw" data-tid="${escapeAttr(String(t.id))}" title="Принтира чертежа на детайла">📄 ЧЕРТЕЖ</button>
+        ${(() => {
+          const f0 = Array.isArray(t.files) ? t.files.find(x => x && x.url) : null;
+          const dpCls = hov ? (f0 ? " dp-file" : " dp-code") : "";
+          const dpAttrs = !hov ? "" : f0
+            ? ` data-url="${escapeAttr(f0.url)}" data-name="${escapeAttr(f0.name || "чертеж")}" data-type="${escapeAttr(f0.type || "")}" data-code="${escapeAttr(t.code || "")}"`
+            : ` data-code="${escapeAttr(t.code || "")}"`;
+          return `<button type="button" class="btn tv2-drw${dpCls}" data-tid="${escapeAttr(String(t.id))}"${dpAttrs} title="Принтира чертежа на детайла${hov ? " · посочи с мишката за преглед" : ""}">📄 ЧЕРТЕЖ</button>`;
+        })()}
       </div>
       <div class="tv2-go">✅ ОТЧЕТИ НАРЯЗАНОТО</div>
     </div>`;
@@ -176,6 +195,8 @@ async function tubesV2Drawing(t, btn) {
     } catch (e) {}
   }
   if (btn) { btn.disabled = false; btn.textContent = "📄 ЧЕРТЕЖ"; }
+  // Прибираме прозорчето с прегледа, за да не стои върху печата.
+  try { const pop = document.getElementById("dp-pop"); if (pop) { pop.hidden = true; pop.innerHTML = ""; } } catch (e) {}
   if (!f) { alert("Детайлът няма качен чертеж — нито на задачата (📎), нито в Склад детайли."); return; }
   await cutPrintFile({ url: f.url, fname: f.name || "чертеж", type: f.type || "" });
 }
