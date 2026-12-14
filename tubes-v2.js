@@ -81,9 +81,69 @@ function tv2GroupMat(list) {
   const need = agg[mid].need, have = Math.max(0, Number(mat.stock) || 0);
   const approx = need > 0 ? Math.floor(have * remAll / need) : 0;
   return {
-    name: mat.name || "", code: mat.code || "", unit: mat.unit || "",
+    mid: Number(mid), name: mat.name || "", code: mat.code || "", unit: mat.unit || "",
     need, have, rem: remAll, approx: Math.min(approx, 999999), enough: have >= need - 1e-9,
   };
+}
+
+/* ⇄ Смяна на материала за ГРУПАТА (Данко, 14.12.2026): рецептата пише
+   напр. 30х30х1.5, но режем и от 30х30х1.4. Смяната пипа САМО пуснатите
+   задачи от групата (копието в t.source.materials) — отчитането занапред
+   ИЗПИСВА НОВИЯ материал от склада. Рецептата НЕ се пипа (бъдещите
+   пускания пак са по нея; постоянна смяна — от „Липсващи материали“).
+   Паметта на замените (mat_swap_memory) е същата като там. */
+async function tubesV2MatSwap(g) {
+  if (typeof erpEnsureLoaded === "function") { try { await erpEnsureLoaded(); } catch (e) {} }
+  if (typeof ERP === "undefined" || !ERP.matById) { alert("Складът на материалите още не е зареден — опитай пак след момент."); return; }
+  const m = tv2GroupMat(g.list);
+  if (!m || !m.mid) { alert("Задачите от тази група не носят материал по рецепта — няма какво да се сменя."); return; }
+  const mid = Number(m.mid);
+  const oldM = ERP.matById[mid] || {};
+  const affected = g.list.filter(t => t.source && Array.isArray(t.source.materials) && t.source.materials.some(mm => Number(mm.mid) === mid));
+  const mem = (typeof erpMatSwapMemory === "function") ? await erpMatSwapMemory() : {};
+  const optTxt = x => `${x.code || ""} · ${x.name || ""}`;
+  const sugg = Object.entries(mem[String(mid)] || {})
+    .map(([nmid, n]) => ({ m: ERP.matById[Number(nmid)], nmid: Number(nmid), n: Number(n) || 0 }))
+    .filter(x => x.m && Number(x.nmid) !== mid)
+    .sort((a, b) => b.n - a.n).slice(0, 3);
+  const mats = (ERP.materials || Object.values(ERP.matById || {}))
+    .slice().sort((a, b) => String(a.code || "").localeCompare(String(b.code || ""), "bg", { numeric: true }));
+  const { wrap, close } = erpDialog(`
+    <h3>⇄ Смяна на материал — ${escapeHtml(g.type)}</h3>
+    <p style="margin:0 0 8px">Сега задачите теглят: <b>${escapeHtml(oldM.code || "")} ${escapeHtml(oldM.name || "")}</b>
+      <span class="erp-muted">(наличност: ${erpNum(oldM.stock || 0)} ${escapeHtml(oldM.unit || "")})</span></p>
+    ${sugg.length ? `<p style="margin:0 0 4px">Обичайна замяна (помни се от предишните):</p>
+      <p style="margin:0 0 8px">${sugg.map(s2 => `<button type="button" class="btn btn-small tv2-ms-sugg" data-v="${escapeAttr(optTxt(s2.m))}">⇄ ${escapeHtml(optTxt(s2.m))} <span class="erp-muted">· ${s2.n}×</span></button>`).join(" ")}</p>` : ""}
+    <label>Нов материал
+      <input type="text" id="tv2-ms-new" list="tv2-ms-mats" placeholder="код или име от Склад материали…" value="${sugg.length ? escapeAttr(optTxt(sugg[0].m)) : ""}" autocomplete="off" />
+      <datalist id="tv2-ms-mats">${mats.map(x => `<option value="${escapeAttr(optTxt(x))}">${escapeHtml("налично: " + erpNum(x.stock || 0) + " " + (x.unit || ""))}</option>`).join("")}</datalist>
+    </label>
+    <p class="hint" style="margin:6px 0 0">Сменят се <b>${affected.length}</b> ${affected.length === 1 ? "задача" : "задачи"} от тази група — отчитането занапред ще ИЗПИСВА новия материал от склада. Рецептата НЕ се пипа (бъдещите пускания пак са по нея). Връща се със същия бутон — смяна обратно.</p>
+    <div id="tv2-ms-st" class="erp-muted" style="margin-top:6px"></div>
+    <div class="erp-dialog-actions"><button type="button" class="btn" id="tv2-ms-cancel">Отказ</button><button type="button" class="btn btn-primary" id="tv2-ms-go">⇄ Замени</button></div>`);
+  wrap.querySelector("#tv2-ms-cancel").addEventListener("click", close);
+  wrap.querySelectorAll(".tv2-ms-sugg").forEach(b => b.addEventListener("click", () => { wrap.querySelector("#tv2-ms-new").value = b.dataset.v; }));
+  wrap.querySelector("#tv2-ms-go").addEventListener("click", async () => {
+    const st = wrap.querySelector("#tv2-ms-st");
+    const val = (wrap.querySelector("#tv2-ms-new").value || "").trim();
+    const code = val.split("·")[0].trim();
+    const newM = mats.find(x => optTxt(x) === val) || mats.find(x => String(x.code || "").trim() === code && code);
+    if (!newM) { st.textContent = "⚠ Избери материал от списъка (код · име)."; return; }
+    if (Number(newM.id) === mid) { st.textContent = "⚠ Това е същият материал."; return; }
+    if (!confirm(`⇄ Сменям материала на ${affected.length} ${affected.length === 1 ? "задача" : "задачи"} „${g.type}“:\n`
+      + `${oldM.code || ""} ${oldM.name || ""} → ${newM.code || ""} ${newM.name || ""}\n\n`
+      + affected.map(t => ` • ${t.code || ""} ${t.product || ""} — остават ${Math.max(0, (Number(t.qty) || 0) - (Number(t.produced) || 0))} бр.`).join("\n")
+      + `\n\nОтчитането занапред изписва ${newM.name || "новия материал"} от склада. Продължавам?`)) return;
+    const go = wrap.querySelector("#tv2-ms-go");
+    go.disabled = true; st.textContent = "Записвам…";
+    for (const t of affected) {
+      t.source.materials.forEach(mm => { if (Number(mm.mid) === mid) mm.mid = Number(newM.id); });
+      try { await tSaveTask(t); } catch (e) {}
+    }
+    if (typeof erpMatSwapRemember === "function") { try { await erpMatSwapRemember(mid, Number(newM.id)); } catch (e) {} }
+    st.textContent = "✓ Готово.";
+    setTimeout(() => { close(); renderTasks(); }, 400);
+  });
 }
 
 function tubesV2Render() {
@@ -145,7 +205,8 @@ function tubesV2Render() {
     if (!groups.length || groups[groups.length - 1].key !== key) groups.push({ key, type: tv2Type(t), list: [] });
     groups[groups.length - 1].list.push(t);
   });
-  const tiles = groups.map(g => {
+  const adm = !(typeof amWorker === "function" && amWorker());
+  const tiles = groups.map((g, gi) => {
     const m = tv2GroupMat(g.list);
     let matHtml = "";
     if (m) {
@@ -156,7 +217,12 @@ function tubesV2Render() {
           ? `<span class="tv2-mat tv2-mat-low" title="${escapeAttr(tip)}">⚠ материалът стига за приблизително ${erpNum(m.approx)} от ${erpNum(m.rem)} бр. (налично ${erpNum(m.have)} ${escapeHtml(m.unit || "")})</span>`
           : `<span class="tv2-mat tv2-mat-no" title="${escapeAttr(tip)}">⛔ няма материал в склада</span>`;
     }
-    return `<div class="tv2-group"><span>▶ ${escapeHtml(g.type)}</span>${matHtml}</div>` + g.list.map(tileHtml).join("");
+    // ⇄ Смяна на материала — винаги, независимо дали наличността стига
+    // (Данко, 14.12.2026); само за админ/офис, не за цеховия акаунт.
+    const swapBtn = (m && adm)
+      ? `<button type="button" class="btn btn-small tv2-mat-swap" data-gi="${gi}" title="Режем от друг материал (напр. 1.5 → 1.4): смяната важи за задачите от групата и отчитането изписва новия материал от склада">⇄ Смени материала</button>`
+      : "";
+    return `<div class="tv2-group"><span>▶ ${escapeHtml(g.type)}</span>${matHtml}${swapBtn}</div>` + g.list.map(tileHtml).join("");
   }).join("");
 
   const sel = document.getElementById("task-workshop");
@@ -176,6 +242,11 @@ function tubesV2Render() {
     if (e.target.closest(".tv2-lbl,.tv2-drw")) return;   // бутоните си имат своя работа
     const t = (TASKS || []).find(x => String(x.id) === el.dataset.tid);
     if (t) tubesV2Report(t);
+  }));
+  box.querySelectorAll(".tv2-mat-swap").forEach(b => b.addEventListener("click", e => {
+    e.stopPropagation();
+    const g = groups[Number(b.dataset.gi)];
+    if (g) tubesV2MatSwap(g);
   }));
   const tFor = b => (TASKS || []).find(x => String(x.id) === b.dataset.tid);
   box.querySelectorAll(".tv2-lbl").forEach(b => b.addEventListener("click", () => { const t = tFor(b); if (t) tubesV2Label(t, b); }));
