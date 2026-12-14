@@ -1710,6 +1710,25 @@ function applyTasksAccess() {
       });
     }
   }
+  // „🔥 Прост Заваръчно“ — връщане към простия изглед на заварчиците.
+  const wv2b = document.getElementById("tasks-weld-v2");
+  if (wv2b) {
+    const weldW = MY_ACCESS && [MY_ACCESS.workshop, ...(MY_ACCESS.workshops || [])]
+      .some(x => /^зав/.test(wsNorm(x || "")));
+    wv2b.hidden = !(!w || weldW) || (typeof WELD_V2 !== "undefined" && WELD_V2);
+    if (!wv2b._wired) {
+      wv2b._wired = true;
+      wv2b.addEventListener("click", () => {
+        WELD_V2 = true;
+        try { localStorage.setItem("weld_v2", "1"); } catch (e) {}
+        const sel = document.getElementById("task-workshop");
+        if (sel && [...sel.options].some(o => o.value === "Заваръчно")) sel.value = "Заваръчно";
+        WS_PICKED = true;
+        applyTasksAccess();
+        renderTasks();
+      });
+    }
+  }
   // „Отчет боядисване“ — за админи и за служители от Цех Боя (Бояджийно)
   const pb = document.getElementById("tasks-painting");
   if (pb) pb.hidden = !(!w || MY_ACCESS.workshop === "Бояджийно");
@@ -1961,9 +1980,11 @@ function renderTasks() {
   // (кой си ти, плочките, другите цехове) — включват се само в tubesV2Render.
   const tubesOff = () => {
     const tmx = document.getElementById("tasks-modal");
-    if (tmx) tmx.classList.remove("tubes2-mode");
+    if (tmx) tmx.classList.remove("tubes2-mode", "weld2-mode");
     const tvx = document.getElementById("tubes-v2");
     if (tvx) tvx.hidden = true;
+    const wvx = document.getElementById("weld-v2");
+    if (wvx) wvx.hidden = true;
   };
   // Цехов достъп: първо избор „кой си ти“
   if (amWorker() && !MY_WORKER) { tubesOff(); renderIdentityPicker(); return; }
@@ -1977,6 +1998,8 @@ function renderTasks() {
   if (pickMode) { tubesOff(); renderWsPicker(); return; }
   // 🪚 РАЗКРОЙ ТРЪБИ — простият изглед за оператора (големите правоъгълници).
   if (typeof tubesV2Active === "function" && tubesV2Active()) { tubesV2Render(); return; }
+  // 🔥 ЗАВАРЪЧНО — простият изглед за заварчиците (weld-v2.js).
+  if (typeof weldV2Active === "function" && weldV2Active()) { weldV2Render(); return; }
   tubesOff();
   renderTasksIncompleteWarn();
 

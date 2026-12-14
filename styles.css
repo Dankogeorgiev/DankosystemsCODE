@@ -1909,6 +1909,10 @@ body.samples-hidden .btn-todo-fab { left: 18px; }
    горните табове и гридът с плочките-задачи. */
 #tasks-modal.tubes2-mode .tasks-controls,
 #tasks-modal.tubes2-mode #tasks-view > :not(#tubes-v2) { display: none !important; }
+/* 🔥 Заваръчно V2 — същият прост режим, друг контейнер. */
+#tasks-modal.weld2-mode .tasks-controls,
+#tasks-modal.weld2-mode #tasks-view > :not(#weld-v2) { display: none !important; }
+.tv2-op { font-size: 13.5px; font-weight: 700; color: #475569; margin-top: 1px; }
 .tubes-v2 { padding: 2px 0 30px; }
 .tv2-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 14px; }
 .tv2-title { font-size: 24px; font-weight: 800; }

@@ -152,8 +152,10 @@ function tubesV2Render() {
   if (!box) return;
   if (tm) {
     tm.classList.add("tubes2-mode");
-    tm.classList.remove("ws-pick-mode", "lv2-mode", "abk2-mode");
+    tm.classList.remove("ws-pick-mode", "lv2-mode", "abk2-mode", "weld2-mode");
   }
+  const wv = document.getElementById("weld-v2");
+  if (wv) wv.hidden = true;
   box.hidden = false;
 
   const ws = (typeof currentWorkshop === "function" && currentWorkshop()) || "РАЗКРОЙ ТРЪБИ";
