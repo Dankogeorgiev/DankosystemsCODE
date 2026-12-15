@@ -248,8 +248,14 @@ async function tasksMechToggle() {
 
 async function tasksMechFill(p) {
   p.innerHTML = `<p class="erp-muted" style="margin:8px 0">⚙ Механизми: смятам какво да се пуска…</p>`;
+  // В Цех ЛАЗЕРИ се виждат само двата винкела (Данко, 15.12.2026);
+  // в Преси (и навсякъде другаде) — всички видове.
+  const ws = (typeof currentWorkshop === "function" && currentWorkshop()) || "";
+  const kinds = /лазер/i.test(String(ws))
+    ? PARTS_KINDS.filter(k => k.key === "vinkelit" || k.key === "vinkelpot")
+    : PARTS_KINDS;
   const secs = [];
-  for (const k of PARTS_KINDS) secs.push(await erpPartsSectionHtml(k, { report: true }));
+  for (const k of kinds) secs.push(await erpPartsSectionHtml(k, { report: true }));
   p.innerHTML = `
     <div class="tasks-parts-head">
       <b>⚙ Механизми — какво да се пуска</b>
