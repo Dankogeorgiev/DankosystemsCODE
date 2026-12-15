@@ -36,20 +36,31 @@ async function erpPartsCompute(kind) {
   const current = ((typeof erpCOList !== "undefined" && erpCOList) || []).filter(o => !doneish(o));
 
   // 1) ТРЯБВАТ: директните редове + разгънатите рецепти на поръчаното.
+  //    Пази се и РАЗБИВКА по заявки: за всеки детайл — кои заявки (№, клиент)
+  //    го искат и по колко, за да се вижда ЗА КОГО се пуска.
   const need = {};
+  const by = {};   // pid → Map(orderId → { no, client, qty })
+  const addNeed = (pid, qty, o) => {
+    need[pid] = (need[pid] || 0) + qty;
+    const m = by[pid] || (by[pid] = new Map());
+    const k = String(o.id);
+    const cur = m.get(k) || { no: o.ourNo || "", client: o.clientName || "", qty: 0 };
+    cur.qty += qty;
+    m.set(k, cur);
+  };
   current.forEach(o => (o.lines || []).forEach(l => {
     const lv = left(l);
     if (lv <= 0) return;
     const pid0 = l.productId || pidByCode(String(l.code || "").trim());
     if (!pid0) return;
-    if (isKind(pid0)) need[pid0] = (need[pid0] || 0) + lv;
+    if (isKind(pid0)) addNeed(pid0, lv, o);
     (function walk(pid, mult, anc, depth) {
       if (depth > 6) return;
       ((ERP.linesByProduct || {})[pid] || []).forEach(ln => {
         const cid = ln.child_product_id;
         if (!cid || anc.has(cid)) return;
         const per = (Number(ln.quantity) || 1) * mult;
-        if (isKind(cid)) need[cid] = (need[cid] || 0) + lv * per;
+        if (isKind(cid)) addNeed(cid, lv * per, o);
         walk(cid, per, new Set([...anc, cid]), depth + 1);
       });
     })(pid0, 1, new Set([pid0]), 0);
@@ -79,7 +90,11 @@ async function erpPartsCompute(kind) {
     const have = Math.max(0, Number((ERP.prodStock && ERP.prodStock[p.id] != null) ? ERP.prodStock[p.id] : p.stock) || 0);
     const prod = Math.round(inProd[p.id] || 0);
     const toLaunch = Math.max(0, Math.ceil(n - have - prod));
-    return { pid: p.id, code: String(p.code || ""), name: String(p.name || ""), need: n, have, prod, toLaunch };
+    const orders = by[p.id]
+      ? [...by[p.id].values()].map(x => ({ ...x, qty: Math.round(x.qty * 100) / 100 }))
+          .sort((a, b) => b.qty - a.qty)
+      : [];
+    return { pid: p.id, code: String(p.code || ""), name: String(p.name || ""), need: n, have, prod, toLaunch, orders };
   });
   rows.sort((a, b) => b.toLaunch - a.toLaunch || b.need - a.need
     || String(a.name).localeCompare(String(b.name), "bg", { numeric: true }));
@@ -92,14 +107,22 @@ function erpPartsLaunchCell(r) {
   return `<span class="erp-muted">—</span>`;
 }
 
+/* Разбивката „по кои заявки и за кой клиент“ под числото ТРЯБВАТ. */
+function erpPartsOrdersHtml(r) {
+  if (!r.orders || !r.orders.length) return "";
+  const line = x => `№${escapeHtml(String(x.no || "?"))} · ${escapeHtml(x.client || "—")} — ${erpNum(x.qty)} бр.`;
+  return `<div class="parts-orders">${r.orders.map(line).join("<br>")}</div>`;
+}
+
 function erpPartsTableHtml(rows) {
   if (!rows.length) return `<p class="report-empty">Няма такива видове в каталога.</p>`;
   return `<div class="pay-scroll"><table class="report-table erp-table">
-    <thead><tr><th>Код</th><th>Вид</th><th class="num">Трябват (заявки)</th><th class="num">Налични (Склад детайли)</th><th class="num">В производство</th><th>Да се пусне</th></tr></thead>
+    <thead><tr><th>Код</th><th>Вид</th><th class="num">Трябват (заявки)</th><th>По заявки (клиент)</th><th class="num">Налични (Склад детайли)</th><th class="num">В производство</th><th>Да се пусне</th></tr></thead>
     <tbody>${rows.map(r => `<tr${r.toLaunch > 0 ? ` style="background:#fef2f2"` : ""}>
       <td data-label="Код"><b>${escapeHtml(r.code)}</b></td>
       <td data-label="Вид">${escapeHtml(r.name)}</td>
       <td class="num" data-label="Трябват">${r.need ? `<b>${erpNum(r.need)}</b>` : "—"}</td>
+      <td data-label="По заявки">${erpPartsOrdersHtml(r) || `<span class="erp-muted">—</span>`}</td>
       <td class="num" data-label="Налични">${erpNum(r.have)}</td>
       <td class="num" data-label="В производство">${r.prod ? erpNum(r.prod) : "—"}</td>
       <td data-label="Да се пусне">${erpPartsLaunchCell(r)}</td>
