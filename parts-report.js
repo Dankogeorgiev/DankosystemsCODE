@@ -144,7 +144,7 @@ function erpPartsTableHtml(rows, opts) {
     <thead><tr><th>Код</th><th>Вид</th><th class="num">Трябват (заявки)</th><th>По заявки (клиент)</th><th class="num">Налични (Склад детайли)</th><th class="num">В производство</th><th>Да се пусне</th>${rep ? "<th>Отчет</th>" : ""}</tr></thead>
     <tbody>${rows.map(r => `<tr${r.toLaunch > 0 ? ` style="background:#fef2f2"` : ""}>
       <td data-label="Код"><b>${escapeHtml(r.code)}</b></td>
-      <td data-label="Вид">${escapeHtml(r.name)}</td>
+      <td data-label="Вид"><span class="dp-code" data-code="${escapeAttr(r.code)}" title="Посочи за чертежа">${escapeHtml(r.name)}</span></td>
       <td class="num" data-label="Трябват">${r.need ? `<b>${erpNum(r.need)}</b>` : "—"}</td>
       <td data-label="По заявки">${erpPartsOrdersHtml(r) || `<span class="erp-muted">—</span>`}</td>
       <td class="num" data-label="Налични">${erpNum(r.have)}</td>
