@@ -16,11 +16,19 @@
        (logProduction — склад, дневник, следваща операция). */
 
 const PARTS_KINDS = [
-  { key: "prozorec", label: "🪟 Прозорец", rx: /^прозорец/i },
-  { key: "planka", label: "🛞 Планка за колело", rx: /^планка\s*за\s*колело/i },
+  // onlyOrdered: в секцията излизат САМО видовете с поръчка (Данко, 15.12.2026)
+  { key: "prozorec", label: "🪟 Прозорец", rx: /^прозорец/i, onlyOrdered: true },
+  { key: "planka", label: "🛞 Планка за колело", rx: /^планка\s*за\s*колело/i, onlyOrdered: true },
   { key: "vinkelit", label: "📐 Винкел Италия", rx: /^винкел\s*италия/i },
-  { key: "vinkelpot", label: "📐 Винкел потапящ", rx: /^винкел\s*потапящ/i },
+  // Само най-честият винкел — код 100461 (Данко, 15.12.2026).
+  { key: "vinkelpot", label: "📐 Винкел потапящ", code: "100461" },
 ];
+/* Продуктът от вида ли е? По код (точно) или по име (регулярният израз). */
+function partsKindMatch(kind, p) {
+  if (!p) return false;
+  if (kind.code) return String(p.code || "").trim() === kind.code;
+  return kind.rx.test(String(p.name || "").trim());
+}
 
 /* Сметката — връща редове за всички продукти от вида. */
 async function erpPartsCompute(kind) {
@@ -29,8 +37,7 @@ async function erpPartsCompute(kind) {
   }
   try { if (typeof erpEnsureLoaded === "function") await erpEnsureLoaded(); } catch (e) {}
   if (typeof ERP === "undefined" || !ERP.prodById) return [];
-  const rx = kind.rx;
-  const isKind = pid => { const p = ERP.prodById[pid]; return !!(p && rx.test(String(p.name || "").trim())); };
+  const isKind = pid => partsKindMatch(kind, ERP.prodById[pid]);
   const toNum = v => (typeof erpToNum === "function" ? erpToNum(v) : Number(v)) || 0;
   const left = l => { const q = toNum(l.qty); return Math.max(0, q - Math.min(Math.max(0, Number(l.delivered) || 0), q)); };
   const pidByCode = code => {
@@ -91,7 +98,7 @@ async function erpPartsCompute(kind) {
   } catch (e) {}
 
   // 3) Редовете: всички продукти от вида.
-  const rows = (ERP.products || []).filter(p => rx.test(String(p.name || "").trim())).map(p => {
+  const rows = (ERP.products || []).filter(p => partsKindMatch(kind, p)).map(p => {
     const n = Math.round((need[p.id] || 0) * 100) / 100;
     const have = Math.max(0, Number((ERP.prodStock && ERP.prodStock[p.id] != null) ? ERP.prodStock[p.id] : p.stock) || 0);
     const prod = Math.round(inProd[p.id] || 0);
@@ -156,11 +163,12 @@ function erpPartsTotals(rows) {
 /* Една секция (вид) — заглавие със сбора + таблицата на активните редове. */
 async function erpPartsSectionHtml(kind, opts) {
   const rows = await erpPartsCompute(kind);
-  const act = erpPartsActive(rows);
+  // onlyOrdered (Прозорец, Планка): само видовете, за които ИМА поръчка.
+  const act = kind.onlyOrdered ? rows.filter(r => r.need > 0) : erpPartsActive(rows);
   const list = (opts && opts.showAll) ? rows : act;
   return `<section class="parts-sec">
     <div class="tasks-parts-head"><b>${kind.label}</b> · ${erpPartsTotals(rows)}
-      ${!(opts && opts.showAll) && rows.length > list.length ? `<span class="erp-muted" style="font-size:12.5px">(скрити ${rows.length - list.length} вида без движение)</span>` : ""}
+      ${!(opts && opts.showAll) && rows.length > list.length ? `<span class="erp-muted" style="font-size:12.5px">(скрити ${rows.length - list.length} вида ${kind.onlyOrdered ? "без поръчка" : "без движение"})</span>` : ""}
     </div>
     ${list.length ? erpPartsTableHtml(list, opts) : `<p class="erp-muted" style="margin:4px 0 10px">няма движение — нито заявки, нито наличност</p>`}
   </section>`;
