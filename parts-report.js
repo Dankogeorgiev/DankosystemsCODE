@@ -170,8 +170,10 @@ function tasksPartsRefresh() {
   const host = document.getElementById("tasks-parts-btns");
   if (!host) return;
   const ws = (typeof currentWorkshop === "function" && currentWorkshop()) || "";
-  const picked = (typeof WS_PICKED === "undefined") || WS_PICKED;
   const adm = !(typeof amWorker === "function" && amWorker());
+  // Цехов акаунт с ЕДИН цех влиза направо (без екрана-избор) и WS_PICKED
+  // остава false — за него „избрано“ е винаги вярно.
+  const picked = (typeof WS_PICKED === "undefined") || WS_PICKED || !adm;
   // Цеховият акаунт на ПРЕСИ (presi@danko.local) също вижда справката.
   const acc = (typeof MY_ACCESS !== "undefined" && MY_ACCESS) || null;
   const em = ((acc && acc.email) || "").toLowerCase();
