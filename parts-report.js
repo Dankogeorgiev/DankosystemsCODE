@@ -22,6 +22,10 @@ const PARTS_KINDS = [
   { key: "vinkelit", label: "📐 Винкел Италия", rx: /^винкел\s*италия/i },
   // Само най-честият винкел — код 100461 (Данко, 15.12.2026).
   { key: "vinkelpot", label: "📐 Винкел потапящ", code: "100461" },
+  { key: "edinichka", label: "🔩 Единичка", code: "100493" },
+  { key: "dvoika", label: "🔩 Двойка", code: "100475" },
+  { key: "troika", label: "🔩 Тройка", code: "100652" },
+  { key: "nozh", label: "🔪 Нож", code: "100524" },
 ];
 /* Продуктът от вида ли е? По код (точно) или по име (регулярният израз). */
 function partsKindMatch(kind, p) {
