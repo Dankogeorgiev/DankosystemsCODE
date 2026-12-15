@@ -282,6 +282,14 @@
       // първото сканиране на текст) — дозареждаме го тук.
       if (!DP.loaded) { try { await loadIndex(); } catch (e) {} }
       rec = DP.byCode[norm(code)] || Object.values(DP.byName).find(r => r.pid && String(r.pid) === anchor.dataset.pid);
+      /* Котва с изричен data-pid (напр. „⚙ Механизми"): чертежът се тегли
+         НАПРАВО от продукта, без да зависи от индекса — той се зарежда тихо
+         на заден план и ако закъснее или заявката му не мине, посочването
+         оставаше без никакъв отговор (Данко, 15.12.2026). */
+      if (!rec && anchor.dataset.pid) {
+        rec = { pid: Number(anchor.dataset.pid), code: String(code || ""),
+          name: anchor.dataset.name || String(anchor.textContent || "").trim() };
+      }
     }
     if (!rec) return;
     curEl = anchor;
