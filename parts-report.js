@@ -26,6 +26,10 @@ const PARTS_KINDS = [
   { key: "dvoika", label: "🔩 Двойка", code: "100475" },
   { key: "troika", label: "🔩 Тройка", code: "100652" },
   { key: "nozh", label: "🔪 Нож", code: "100524" },
+  // Трите спирачки (Данко, 15.12.2026) — админите и Преси (Лазерите не).
+  { key: "spirachkait", label: "🛑 Спирачка Италия", code: "100640" },
+  { key: "spirachka92", label: "🛑 Спирачка Италия-92", code: "102748" },
+  { key: "spirachkablg", label: "🛑 Спирачка BLG 96.5", code: "102468" },
 ];
 /* Продуктът от вида ли е? По код (точно) или по име (регулярният израз). */
 function partsKindMatch(kind, p) {
