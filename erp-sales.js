@@ -39,9 +39,51 @@ async function erpSaveSale(o) {
     const { error } = await sb.from("sales").update({ data, posted: !!o.posted, updated_at: new Date().toISOString() }).eq("id", o.id);
     if (error) throw error;
   } else {
-    const { data: ins, error } = await sb.from("sales").insert({ data, posted: !!o.posted }).select("id").single();
+    /* ЗАЩИТА ОТ ДВОЙНИ НОМЕРА (Данко, 15.12.2026 — казусът „две №343“),
+       по образеца на заявките: номерът във формата идва от ЛОКАЛНИЯ списък
+       (erpNextSaleNo) и остарява, щом колега запише междувременно. При нова
+       продажба: 1) номерът се сверява с БАЗАТА и при зает се взима следващият
+       свободен; 2) след записа — проверка за надпревара в същата секунда:
+       по-късният отстъпва и се преномерира. Импортираните от регистъра
+       (o.imported) пазят номерата си и не участват. */
+    let fresh = null;
+    if (!o.imported) {
+      try {
+        const ex = await erpSelectAll("sales", "id,saleNo:data->>saleNo");
+        const taken = new Set(); let max = 0;
+        (ex.data || []).forEach(r => {
+          const c = String(r.saleNo || "").trim(); if (!c) return;
+          taken.add(c); if (/^\d+$/.test(c)) max = Math.max(max, parseInt(c, 10));
+        });
+        const want = String(o.saleNo || "").trim();
+        if (!want || taken.has(want)) {
+          fresh = String(max + 1);
+          o.saleNo = fresh; data.saleNo = fresh;
+        }
+      } catch (e2) { console.warn("сверка на № продажба преди запис:", e2); }   // без мрежа — записваме каквото има
+    }
+    const { data: ins, error } = await sb.from("sales").insert({ data, posted: !!o.posted }).select("id,created_at").single();
     if (error) throw error;
     o.id = ins.id;
+    if (fresh) alert(`ℹ Номерът от формата беше вече зает (колега е записал междувременно) — продажбата получи №${fresh}.`);
+    if (!o.imported) {
+      try {
+        const { data: same } = await sb.from("sales").select("id,created_at").eq("data->>saleNo", String(data.saleNo || ""));
+        const others = (same || []).filter(r => r.id !== o.id);
+        if (others.length) {
+          const mine = String((ins && ins.created_at) || "");
+          const newest = others.every(r => String(r.created_at || "") < mine || (String(r.created_at || "") === mine && String(r.id) < String(o.id)));
+          if (newest) {   // по-късният отстъпва — иначе и двамата биха се преномерирали
+            const ex2 = await erpSelectAll("sales", "saleNo:data->>saleNo");
+            let mx = 0; (ex2.data || []).forEach(r => { const c = String(r.saleNo || "").trim(); if (/^\d+$/.test(c)) mx = Math.max(mx, parseInt(c, 10)); });
+            const n2 = String(mx + 1);
+            data.saleNo = n2; o.saleNo = n2;
+            await sb.from("sales").update({ data, updated_at: new Date().toISOString() }).eq("id", o.id);
+            alert(`ℹ Двама записахте едновременно с един и същ номер — тази продажба получи №${n2}.`);
+          }
+        }
+      } catch (e3) { console.warn("следзаписна сверка на № продажба:", e3); }
+    }
   }
 }
 let saClientsCache = null, saClientsCacheAt = 0;   // чисти се при запис на партньор
