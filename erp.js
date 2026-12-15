@@ -524,6 +524,7 @@ function erpDispatchTab(tab) {
     case "matreq":       erpRenderMatRequests(); break;
     case "rfq":          erpRenderRfq(); break;
     case "detailstock":  erpRenderDetailStock(); break;
+    case "mech":         if (typeof erpMechTab === "function") erpMechTab(); else erpView().innerHTML = `<p class="erp-warn">Модулът Механизми не е зареден.</p>`; break;
     case "products":     erpRenderProducts(); break;
     case "needs":        erpRenderNeeds(); break;
     case "requirements": erpRenderRequirements(); break;

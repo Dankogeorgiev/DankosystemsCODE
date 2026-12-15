@@ -957,9 +957,6 @@ async function erpRenderCustomerOrders() {
       ${(erpCOStatusFilter || erpCOClientFilter) ? `<button class="btn btn-small" id="erp-co-clearf">✕ Изчисти филтрите</button>` : ""}
       <span class="spacer"></span>
       ${typeof erpCOCalendarView === "function" ? '<button class="btn btn-small" id="erp-co-cal" title="Календар на заявките: на кой ден коя заявка е дошла + отчет за месеца">📅 Календар</button>' : ""}
-      <button class="btn btn-small" id="erp-co-mech" title="Само МЕХАНИЗМИТЕ от текущите заявки: модел, за кой клиент, оставаща бройка — с обобщение по модели">⚙ Механизми</button>
-      <button class="btn btn-small" id="erp-co-prozorec" title="Прозорците по текущите заявки (и през рецептите): трябват / налични / в производство / да се пуснат">🪟 Прозорец</button>
-      <button class="btn btn-small" id="erp-co-planka" title="Планките за колело по текущите заявки (и през рецептите): трябват / налични / в производство / да се пуснат">🛞 Планка за колело</button>
       ${typeof erpOrdersInbox === "function" ? '<button class="btn btn-small" id="erp-co-inbox" title="Писмата от danko.orders@gmail.com, които агентът е разчел — чакат одобрение">📥 Входящи</button>' : ""}
       ${typeof erpQuickHome === "function" ? '<button class="btn btn-small" id="erp-co-quick-cat" title="Каталог на бързите изделия по клиентски код — преглед, редакция, чертежи, шаблони">📦</button><button class="btn btn-small" id="erp-co-quick" title="Нова заявка с нестандартни изделия по клиентски код — добавяш ги с „⚡ Ново бързо изделие" направо във формата">+ Нестандартни поръчки</button>' : ""}
       ${typeof erpAIStart === "function" ? '<button class="btn btn-small" id="erp-co-ai" title="Качи сканирана заявка (PDF/снимка) — Claude я разчита, ти потвърждаваш">🤖 Разчети заявка (AI)</button>' : ""}
@@ -1003,13 +1000,8 @@ async function erpRenderCustomerOrders() {
   if (inboxBtn) { inboxBtn.addEventListener("click", () => erpOrdersInbox()); if (typeof inboxBadge === "function") inboxBadge(inboxBtn); }
   const calBtn = document.getElementById("erp-co-cal");
   if (calBtn) calBtn.addEventListener("click", () => erpCOCalendarView(erpView(), () => erpRenderCustomerOrders()));
-  const mechBtn = document.getElementById("erp-co-mech");
-  if (mechBtn) mechBtn.addEventListener("click", () => erpCOMechView(erpView(), () => erpRenderCustomerOrders()));
-  // 🪟/🛞 Какво да се пуска от двата чести вида детайли (parts-report.js).
-  [["erp-co-prozorec", 0], ["erp-co-planka", 1]].forEach(([id, i]) => {
-    const b = document.getElementById(id);
-    if (b && typeof erpPartsView === "function") b.addEventListener("click", () => erpPartsView(erpView(), () => erpRenderCustomerOrders(), PARTS_KINDS[i]));
-  });
+  // „⚙ Механизми" (и Прозорец/Планка/Винкелите) се премести в собствен
+  // таб на основната страница (parts-report.js → erpMechTab).
   const cutBtn = document.getElementById("erp-co-cutlist");
   if (cutBtn) cutBtn.addEventListener("click", () => erpCutlistOpen());
   const quickBtn = document.getElementById("erp-co-quick");

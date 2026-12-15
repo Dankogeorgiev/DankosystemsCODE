@@ -1,19 +1,25 @@
-/* Данко Системс — „🪟 Прозорец“ и „🛞 Планка за колело“ (Данко, 14.12.2026).
-   Двата най-чести вида детайли в механизмите, с много вариации. Справката
-   отговаря на въпроса „КАКВО ТРЯБВА ДА СЕ ПУСНЕ“:
+/* Данко Системс — „⚙ МЕХАНИЗМИ“: честите детайли на механизмите
+   (Данко, 14-15.12.2026). Справката отговаря на въпроса
+   „КАКВО ТРЯБВА ДА СЕ ПУСНЕ“ за всеки вид:
      • ТРЯБВАТ: оставащите бройки по незавършените заявки — и директните
        редове, и през РАЗГЪНАТИТЕ рецепти на поръчаните изделия;
      • НАЛИЧНИ: Склад детайли (v_product_stock през ERP.prodStock);
      • В ПРОИЗВОДСТВО: пуснатите поточни серии за детайла — оставащото на
        ПОСЛЕДНАТА операция (толкова ще станат готови);
      • ДА СЕ ПУСНЕ = трябват − налични − в производство (под нула = 0).
-   Отваря се от „Заявки от клиенти“ (до ⚙ Механизми) В ЕКРАНА с „← Назад“,
-   и от Цех ПРЕСИ — панел в екрана, до ПЪЛНЕЖ (за админи и за акаунта
-   на Пресите, presi@danko.local). */
+   Живее на две места:
+     • таб „⚙ Механизми“ на основната страница (между Склад детайли и
+       Продукти) — 4-те вида наведнъж + „Поръчани механизми (по заявки)“;
+     • панел „⚙ Механизми“ в Цех ПРЕСИ и Цех ЛАЗЕРИ — за админите и за
+       цеховите акаунти (presi/laseri@danko.local), С ОТЧИТАНЕ: бутонът
+       „✅ Отчети“ записва направеното в СЪЩАТА задача от Цеховете
+       (logProduction — склад, дневник, следваща операция). */
 
 const PARTS_KINDS = [
   { key: "prozorec", label: "🪟 Прозорец", rx: /^прозорец/i },
   { key: "planka", label: "🛞 Планка за колело", rx: /^планка\s*за\s*колело/i },
+  { key: "vinkelit", label: "📐 Винкел Италия", rx: /^винкел\s*италия/i },
+  { key: "vinkelpot", label: "📐 Винкел потапящ", rx: /^винкел\s*потапящ/i },
 ];
 
 /* Сметката — връща редове за всички продукти от вида. */
@@ -114,10 +120,17 @@ function erpPartsOrdersHtml(r) {
   return `<div class="parts-orders">${r.orders.map(line).join("<br>")}</div>`;
 }
 
-function erpPartsTableHtml(rows) {
+function erpPartsTableHtml(rows, opts) {
+  const rep = !!(opts && opts.report);
   if (!rows.length) return `<p class="report-empty">Няма такива видове в каталога.</p>`;
+  const repCell = r => {
+    const can = partsOpenTasksFor(r.pid, r.code).length > 0;
+    return can
+      ? `<button type="button" class="btn btn-small btn-primary parts-rep" data-pid="${escapeAttr(String(r.pid))}" data-code="${escapeAttr(r.code)}" title="Записва направеното в задачата от Цеховете — склад, дневник и следващата операция се движат както при обикновен отчет">✅ Отчети</button>`
+      : `<span class="erp-muted" title="В твоя цех няма пусната задача за този детайл — пуска се от Планирането">—</span>`;
+  };
   return `<div class="pay-scroll"><table class="report-table erp-table">
-    <thead><tr><th>Код</th><th>Вид</th><th class="num">Трябват (заявки)</th><th>По заявки (клиент)</th><th class="num">Налични (Склад детайли)</th><th class="num">В производство</th><th>Да се пусне</th></tr></thead>
+    <thead><tr><th>Код</th><th>Вид</th><th class="num">Трябват (заявки)</th><th>По заявки (клиент)</th><th class="num">Налични (Склад детайли)</th><th class="num">В производство</th><th>Да се пусне</th>${rep ? "<th>Отчет</th>" : ""}</tr></thead>
     <tbody>${rows.map(r => `<tr${r.toLaunch > 0 ? ` style="background:#fef2f2"` : ""}>
       <td data-label="Код"><b>${escapeHtml(r.code)}</b></td>
       <td data-label="Вид">${escapeHtml(r.name)}</td>
@@ -126,6 +139,7 @@ function erpPartsTableHtml(rows) {
       <td class="num" data-label="Налични">${erpNum(r.have)}</td>
       <td class="num" data-label="В производство">${r.prod ? erpNum(r.prod) : "—"}</td>
       <td data-label="Да се пусне">${erpPartsLaunchCell(r)}</td>
+      ${rep ? `<td data-label="Отчет">${repCell(r)}</td>` : ""}
     </tr>`).join("")}</tbody>
   </table></div>`;
 }
@@ -139,33 +153,44 @@ function erpPartsTotals(rows) {
     : `<b style="color:#15803d">✅ всичко по заявките е покрито</b>`;
 }
 
-/* Изгледът в „Заявки от клиенти“ — в екрана, с „← Назад“. */
-async function erpPartsView(v, onBack, kind, showAll) {
-  v = v || erpView();
-  v.innerHTML = `<div class="erp-toolbar"><button class="btn btn-small" id="parts-back">← Назад</button>
-    <span class="erp-count">${kind.label} — какво да се пуска</span></div>
-    <p class="erp-muted" style="margin:10px 0">Смятам: заявки → рецепти → склад → производство…</p>`;
-  v.querySelector("#parts-back").addEventListener("click", () => (typeof onBack === "function" ? onBack() : erpRenderCustomerOrders()));
+/* Една секция (вид) — заглавие със сбора + таблицата на активните редове. */
+async function erpPartsSectionHtml(kind, opts) {
   const rows = await erpPartsCompute(kind);
   const act = erpPartsActive(rows);
-  const list = showAll ? rows : act;
-  v.innerHTML = `
-    <div class="erp-toolbar">
-      <button class="btn btn-small" id="parts-back">← Назад</button>
-      <span class="erp-count">${kind.label} — какво да се пуска · ${erpPartsTotals(rows)}</span>
-      <span class="spacer"></span>
-      <label class="erp-inline"><input type="checkbox" id="parts-all" ${showAll ? "checked" : ""} /> покажи всички видове (${rows.length})</label>
+  const list = (opts && opts.showAll) ? rows : act;
+  return `<section class="parts-sec">
+    <div class="tasks-parts-head"><b>${kind.label}</b> · ${erpPartsTotals(rows)}
+      ${!(opts && opts.showAll) && rows.length > list.length ? `<span class="erp-muted" style="font-size:12.5px">(скрити ${rows.length - list.length} вида без движение)</span>` : ""}
     </div>
-    <p class="hint" style="margin:4px 0 8px">ТРЯБВАТ = оставащото по незавършените заявки (директни редове + през рецептите на поръчаните изделия). ДА СЕ ПУСНЕ = трябват − налични в Склад детайли − вече пуснато в Цеховете (оставащото на последната операция).</p>
-    ${erpPartsTableHtml(list)}
-    ${!showAll && rows.length > list.length ? `<p class="erp-muted" style="margin:6px 0 0">Скрити са ${rows.length - list.length} вида без движение (нито заявки, нито наличност).</p>` : ""}`;
-  v.querySelector("#parts-back").addEventListener("click", () => (typeof onBack === "function" ? onBack() : erpRenderCustomerOrders()));
-  const all = v.querySelector("#parts-all");
-  if (all) all.addEventListener("change", () => erpPartsView(v, onBack, kind, all.checked));
+    ${list.length ? erpPartsTableHtml(list, opts) : `<p class="erp-muted" style="margin:4px 0 10px">няма движение — нито заявки, нито наличност</p>`}
+  </section>`;
 }
 
-/* ---------- Панелът в Цех ПРЕСИ (до ПЪЛНЕЖ) ---------- */
-/* Показва/крие бутоните според цеха — вика се от renderTasks. */
+/* Табът „⚙ Механизми“ на основната страница: 4-те вида наведнъж
+   + „Поръчани механизми (по заявки)“ (старият списък от Заявки от клиенти). */
+async function erpMechTab(showAll) {
+  const v = erpView();
+  v.innerHTML = `<div class="erp-toolbar"><span class="erp-count">⚙ Механизми</span></div>
+    <p class="erp-muted" style="margin:10px 0">Смятам: заявки → рецепти → склад → производство…</p>`;
+  const secs = [];
+  for (const k of PARTS_KINDS) secs.push(await erpPartsSectionHtml(k, { showAll }));
+  v.innerHTML = `
+    <div class="erp-toolbar">
+      <span class="erp-count">⚙ Механизми — какво да се пуска</span>
+      <button class="btn btn-small" id="mech-orders" title="Всички механизми от текущите заявки: модел, клиент, оставаща бройка — с обобщение по модели">📋 Поръчани механизми (по заявки)</button>
+      <span class="spacer"></span>
+      <label class="erp-inline"><input type="checkbox" id="parts-all" ${showAll ? "checked" : ""} /> покажи всички видове</label>
+    </div>
+    <p class="hint" style="margin:4px 0 8px">ТРЯБВАТ = оставащото по незавършените заявки (директни редове + през рецептите на поръчаните изделия). ДА СЕ ПУСНЕ = трябват − налични в Склад детайли − вече пуснато в Цеховете (оставащото на последната операция).</p>
+    ${secs.join("")}`;
+  const mo = v.querySelector("#mech-orders");
+  if (mo && typeof erpCOMechView === "function") mo.addEventListener("click", () => erpCOMechView(v, () => erpMechTab(showAll)));
+  const all = v.querySelector("#parts-all");
+  if (all) all.addEventListener("change", () => erpMechTab(all.checked));
+}
+
+/* ---------- Панелът „⚙ Механизми“ в Цех ПРЕСИ и Цех ЛАЗЕРИ ---------- */
+/* Показва/крие бутона според цеха — вика се от renderTasks. */
 function tasksPartsRefresh() {
   const host = document.getElementById("tasks-parts-btns");
   if (!host) return;
@@ -174,12 +199,13 @@ function tasksPartsRefresh() {
   // Цехов акаунт с ЕДИН цех влиза направо (без екрана-избор) и WS_PICKED
   // остава false — за него „избрано“ е винаги вярно.
   const picked = (typeof WS_PICKED === "undefined") || WS_PICKED || !adm;
-  // Цеховият акаунт на ПРЕСИ (presi@danko.local) също вижда справката.
+  // Цеховите акаунти на ПРЕСИ и ЛАЗЕРИ също виждат справката.
   const acc = (typeof MY_ACCESS !== "undefined" && MY_ACCESS) || null;
   const em = ((acc && acc.email) || "").toLowerCase();
-  const presiWorker = !adm && !!acc && (em === "presi@danko.local" ||
-    acc.workshop === "Преси" || (acc.workshops || []).includes("Преси"));
-  const show = (adm || presiWorker) && picked && /преси/i.test(String(ws));
+  const mechWs = x => /^(преси|лазери)$/i.test(String(x || "").trim());
+  const mechWorker = !adm && !!acc && (em === "presi@danko.local" || em === "laseri@danko.local" ||
+    mechWs(acc.workshop) || (acc.workshops || []).some(mechWs));
+  const show = (adm || mechWorker) && picked && /преси|лазер/i.test(String(ws));
   host.hidden = !show;
   if (!show) {
     const p = document.getElementById("tasks-parts-panel");
@@ -187,31 +213,97 @@ function tasksPartsRefresh() {
   }
 }
 
-async function tasksPartsToggle(kind) {
-  const p = document.getElementById("tasks-parts-panel");
-  if (!p) return;
-  if (!p.hidden && p.dataset.kind === kind.key) { p.hidden = true; p.innerHTML = ""; return; }
-  p.dataset.kind = kind.key;
-  p.hidden = false;
-  p.innerHTML = `<p class="erp-muted" style="margin:8px 0">${kind.label}: смятам какво да се пуска…</p>`;
-  const rows = await erpPartsCompute(kind);
-  const act = erpPartsActive(rows);
-  p.innerHTML = `
-    <div class="tasks-parts-head">
-      <b>${kind.label}</b> · ${erpPartsTotals(rows)}
-      <span class="spacer"></span>
-      <button type="button" class="btn btn-small" id="parts-hide">✕ Скрий</button>
-    </div>
-    ${erpPartsTableHtml(act.length ? act : rows)}`;
-  const hb = p.querySelector("#parts-hide");
-  if (hb) hb.addEventListener("click", () => { p.hidden = true; p.innerHTML = ""; });
+/* Отворените задачи за детайла в ЕКРАННИЯ цех (Преси или Лазери). */
+function partsOpenTasksFor(pid, code) {
+  const sel = (typeof currentWorkshop === "function" && currentWorkshop()) || "";
+  const mine = sel === "__mine" && typeof myWorkshops === "function" ? myWorkshops() : null;
+  return (typeof TASKS !== "undefined" ? TASKS : [])
+    .filter(t => taskIsOpen(t)
+      && !(t.source && t.source.kind === "extra")
+      && ((t.source && t.source.pid != null && String(t.source.pid) === String(pid))
+        || (code && String(t.code || "").trim() === String(code)))
+      && (mine ? mine.includes(t.workshop) : wsInScope(t.workshop, sel)))
+    .sort((a, b) => String(a.due || "9999").localeCompare(String(b.due || "9999")));
 }
 
-/* Закачане на статичните бутони (index.html). */
-(function partsWireTasks() {
-  const pairs = [["tasks-parts-prozorec", 0], ["tasks-parts-planka", 1]];
-  pairs.forEach(([id, i]) => {
-    const b = document.getElementById(id);
-    if (b && !b._pw) { b._pw = true; b.addEventListener("click", () => tasksPartsToggle(PARTS_KINDS[i])); }
+async function tasksMechToggle() {
+  const p = document.getElementById("tasks-parts-panel");
+  if (!p) return;
+  if (!p.hidden) { p.hidden = true; p.innerHTML = ""; return; }
+  p.hidden = false;
+  await tasksMechFill(p);
+}
+
+async function tasksMechFill(p) {
+  p.innerHTML = `<p class="erp-muted" style="margin:8px 0">⚙ Механизми: смятам какво да се пуска…</p>`;
+  const secs = [];
+  for (const k of PARTS_KINDS) secs.push(await erpPartsSectionHtml(k, { report: true }));
+  p.innerHTML = `
+    <div class="tasks-parts-head">
+      <b>⚙ Механизми — какво да се пуска</b>
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-small" id="parts-hide">✕ Скрий</button>
+    </div>${secs.join("")}`;
+  const hb = p.querySelector("#parts-hide");
+  if (hb) hb.addEventListener("click", () => { p.hidden = true; p.innerHTML = ""; });
+  p.querySelectorAll(".parts-rep").forEach(b =>
+    b.addEventListener("click", () => tasksPartsReport(b.dataset.pid, b.dataset.code)));
+}
+
+/* „✅ Отчети“: записва направеното в ЗАДАЧАТА от Цеховете — същата верига
+   като обикновения отчет (logProduction: гейт, склад, дневник, следваща
+   операция). При няколко задачи за детайла се избира в коя (по подразбиране
+   най-ранният срок). */
+function tasksPartsReport(pid, code) {
+  const list = partsOpenTasksFor(pid, code);
+  if (!list.length) { alert("Няма пусната задача за този детайл в този цех — пуска се от Планирането."); return; }
+  const left = t => Math.max(0, (Number(t.qty) || 0) - (Number(t.produced) || 0));
+  const nosOf = t => (typeof taskOrderNos === "function" ? taskOrderNos(t) : []).filter(Boolean).map(n => "№" + n).join(", ");
+  const optTxt = t => `${nosOf(t) || "без №"} · ${t.operation || "операция"} · остават ${erpNum(left(t))} бр.${t.client ? " · " + t.client : ""}`;
+  const p0 = ERP && ERP.prodById && ERP.prodById[pid];
+  const { wrap, close } = erpDialog(`
+    <h3>✅ Отчитане — ${escapeHtml((p0 && p0.name) || code || "")}</h3>
+    ${list.length > 1 ? `<label class="tv2-rep-lbl" for="parts-rep-task">В коя задача?</label>
+      <select id="parts-rep-task" style="width:100%;font-size:16px">${list.map((t, i) => `<option value="${escapeAttr(String(t.id))}" ${i ? "" : "selected"}>${escapeHtml(optTxt(t))}</option>`).join("")}</select>`
+      : `<p class="erp-muted" style="margin:6px 0">${escapeHtml(optTxt(list[0]))}</p>`}
+    <label class="tv2-rep-lbl" for="parts-rep-qty">Колко броя са направени?</label>
+    <input type="number" id="parts-rep-qty" value="${left(list[0]) || ""}" min="1" step="1" inputmode="numeric" autocomplete="off" style="font-size:28px;font-weight:900;width:100%" />
+    <div class="erp-dialog-actions">
+      <button type="button" class="btn btn-primary tv2-big" id="parts-rep-save">✅ ЗАПИШИ</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="parts-rep-cancel">Отказ</button>
+    </div>`);
+  wrap.querySelector("#parts-rep-cancel").addEventListener("click", close);
+  const inp = wrap.querySelector("#parts-rep-qty");
+  const sel = wrap.querySelector("#parts-rep-task");
+  if (sel) sel.addEventListener("change", () => {
+    const t = list.find(x => String(x.id) === sel.value);
+    if (t) inp.value = left(t) || "";
   });
+  setTimeout(() => { try { inp.focus(); inp.select(); } catch (e) {} }, 50);
+  wrap.querySelector("#parts-rep-save").addEventListener("click", async () => {
+    const t = sel ? list.find(x => String(x.id) === sel.value) : list[0];
+    const qty = Number(inp.value);
+    if (!t) return;
+    if (!(qty > 0)) { alert("Напиши колко броя са направени."); return; }
+    const b = wrap.querySelector("#parts-rep-save");
+    b.disabled = true; b.textContent = "записвам…";
+    const before = Number(t.produced) || 0;
+    const opts = (typeof amWorker === "function" && amWorker())
+      ? undefined
+      : (t.assignee ? { worker: t.assignee } : undefined);
+    try { await logProduction(t, qty, { origin: "Механизми — панел в цеха" }, opts); }
+    catch (e) { alert("Грешка при отчитане: " + (e.message || e)); }
+    if ((Number(t.produced) || 0) > before) {
+      close();
+      const p = document.getElementById("tasks-parts-panel");
+      if (p && !p.hidden) tasksMechFill(p).catch(() => {});   // панелът с новите числа
+    } else { b.disabled = false; b.textContent = "✅ ЗАПИШИ"; }
+  });
+}
+
+/* Закачане на статичния бутон (index.html). */
+(function partsWireTasks() {
+  const b = document.getElementById("tasks-mech");
+  if (b && !b._pw) { b._pw = true; b.addEventListener("click", () => tasksMechToggle()); }
 })();
