@@ -8,7 +8,8 @@
        ПОСЛЕДНАТА операция (толкова ще станат готови);
      • ДА СЕ ПУСНЕ = трябват − налични − в производство (под нула = 0).
    Отваря се от „Заявки от клиенти“ (до ⚙ Механизми) В ЕКРАНА с „← Назад“,
-   и от Цех ПРЕСИ — панел в екрана, до ПЪЛНЕЖ (за админи). */
+   и от Цех ПРЕСИ — панел в екрана, до ПЪЛНЕЖ (за админи и за акаунта
+   на Пресите, presi@danko.local). */
 
 const PARTS_KINDS = [
   { key: "prozorec", label: "🪟 Прозорец", rx: /^прозорец/i },
@@ -148,7 +149,12 @@ function tasksPartsRefresh() {
   const ws = (typeof currentWorkshop === "function" && currentWorkshop()) || "";
   const picked = (typeof WS_PICKED === "undefined") || WS_PICKED;
   const adm = !(typeof amWorker === "function" && amWorker());
-  const show = adm && picked && /преси/i.test(String(ws));
+  // Цеховият акаунт на ПРЕСИ (presi@danko.local) също вижда справката.
+  const acc = (typeof MY_ACCESS !== "undefined" && MY_ACCESS) || null;
+  const em = ((acc && acc.email) || "").toLowerCase();
+  const presiWorker = !adm && !!acc && (em === "presi@danko.local" ||
+    acc.workshop === "Преси" || (acc.workshops || []).includes("Преси"));
+  const show = (adm || presiWorker) && picked && /преси/i.test(String(ws));
   host.hidden = !show;
   if (!show) {
     const p = document.getElementById("tasks-parts-panel");
