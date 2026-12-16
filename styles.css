@@ -156,6 +156,38 @@ body {
 .btn-pulse { background: #0ea5e9; color: #fff; border-color: #0ea5e9; }
 .btn-pulse:hover { background: #0284c7; }
 
+/* ---------- Основният екран: стилни пастелни бутони (като табовете в Склад/ЕРП) ----------
+   Само в хедъра! Същите класове другаде (напр. „Запази“ в модалите) остават плътни. */
+.app-header .btn-primary, .app-header .btn-claim, .app-header .btn-finance,
+.app-header .btn-contacts, .app-header .btn-msg, .app-header .btn-claim-reg,
+.app-header .btn-offer, .app-header .btn-erp, .app-header .btn-plan,
+.app-header .btn-tasks, .app-header .btn-pulse {
+  background: #fff; font-weight: 600;
+  border-width: 1px 1px 2px; border-style: solid;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+/* синьо — Мостри */
+.app-header .btn-primary { color: #1d4ed8; border-color: #bfdbfe #bfdbfe #2563eb; }
+.app-header .btn-primary:hover { background: #eff6ff; border-color: #2563eb; }
+/* оранжево — Рекламации, Съобщения */
+.app-header .btn-claim, .app-header .btn-msg { color: #c2410c; border-color: #fed7aa #fed7aa #ea580c; }
+.app-header .btn-claim:hover, .app-header .btn-msg:hover { background: #fff7ed; border-color: #ea580c; }
+/* червено — Регистър рекламации */
+.app-header .btn-claim-reg { color: #be123c; border-color: #fecdd3 #fecdd3 #e11d48; }
+.app-header .btn-claim-reg:hover { background: #fff1f2; border-color: #e11d48; }
+/* кехлибар — Офериране, CRM, Намери код с AI, Офис, Служители */
+.app-header .btn-offer, .app-header .btn-finance { color: #b45309; border-color: #fde68a #fde68a #d97706; }
+.app-header .btn-offer:hover, .app-header .btn-finance:hover { background: #fffbeb; border-color: #d97706; }
+/* тюркоаз — Склад/ЕРП, Цехове, Планиране на производство */
+.app-header .btn-erp, .app-header .btn-tasks { color: #0f766e; border-color: #99f6e4 #99f6e4 #0f766e; }
+.app-header .btn-erp:hover, .app-header .btn-tasks:hover { background: #f0fdfa; border-color: #0f766e; }
+/* индиго — Клиенти/Доставчици, План за седмицата, Заявки за материали, Календар, Инструкция */
+.app-header .btn-contacts, .app-header .btn-plan { color: #4338ca; border-color: #c7d2fe #c7d2fe #4f46e5; }
+.app-header .btn-contacts:hover, .app-header .btn-plan:hover { background: #eef2ff; border-color: #4f46e5; }
+/* светлосиньо — Пулс */
+.app-header .btn-pulse { color: #0369a1; border-color: #bae6fd #bae6fd #0ea5e9; }
+.app-header .btn-pulse:hover { background: #f0f9ff; border-color: #0ea5e9; }
+
 /* Пулс — табло на собственика */
 /* Скролът: кутията (.tasks-box) е overflow:hidden, затова изгледът ВЪТРЕ трябва
    да скролира сам (както #tasks-view и другите на ред ~352) — иначе на телефона
