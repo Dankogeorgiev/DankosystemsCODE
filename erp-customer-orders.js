@@ -2300,10 +2300,10 @@ async function erpCOMechView(v, onBack, mode) {
     a.no.localeCompare(b.no, "bg", { numeric: true }) || a.client.localeCompare(b.client, "bg"));
   const ordersHtml = `
     <h4 class="erp-group-head">По заявки</h4>
-    <div class="pay-scroll"><table class="report-table erp-table">
+    <div class="pay-scroll"><table class="report-table erp-table corep-table">
       <thead><tr><th>Модел</th><th class="num">Бройка (остава)</th><th>В производство</th></tr></thead>
       <tbody>${orderGroups.map(g => `
-        <tr style="background:#eef2ff"><td colspan="3" style="font-weight:800">📋 №${escapeHtml(g.no)} · ${escapeHtml(g.client)} — ${g.items.length} ${g.items.length === 1 ? "модел" : "модела"} · <b>${erpNum(g.qty)}</b> бр. · срок ${erpDMY(g.deadline) || "—"} <button class="btn btn-small" data-mopen="${escapeAttr(String(g.id))}" style="margin-left:8px">Отвори →</button></td></tr>
+        <tr class="corep-prod"><td colspan="3">📋 №${escapeHtml(g.no)} · ${escapeHtml(g.client)}<span class="corep-meta">${g.items.length} ${g.items.length === 1 ? "модел" : "модела"} · <b>${erpNum(g.qty)}</b> бр. · срок ${erpDMY(g.deadline) || "—"} <button class="btn btn-small" data-mopen="${escapeAttr(String(g.id))}" style="margin-left:8px">Отвори →</button></span></td></tr>
         ${g.items.map(r => `<tr>
           <td data-label="Модел" style="padding-left:22px">${escapeHtml(r.model)}${r.alias ? `<div class="erp-muted" style="font-size:11.5px" title="Името, записано в заявката (вероятно клиентското — от AI импорта)">при клиента: ${escapeHtml(r.alias)}</div>` : ""}</td>
           <td class="num" data-label="Бройка"><b>${erpNum(r.qty)}</b>${r.qty !== r.total ? ` <span class="erp-muted">от ${erpNum(r.total)}</span>` : ""}</td>
@@ -2337,10 +2337,10 @@ async function erpCOMechView(v, onBack, mode) {
   const destGroups = [...byDest.values()].sort((a, b) => b.qty - a.qty || a.label.localeCompare(b.label, "bg"));
   const destHtml = `
     <h4 class="erp-group-head">По дестинации</h4>
-    <div class="pay-scroll"><table class="report-table erp-table">
+    <div class="pay-scroll"><table class="report-table erp-table corep-table">
       <thead><tr><th>Модел</th><th class="num">Общо бройки</th><th>В производство</th><th>Заявка №</th><th>За кого</th></tr></thead>
       <tbody>${destGroups.map(d => `
-        <tr style="background:#eef2ff"><td colspan="5" style="font-weight:800">🗺 ${escapeHtml(d.label)} — ${d.models.size} ${d.models.size === 1 ? "модел" : "модела"} · <b>${erpNum(d.qty)}</b> бр. · ${d.orders.size} ${d.orders.size === 1 ? "заявка" : "заявки"}</td></tr>
+        <tr class="corep-prod"><td colspan="5">🗺 ${escapeHtml(d.label)}<span class="corep-meta">${d.models.size} ${d.models.size === 1 ? "модел" : "модела"} · <b>${erpNum(d.qty)}</b> бр. · ${d.orders.size} ${d.orders.size === 1 ? "заявка" : "заявки"}</span></td></tr>
         ${[...d.models.entries()].sort((a, b) => b[1].qty - a[1].qty).map(([mn, m]) => `<tr>
           <td data-label="Модел" style="padding-left:22px">${escapeHtml(mn)}</td>
           <td class="num" data-label="Бройки"><b>${erpNum(m.qty)}</b></td>
@@ -2359,13 +2359,13 @@ async function erpCOMechView(v, onBack, mode) {
       <span class="spacer"></span>
       <span class="erp-count"><b>${models.length}</b> модела · <b>${erpNum(totQty)}</b> бр. общо</span>
     </div>
-    <p class="hint" style="margin:4px 0 8px">Само редовете-МЕХАНИЗМИ от незавършените заявки (познават се по името/групата). Бройката е ОСТАВАЩАТА за доставяне; изцяло доставените редове не влизат. Колоната „В производство“ показва пуснато ли е изделието по заявката в Цеховете: ✅ пуснато · ◔ частично · ✖ не е пускано.</p>
+    <p class="hint" style="margin:4px 0 8px">Механизмите от незавършените заявки; бройката е ОСТАВАЩАТА за доставяне. „В производство“ (по Цеховете): ✅ пуснато · ◔ частично · ✖ не е пускано.</p>
     ${rows.length ? (mode2 === "orders" ? ordersHtml : mode2 === "dest" ? destHtml : `
     <h4 class="erp-group-head">По групи и модели</h4>
-    <div class="pay-scroll"><table class="report-table erp-table">
+    <div class="pay-scroll"><table class="report-table erp-table corep-table">
       <thead><tr><th>Модел</th><th class="num">Общо бройки</th><th>В производство</th><th>Заявка №</th><th>За кого</th></tr></thead>
       <tbody>${groups.map(g => `
-        <tr style="background:#eef2ff"><td colspan="5" style="font-weight:800">📂 ${escapeHtml(g.name)} — ${g.items.length} ${g.items.length === 1 ? "модел" : "модела"} · <b>${erpNum(g.qty)}</b> бр.</td></tr>
+        <tr class="corep-prod"><td colspan="5">📂 ${escapeHtml(g.name)}<span class="corep-meta">${g.items.length} ${g.items.length === 1 ? "модел" : "модела"} · <b>${erpNum(g.qty)}</b> бр.</span></td></tr>
         ${g.items.map(([m, d]) => `<tr>
           <td data-label="Модел" style="padding-left:22px"><b>${escapeHtml(m)}</b></td>
           <td class="num" data-label="Бройки"><b>${erpNum(d.qty)}</b></td>
@@ -2375,7 +2375,7 @@ async function erpCOMechView(v, onBack, mode) {
         </tr>`).join("")}`).join("")}</tbody>
     </table></div>
     <h4 class="erp-group-head" style="margin-top:14px">Всички редове</h4>
-    <div class="pay-scroll"><table class="report-table erp-table">
+    <div class="pay-scroll"><table class="report-table erp-table corep-table">
       <thead><tr><th>Модел</th><th>Клиент</th><th class="num">Бройка (остава)</th><th>В производство</th><th>Заявка №</th><th>Срок</th><th></th></tr></thead>
       <tbody>${rows.map(r => `<tr>
         <td data-label="Модел">${escapeHtml(r.model)}${r.alias ? `<div class="erp-muted" style="font-size:11.5px" title="Името, записано в заявката (вероятно клиентското — от AI импорта)">при клиента: ${escapeHtml(r.alias)}</div>` : ""}</td>

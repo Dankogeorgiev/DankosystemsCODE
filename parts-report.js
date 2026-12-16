@@ -146,7 +146,7 @@ function erpPartsTableHtml(rows, opts) {
       ? `<button type="button" class="btn btn-small btn-primary parts-rep" data-pid="${escapeAttr(String(r.pid))}" data-code="${escapeAttr(r.code)}" title="Записва направеното в задачата от Цеховете — склад, дневник и следващата операция се движат както при обикновен отчет">✅ Отчети</button>`
       : `<span class="erp-muted" title="В твоя цех няма пусната задача за този детайл — пуска се от Планирането">—</span>`;
   };
-  return `<div class="pay-scroll"><table class="report-table erp-table">
+  return `<div class="pay-scroll"><table class="report-table erp-table${opts && opts.compact ? " corep-table" : ""}">
     <thead><tr><th>Код</th><th>Вид</th><th class="num">Трябват (заявки)</th><th>По заявки (клиент)</th><th class="num">Налични (Склад детайли)</th><th class="num">В производство</th><th>Да се пусне</th>${rep ? "<th>Отчет</th>" : ""}</tr></thead>
     <tbody>${rows.map(r => `<tr${r.toLaunch > 0 ? ` style="background:#fef2f2"` : ""}>
       <td data-label="Код"><b>${escapeHtml(r.code)}</b></td>
@@ -194,7 +194,9 @@ async function erpMechTab(showAll, onBack) {
   v.innerHTML = `<div class="erp-toolbar">${backBtn}<span class="erp-count">⚙ Механизми</span></div>
     <p class="erp-muted" style="margin:10px 0">Смятам: заявки → рецепти → склад → производство…</p>`;
   const secs = [];
-  for (const k of PARTS_KINDS) secs.push(await erpPartsSectionHtml(k, { showAll }));
+  // compact: стегнатата визия като „🔁 Повтарящи се продукти" (Данко,
+  // 16.12.2026) — само тук; цеховите панели (Преси/Лазери) са непипнати.
+  for (const k of PARTS_KINDS) secs.push(await erpPartsSectionHtml(k, { showAll, compact: true }));
   v.innerHTML = `
     <div class="erp-toolbar">
       ${backBtn}
