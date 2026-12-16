@@ -1136,3 +1136,12 @@ button.co-mob-card:active { background: #eff6ff; }
 
 /* Планиране: индикатор при пренареждане — квадратчето застава ПРЕД това. */
 .pln-card.pln-drop-before { box-shadow: 0 -4px 0 0 #2563eb; }
+/* Две нива на Планирането (Данко, 16.12.2026): „Остатък“ + рязане на
+   седмицата (бройки и ✕ по продукт в екрана на седмицата) */
+.pln-remtag { position: absolute; top: 4px; right: 24px; background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; border-radius: 6px; font-size: 10.5px; font-weight: 800; padding: 0 6px; }
+.corep-table .pln-remtag { position: static; font-size: 11px; padding: 1px 7px; margin-left: 4px; }
+.plw-qcell { white-space: nowrap; }
+.plw-q { width: 76px; font-size: 16px; padding: 3px 6px; text-align: right; border: 1px solid #cbd5e1; border-radius: 8px; }
+.plw-qcell .pln-lx { margin-left: 4px; font-size: 14px; }
+.corep-table .plw-client td { background: #c7d2fe; font-weight: 800; font-size: 13.5px; border-top: 3px solid #818cf8; }
+.corep-table .plw-remrow td { background: #fef9c3; }

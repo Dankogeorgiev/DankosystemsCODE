@@ -12,7 +12,7 @@
    клиента, а ✕ на ОТДЕЛЕН продукт го мести в СЛЕДВАЩАТА седмица —
    така една заявка може да се достави на части (Данко, 16.12.2026). */
 
-let PLN_LINES = {};           // "orderId¦lineIdx" → седмица (0 = текущата, 1 = следващата…)
+let PLN_LINES = {};           // "orderId¦lineIdx" → седмица (число) ИЛИ { седмица: бройка } при разделяне
 let PLN_SEL = null;           // избраното квадратче: "orderId¦week"
 let PLN_START = 0;            // първата ПОКАЗАНА седмица (стрелките ◀ ▶ я местят)
 const PLN_WEEKS = 4;          // по 4 седмици напред (Данко, 16.12.2026)
@@ -21,6 +21,73 @@ const PLN_PREVIEW = new Set(); // заявки с отворен преглед 
 let PLN_LOADED = false;       // запазеният пробен план е прочетен веднъж
 let PLN_SAVED_AT = null;      // кога е запазен за последно (ISO)
 let PLN_SEQ = {};             // седмица → [orderId, …]: ръчната подредба в колоната
+let PLN_WGROUP = false;       // екранът на седмицата: групирай заявките по клиент
+
+// „Остатък“ (Данко, 16.12.2026) = блокче на заявка, която има част и в
+// ПО-РАННА седмица. Смята се от самия план — не се пази отделно и затова
+// никога не остарява при местене.
+function plnIsRem(id, w) {
+  id = String(id);
+  let minW = Infinity;
+  Object.keys(PLN_LINES).forEach(k => {
+    if (k.split("¦")[0] !== id) return;
+    const v = PLN_LINES[k];
+    if (typeof v === "number") minW = Math.min(minW, v);
+    else if (v) Object.keys(v).forEach(x => { if ((Number(v[x]) || 0) > 0) minW = Math.min(minW, Number(x)); });
+  });
+  return Number(w) > minW;
+}
+
+/* ДВЕ НИВА (Данко, 16.12.2026): един ред може да се достави на ЧАСТИ по
+   седмици. PLN_LINES пази число (целият ред в една седмица — старият вид,
+   старите чернови се четат без промяна) или { седмица: бройка }. ЖЕЛЯЗНО
+   ПРАВИЛО: сборът на частите ВИНАГИ е пълната бройка на реда — количество
+   не се губи и не се трие, само се мести между седмици. Частта, пратена
+   напред при намаляване/премахване, се бележи „Остатък“ (PLN_REM). */
+function plnPartsOf(key, fullQty) {
+  const v = PLN_LINES[key];
+  if (v == null) return [];
+  if (typeof v === "number") return [[v, fullQty]];
+  return Object.entries(v).map(([w, q]) => [Number(w), Number(q) || 0])
+    .filter(p => p[1] > 0).sort((a, b) => a[0] - b[0]);
+}
+function plnSetParts(key, parts) {
+  const sum = {};
+  parts.forEach(([w, q]) => { if (q > 0) sum[w] = (sum[w] || 0) + q; });
+  const ws = Object.keys(sum);
+  if (!ws.length) { delete PLN_LINES[key]; return; }
+  if (ws.length === 1) { PLN_LINES[key] = Number(ws[0]); return; }   // една част = целият ред
+  const o = {}; ws.sort((a, b) => a - b).forEach(w => { o[w] = sum[w]; });
+  PLN_LINES[key] = o;
+}
+// Мести до q бройки от ред key от седмица from към седмица to. НИЩО не се
+// губи: каквото излезе от from, влиза в to.
+function plnShiftQty(key, fullQty, from, to, q) {
+  if (from === to) return 0;
+  const parts = plnPartsOf(key, fullQty);
+  const src = parts.find(p => p[0] === from);
+  if (!src || !(q > 0)) return 0;
+  const take = Math.min(q, src[1]);
+  src[1] -= take;
+  const dst = parts.find(p => p[0] === to);
+  if (dst) dst[1] += take; else parts.push([to, take]);
+  plnSetParts(key, parts);
+  return take;
+}
+// Ако бройката на реда е сменена ВЪНШНО (редакция на заявката), частите се
+// наместват по последната, така че сборът пак да е пълната бройка.
+function plnNormalizeLine(key, fullQty) {
+  const v = PLN_LINES[key];
+  if (v == null || typeof v === "number") return;
+  const parts = plnPartsOf(key, fullQty);
+  if (!parts.length || !(fullQty > 0)) { delete PLN_LINES[key]; return; }
+  let diff = fullQty - parts.reduce((s, p) => s + p[1], 0);
+  if (diff > 0) parts[parts.length - 1][1] += diff;
+  else for (let i = parts.length - 1; i >= 0 && diff < 0; i--) {
+    const cut = Math.min(-diff, parts[i][1]); parts[i][1] -= cut; diff += cut;
+  }
+  plnSetParts(key, parts);
+}
 
 /* Ръчна подредба в колоната (Данко, 16.12.2026): влачиш квадратче върху
    друго в същата седмица → застава ПРЕД него. Пази се в PLN_SEQ и влиза
@@ -46,7 +113,7 @@ function plnSeqSort(entries, week) {
 async function plnSaveDraft() {
   const saved = new Date().toISOString();
   const { error } = await sb.from("app_config").upsert(
-    { id: "planning_draft", data: { saved, lines: PLN_LINES, seq: PLN_SEQ }, updated_at: saved });
+    { id: "planning_draft", data: { saved, lines: PLN_LINES, seq: PLN_SEQ, wgroup: PLN_WGROUP }, updated_at: saved });
   if (error) { alert("Грешка при записа на пробния план: " + error.message); return false; }
   PLN_SAVED_AT = saved;
   return true;
@@ -116,6 +183,74 @@ function plnPrintWeek(week, groups) {
   w2.focus();
 }
 
+/* 🇬🇧 Report SAMAC (Данко, 16.12.2026): на английски, по седмици — какво
+   е планирано за доставка, кога и за коя дестинация (Matera/Montebelluna).
+   Печата се като другите разпечатки: бутон 🖨 Print → принтер или PDF. */
+function plnSamacReport(oById) {
+  const lq = l => erpToNum(l && l.qty) || 0;
+  const mon0 = plnMonday(new Date());
+  const byWeek = new Map();   // офсет на седмица → Map(orderId → [{i, q}])
+  Object.keys(PLN_LINES).forEach(k => {
+    const [id, idx] = k.split("¦");
+    const o = oById[id];
+    if (!o || !/самак|samac/i.test(String(o.clientName || ""))) return;
+    plnPartsOf(k, lq((o.lines || [])[Number(idx)])).forEach(([w, q]) => {
+      if (!byWeek.has(w)) byWeek.set(w, new Map());
+      const m = byWeek.get(w);
+      if (!m.has(id)) m.set(id, []);
+      m.get(id).push({ i: Number(idx), q });
+    });
+  });
+  if (!byWeek.size) { alert("В плана още няма заявки на САМАК — сложи ги в седмица и пробвай пак."); return; }
+  const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const fmtEn = d => `${String(d.getDate()).padStart(2, "0")} ${MON[d.getMonth()]}`;
+  let grand = 0;
+  const secs = [...byWeek.keys()].sort((a, b) => a - b).map(w => {
+    const from = new Date(mon0); from.setDate(from.getDate() + 7 * w);
+    const to = new Date(from); to.setDate(to.getDate() + 6);
+    const orders = [...byWeek.get(w).entries()].map(([id, items]) => {
+      const o = oById[id];
+      items.sort((a, b) => a.i - b.i);
+      const tot = items.reduce((s, it) => s + it.q, 0);
+      const dest = plnDest(o);
+      return `<h3>Order No ${esc(String(o.ourNo || "—"))}${dest ? ` — <span class="dest">Destination: ${esc(dest)}</span>` : ""}${plnIsRem(id, w) ? ` <span class="rem">balance of the order</span>` : ""}
+          <span style="float:right;font-weight:400">${esc(erpNum(tot))} pcs</span></h3>
+        <table>${PLN_PRINT_COLS}<thead><tr><th>Code</th><th>Item</th><th class="r">Qty</th><th>Delivered ✓</th></tr></thead>
+        <tbody>${items.map(it => {
+          const l = (o.lines || [])[it.i] || {};
+          const full = lq(l);
+          return `<tr><td>${esc(String(l.code || ""))}</td><td>${esc(String(l.name || l.code || "—"))}</td><td class="r">${esc(erpNum(it.q))}${it.q < full ? ` <span class="part">of ${esc(erpNum(full))}</span>` : ""}</td><td></td></tr>`;
+        }).join("")}</tbody></table>`;
+    }).join("");
+    const wTot = [...byWeek.get(w).values()].reduce((s, items) => s + items.reduce((s2, it) => s2 + it.q, 0), 0);
+    grand += wTot;
+    return `<h2 class="wk">Week ${plnWeekNo(from)} · ${fmtEn(from)} – ${fmtEn(to)} ${to.getFullYear()} <span style="float:right">${esc(erpNum(wTot))} pcs</span></h2>${orders}`;
+  }).join("");
+  const now = new Date();
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SAMAC — Delivery Plan</title>
+    <style>body{font-family:Arial,sans-serif;margin:14px 18px;color:#111}
+    h1{font-size:20px;margin:0 0 2px}p.sub{font-size:13px;color:#555;margin:0 0 12px}
+    h2.wk{font-size:15px;margin:16px 0 4px;background:#dbeafe;padding:6px 8px;border-radius:6px;break-after:avoid;page-break-after:avoid}
+    h3{font-size:13px;margin:10px 0 4px;background:#eef2ff;padding:5px 8px;border-radius:6px;break-after:avoid;page-break-after:avoid}
+    .dest{color:#4338ca}.rem{background:#fef3c7;color:#92400e;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700}
+    .part{color:#64748b;font-weight:400;font-size:11px}
+    table{width:100%;border-collapse:collapse;margin-bottom:6px;table-layout:fixed}
+    th,td{border:1px solid #94a3b8;padding:4px 6px;font-size:12px;text-align:left;word-wrap:break-word}
+    th{background:#f1f5f9}.r{text-align:right}
+    thead{display:table-header-group}tr{break-inside:avoid;page-break-inside:avoid}
+    @page{size:A4 portrait;margin:10mm}@media print{.noprint{display:none}}</style></head><body>
+    <div class="noprint" style="text-align:center;margin-bottom:8px"><button onclick="window.print()" style="padding:8px 18px;font-size:14px">🖨 Print / PDF</button></div>
+    <h1>SAMAC — Delivery Plan</h1>
+    <p class="sub">Prepared on ${fmtEn(now)} ${now.getFullYear()} · total planned: <b>${esc(erpNum(grand))} pcs</b></p>
+    ${secs}</body></html>`;
+  const w2 = window.open("", "_blank");
+  if (!w2) { alert("Изскачащият прозорец е блокиран. Разреши popup за сайта."); return; }
+  w2.document.write(html);
+  w2.document.close();
+  w2.focus();
+}
+
 async function erpPlanningView(v, onBack) {
   v = v || erpView();
   if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
@@ -125,7 +260,7 @@ async function erpPlanningView(v, onBack) {
     try {
       const r = await sb.from("app_config").select("data").eq("id", "planning_draft").maybeSingle();
       const d = r && r.data && r.data.data;
-      if (d && d.lines && !Object.keys(PLN_LINES).length) { PLN_LINES = d.lines; PLN_SEQ = d.seq || {}; PLN_SAVED_AT = d.saved || null; }
+      if (d && d.lines && !Object.keys(PLN_LINES).length) { PLN_LINES = d.lines; PLN_SEQ = d.seq || {}; PLN_WGROUP = !!d.wgroup; PLN_SAVED_AT = d.saved || null; }
     } catch (e) {}
   }
   const current = (erpCOList || []).filter(o => !erpCODoneish(o));
@@ -174,19 +309,22 @@ async function erpPlanningView(v, onBack) {
     return ` · <span${late ? ` class="pln-late" title="Срокът е минал"` : ""}>срок ${erpDMY(o.deadline)}</span>`;
   };
 
-  // Квадратче = заявка + НЕЙНИТЕ редове в тази седмица. ВСИЧКИ продукти
-  // се изписват (без „+ още N“ — Данко, 16.12.2026); ✕ до продукта го
-  // мести в СЛЕДВАЩАТА седмица (в последната няма ✕).
-  const cardHtml = (o, w, idxs) => {
+  // Квадратче = заявка + НЕЙНИТЕ части в тази седмица: {i: ред, q: бройка
+  // за седмицата}. При разделена доставка пише „× q (от пълните)“; блокче
+  // „Остатък“ носи жълт етикет пред ✕ (Данко, 16.12.2026). ✕ до продукта
+  // праща частта за СЛЕДВАЩАТА седмица (в последната няма ✕).
+  const cardHtml = (o, w, items) => {
     const key = String(o.id) + "¦" + w;
-    const tot = idxs.reduce((s, i) => s + lineQty((o.lines || [])[i]), 0);
-    const lis = idxs.map(i => {
-      const l = (o.lines || [])[i] || {};
-      return `<div class="pln-line"><span>${escapeHtml(String(l.name || l.code || "—"))} <b>× ${erpNum(lineQty(l))}</b></span>${w < LAST ? `<button type="button" class="pln-lx" data-lx="${escapeAttr(String(o.id) + "¦" + i + "¦" + w)}" title="Няма да се доставя тази седмица — мести се в следващата">✕</button>` : ""}</div>`;
+    const tot = items.reduce((s, it) => s + it.q, 0);
+    const isRem = plnIsRem(o.id, w);
+    const lis = items.map(it => {
+      const l = (o.lines || [])[it.i] || {};
+      const full = lineQty(l);
+      return `<div class="pln-line"><span>${escapeHtml(String(l.name || l.code || "—"))} <b>× ${erpNum(it.q)}</b>${it.q < full ? ` <span class="erp-muted" title="Останалите са в друга седмица">(от ${erpNum(full)})</span>` : ""}</span>${w < LAST ? `<button type="button" class="pln-lx" data-lx="${escapeAttr(String(o.id) + "¦" + it.i + "¦" + w)}" title="Няма да се доставя тази седмица — отива като Остатък в следващата">✕</button>` : ""}</div>`;
     }).join("");
     const dest = plnDest(o);
     return `<div class="pln-card${PLN_SEL === key ? " pln-sel" : ""}" data-card="${escapeAttr(key)}" draggable="true" title="Клик = избери, после клик в друга седмица я мести. Може и с влачене.">
-      <button type="button" class="pln-x" data-unplace="${escapeAttr(key)}" title="Махни от плана (връща се при клиента)">✕</button>
+      ${isRem ? `<span class="pln-remtag" title="Остатък от заявката — останалото количество, пратено за тази седмица">Остатък</span>` : ""}<button type="button" class="pln-x" data-unplace="${escapeAttr(key)}" title="${isRem ? "Връща остатъка при основната част на заявката (нищо не се губи)" : "Махни от плана (връща се при клиента)"}">✕</button>
       <div class="pln-cl">№${escapeHtml(String(o.ourNo || "—"))} · ${escapeHtml(o.clientName || "—")}</div>
       ${dest || o.status ? `<div class="pln-sub">${dest ? `🗺 ${escapeHtml(dest)}` : ""}${o.status ? `<span class="pln-badge pln-st-${o.status === "в производство" ? "prod" : "new"}">${escapeHtml(o.status)}</span>` : ""}</div>` : ""}
       ${lis || `<div class="pln-line erp-muted">няма редове</div>`}
@@ -194,18 +332,24 @@ async function erpPlanningView(v, onBack) {
     </div>`;
   };
 
-  // Квадратчетата по седмици: offset на седмица → (orderId → [индекси на редове]).
+  // Квадратчетата по седмици: offset на седмица → (orderId → [{i, q}]).
+  // ЖЕЛЯЗНОТО ПРАВИЛО се пази тук: първо всяка разделена линия се намества
+  // към пълната си бройка (plnNormalizeLine), после частите се раздават.
   const weekCards = {};
   weeks.forEach(w => { weekCards[w.idx] = new Map(); });
-  let offView = 0; // редове в седмици ИЗВЪН показания прозорец (пазят се)
-  Object.entries(PLN_LINES).forEach(([k, wi]) => {
+  let offView = 0; // части в седмици ИЗВЪН показания прозорец (пазят се)
+  Object.keys(PLN_LINES).forEach(k => {
     const [id, idx] = k.split("¦");
     if (!oById[id]) return;
-    if (!weekCards[wi]) { offView++; return; }
-    if (!weekCards[wi].has(id)) weekCards[wi].set(id, []);
-    weekCards[wi].get(id).push(Number(idx));
+    const full = lineQty((oById[id].lines || [])[Number(idx)]);
+    plnNormalizeLine(k, full);
+    plnPartsOf(k, full).forEach(([wi, q]) => {
+      if (!weekCards[wi]) { offView++; return; }
+      if (!weekCards[wi].has(id)) weekCards[wi].set(id, []);
+      weekCards[wi].get(id).push({ i: Number(idx), q });
+    });
   });
-  Object.values(weekCards).forEach(m => m.forEach(a => a.sort((x, y) => x - y)));
+  Object.values(weekCards).forEach(m => m.forEach(a => a.sort((x, y) => x.i - y.i)));
 
   const planOrders = new Set(Object.keys(PLN_LINES).map(k => k.split("¦")[0]));
   v.innerHTML = `
@@ -218,8 +362,9 @@ async function erpPlanningView(v, onBack) {
       <span class="erp-count">седмици ${weeks[0].no}–${weeks[weeks.length - 1].no}</span>
       <button class="btn btn-small" id="pln-next-w" title="Към по-късните седмици">▶</button>
       <span class="erp-count" style="margin-left:14px"><b>${planOrders.size}</b> заявки в плана${offView ? ` <span class="erp-muted">(част са извън показаните седмици)</span>` : ""}</span>
+      <button class="btn btn-small" id="pln-samac" title="Репорт на английски за SAMAC: какво е планирано за доставка, за коя седмица и за коя дестинация">🇬🇧 Report SAMAC</button>
     </div>
-    <p class="hint" style="margin:4px 0 8px">Цъкни папка на клиент → излизат заявките му. ЕДИН клик на заявка → показва какво е поръчано; ДВОЕН клик → квадратче в първата седмица с всичките ѝ продукти. Цъкни „Седмица N“ → цялата седмица на цял екран. Клик на квадратче го избира, клик в друга седмица го мести (може и с влачене); ✕ горе го връща при клиента, а ✕ до ОТДЕЛЕН продукт го праща за СЛЕДВАЩАТА седмица (доставка на части). Влачиш квадратче ВЪРХУ друго → застава пред него (подредба по клиенти в колоната).</p>
+    <p class="hint" style="margin:4px 0 8px">Цъкни папка на клиент → излизат заявките му. ЕДИН клик на заявка → показва какво е поръчано; ДВОЕН клик → квадратче в първата седмица с всичките ѝ продукти. Цъкни „Седмица N“ → цялата седмица на цял екран: там групираш по клиент, махаш продукти и сменяш бройки — останалото става „Остатък“ за следващата седмица. Клик на квадратче го избира, клик в друга седмица го мести (може и с влачене); ✕ горе го връща при клиента, а ✕ до ОТДЕЛЕН продукт го праща за СЛЕДВАЩАТА седмица. Влачиш квадратче ВЪРХУ друго → застава пред него.</p>
     <div class="pln-grid">
       <div class="pln-folders">
         <div class="pln-head">📁 Клиенти и заявки</div>
@@ -239,7 +384,7 @@ async function erpPlanningView(v, onBack) {
       </div>
       ${weeks.map(w => {
         const cards = plnSeqSort([...weekCards[w.idx].entries()], w.idx);
-        const wTot = cards.reduce((s, [id, idxs]) => s + idxs.reduce((s2, i) => s2 + lineQty((oById[id].lines || [])[i]), 0), 0);
+        const wTot = cards.reduce((s, [, items]) => s + items.reduce((s2, it) => s2 + it.q, 0), 0);
         return `
       <div class="pln-week" data-week="${w.idx}">
         <div class="pln-wbtns">
@@ -253,8 +398,14 @@ async function erpPlanningView(v, onBack) {
     </div>`;
 
   const rr = () => erpPlanningView(v, onBack);
+  // Мести квадратчето (частите на заявката в седмица from) към to. Ако там
+  // вече има нейна част от същия ред — бройките се събират, нищо не се губи.
   const moveCard = (id, from, to) => {
-    placedOf(id).forEach(k => { if (PLN_LINES[k] === from || from == null) PLN_LINES[k] = to; });
+    if (from === to) return;
+    placedOf(id).forEach(k => {
+      const full = lineQty((oById[id].lines || [])[Number(k.split("¦")[1])]);
+      plnShiftQty(k, full, from, to, Infinity);
+    });
     plnSeqPlace(id, to);
   };
   v.querySelector("#pln-back").addEventListener("click", () => (typeof onBack === "function" ? onBack() : erpRenderCustomerOrders()));
@@ -265,6 +416,7 @@ async function erpPlanningView(v, onBack) {
     rr();
   });
   v.querySelector("#pln-next-w").addEventListener("click", () => { PLN_START = plnNextOff(PLN_START); rr(); });
+  v.querySelector("#pln-samac").addEventListener("click", () => plnSamacReport(oById));
   v.querySelectorAll("[data-folder]").forEach(el => el.addEventListener("click", () => {
     const c = el.dataset.folder;
     if (PLN_OPEN.has(c)) PLN_OPEN.delete(c); else PLN_OPEN.add(c);
@@ -324,17 +476,38 @@ async function erpPlanningView(v, onBack) {
   v.querySelectorAll("[data-unplace]").forEach(el => el.addEventListener("click", ev => {
     ev.stopPropagation();
     const [id, w] = el.dataset.unplace.split("¦");
-    placedOf(id).forEach(k => { if (PLN_LINES[k] === Number(w)) delete PLN_LINES[k]; });
+    const wi = Number(w);
+    if (plnIsRem(id, wi)) {
+      // ✕ на Остатък: бройките се ВРЪЩАТ при най-ранната друга част на
+      // реда — нищо не изпада от плана. Ред без друга част се връща цял
+      // при клиента (той пак се вижда в папката, не се губи).
+      placedOf(id).forEach(k => {
+        const full = lineQty((oById[id].lines || [])[Number(k.split("¦")[1])]);
+        const others = plnPartsOf(k, full).filter(p => p[0] !== wi);
+        if (others.length) plnShiftQty(k, full, wi, others[0][0], Infinity);
+        else if (plnPartsOf(k, full).some(p => p[0] === wi)) delete PLN_LINES[k];
+      });
+    } else {
+      // ✕ на нормално квадратче: редовете му (с ВСИЧКИТЕ им части, и
+      // остатъците в други седмици) се връщат цели при клиента.
+      placedOf(id).forEach(k => {
+        const full = lineQty((oById[id].lines || [])[Number(k.split("¦")[1])]);
+        if (plnPartsOf(k, full).some(p => p[0] === wi)) delete PLN_LINES[k];
+      });
+    }
     if (PLN_SEQ[w]) PLN_SEQ[w] = PLN_SEQ[w].filter(x => x !== String(id));
     if (PLN_SEL === el.dataset.unplace) PLN_SEL = null;
     rr();
   }));
-  // ✕ на отделен продукт: за СЛЕДВАЩАТА седмица (доставка на части);
-  // почивната 53-та се прескача.
+  // ✕ на отделен продукт: частта му отива като Остатък в СЛЕДВАЩАТА
+  // седмица (почивната 53-та се прескача).
   v.querySelectorAll("[data-lx]").forEach(el => el.addEventListener("click", ev => {
     ev.stopPropagation();
     const [id, idx, w] = el.dataset.lx.split("¦");
-    if (Number(w) < LAST) PLN_LINES[id + "¦" + idx] = plnNextOff(Number(w));
+    if (Number(w) >= LAST) return;
+    const nw = plnNextOff(Number(w));
+    const full = lineQty((oById[id].lines || [])[Number(idx)]);
+    plnShiftQty(id + "¦" + idx, full, Number(w), nw, Infinity);
     rr();
   }));
   // Клик на „Седмица N“ → цялата седмица на цял екран (с избрано
@@ -350,14 +523,14 @@ async function erpPlanningView(v, onBack) {
   }));
   v.querySelectorAll("[data-wprint]").forEach(el => el.addEventListener("click", () => {
     const wi = Number(el.dataset.wprint);
-    const groups = plnSeqSort([...weekCards[wi].entries()], wi).map(([id, idxs]) => {
+    const groups = plnSeqSort([...weekCards[wi].entries()], wi).map(([id, items]) => {
       const o = oById[id];
       return {
         no: String(o.ourNo || "—"), client: o.clientName || "—",
         dest: plnDest(o), deadline: o.deadline ? erpDMY(o.deadline) : "", status: o.status || "",
-        items: idxs.map(i => { const l = (o.lines || [])[i] || {}; return { code: String(l.code || ""), name: String(l.name || l.code || "—"), qty: erpNum(lineQty(l)) }; }),
-        tot: erpNum(idxs.reduce((s, i) => s + lineQty((o.lines || [])[i]), 0)),
-        totNum: idxs.reduce((s, i) => s + lineQty((o.lines || [])[i]), 0),
+        items: items.map(it => { const l = (o.lines || [])[it.i] || {}; return { code: String(l.code || ""), name: String(l.name || l.code || "—"), qty: erpNum(it.q) }; }),
+        tot: erpNum(items.reduce((s, it) => s + it.q, 0)),
+        totNum: items.reduce((s, it) => s + it.q, 0),
       };
     });
     plnPrintWeek(weeks.find(x => x.idx === wi), groups);
@@ -383,40 +556,67 @@ async function erpPlanningView(v, onBack) {
 
 /* Цялата седмица на цял екран (Данко, 16.12.2026): цъкаш заглавието
    „Седмица N“ в Планирането → всички поръчки на седмицата в стегнат
-   списък (corep-стил) с „← Назад“ и „🖨 Принтирай“. В екрана, не попъп. */
+   списък (corep-стил) с „← Назад“ и „🖨 Принтирай“. В екрана, не попъп.
+   ВТОРОТО НИВО (Данко, 16.12.2026): тук се „реже“ седмицата —
+   „👥 По клиенти“ групира заявките на един клиент; на всеки продукт има
+   бройка за писане и ✕; намалиш ли бройката (или махнеш продукта),
+   останалото количество отива като „Остатък“ в СЛЕДВАЩАТА седмица —
+   блокче със същия №, което се мести като всяко друго. НИЩО не се
+   трие: сборът по ред винаги е пълната бройка на заявката. */
 async function erpPlanningWeekView(v, wIdx, onBack) {
   v = v || erpView();
   if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
   const oById = {};
   (erpCOList || []).filter(o => !erpCODoneish(o)).forEach(o => { oById[String(o.id)] = o; });
   const mon0 = plnMonday(new Date());
-  const from = new Date(mon0); from.setDate(from.getDate() + 7 * wIdx);
+  const wkFrom = off => { const d = new Date(mon0); d.setDate(d.getDate() + 7 * off); return d; };
+  const plnSkipW = off => plnWeekNo(wkFrom(off)) === 53;
+  const nextOff = (off => { let n = off + 1; while (plnSkipW(n)) n++; return n; })(wIdx);
+  const from = wkFrom(wIdx);
   const to = new Date(from); to.setDate(to.getDate() + 6);
   const week = { idx: wIdx, no: plnWeekNo(from), from, to };
+  const nextNo = plnWeekNo(wkFrom(nextOff));
   const lineQty = l => erpToNum(l && l.qty) || 0;
-  const byOrder = new Map();
-  Object.entries(PLN_LINES).forEach(([k, wi]) => {
-    if (Number(wi) !== wIdx) return;
+  const byOrder = new Map();   // orderId → [{i, q, full, later}]
+  Object.keys(PLN_LINES).forEach(k => {
     const [id, idx] = k.split("¦");
     if (!oById[id]) return;
+    const full = lineQty((oById[id].lines || [])[Number(idx)]);
+    plnNormalizeLine(k, full);
+    const parts = plnPartsOf(k, full);
+    const here = parts.find(p => p[0] === wIdx);
+    if (!here) return;
     if (!byOrder.has(id)) byOrder.set(id, []);
-    byOrder.get(id).push(Number(idx));
+    // later = колко има в ПО-КЪСНИ седмици (може да се „придърпа“ обратно)
+    byOrder.get(id).push({ i: Number(idx), q: here[1], full, later: parts.filter(p => p[0] > wIdx).reduce((s, p) => s + p[1], 0) });
   });
-  byOrder.forEach(a => a.sort((x, y) => x - y));
+  byOrder.forEach(a => a.sort((x, y) => x.i - y.i));
   const today = (() => { const t = new Date(); t.setHours(0, 0, 0, 0); return t; })();
-  const groups = plnSeqSort([...byOrder.entries()], wIdx).map(([id, idxs]) => {
+  const groups = plnSeqSort([...byOrder.entries()], wIdx).map(([id, items]) => {
     const o = oById[id];
-    const totNum = idxs.reduce((s, i) => s + lineQty((o.lines || [])[i]), 0);
+    const totNum = items.reduce((s, it) => s + it.q, 0);
     return {
       id, no: String(o.ourNo || "—"), client: o.clientName || "—",
-      dest: plnDest(o), status: o.status || "",
+      dest: plnDest(o), status: o.status || "", rem: plnIsRem(id, wIdx),
       deadline: o.deadline ? erpDMY(o.deadline) : "",
       late: o.deadline ? new Date(o.deadline) < today : false,
-      items: idxs.map(i => { const l = (o.lines || [])[i] || {}; return { code: String(l.code || ""), name: String(l.name || l.code || "—"), qty: erpNum(lineQty(l)) }; }),
+      items: items.map(it => { const l = (o.lines || [])[it.i] || {}; return { i: it.i, code: String(l.code || ""), name: String(l.name || l.code || "—"), qty: erpNum(it.q), qNum: it.q, full: it.full, later: it.later }; }),
       tot: erpNum(totNum), totNum,
     };
   });   // редът следва ръчната подредба от колоната (PLN_SEQ)
   const totQty = groups.reduce((s, g) => s + g.totNum, 0);
+
+  // „👥 По клиенти“: заявките на един клиент една до друга, с обща лента.
+  let sections;   // [{client, cnt, tot, groups:[g,…]}]
+  if (PLN_WGROUP) {
+    const m = new Map();
+    groups.forEach(g => { if (!m.has(g.client)) m.set(g.client, []); m.get(g.client).push(g); });
+    sections = [...m.entries()].map(([client, gs]) => ({ client, cnt: gs.length, tot: gs.reduce((s, g) => s + g.totNum, 0), groups: gs }));
+  } else sections = [{ client: null, cnt: groups.length, tot: totQty, groups }];
+
+  const bandHtml = g => `
+    <tr class="corep-prod${g.rem ? " plw-remrow" : ""}"><td colspan="3">📋 №${escapeHtml(g.no)}${PLN_WGROUP ? "" : ` · ${escapeHtml(g.client)}`}${g.dest ? ` · 🗺 ${escapeHtml(g.dest)}` : ""}${g.status ? ` <span class="pln-badge pln-st-${g.status === "в производство" ? "prod" : "new"}">${escapeHtml(g.status)}</span>` : ""}${g.rem ? ` <span class="pln-remtag" title="Остатък от заявката — останалото количество от по-ранна седмица">Остатък</span>` : ""}<span class="corep-meta">${g.items.length} ${g.items.length === 1 ? "ред" : "реда"} · <b>${g.tot}</b> бр.${g.deadline ? ` · <span${g.late ? ` class="pln-late" title="Срокът е минал"` : ""}>срок ${escapeHtml(g.deadline)}</span>` : ""}${typeof erpOpenCO === "function" ? ` <button type="button" class="btn btn-small" data-wo="${escapeAttr(g.id)}" title="Отвори заявката">Отвори →</button>` : ""}</span></td></tr>
+    ${g.items.map(it => `<tr><td><span class="dp-code" data-code="${escapeAttr(it.code)}">${escapeHtml(it.code)}</span></td><td>${escapeHtml(it.name)}${it.qNum < it.full ? ` <span class="erp-muted" title="Останалите ${erpNum(it.full - it.qNum)} бр. са в други седмици">(тук ${escapeHtml(it.qty)} от ${erpNum(it.full)})</span>` : ""}</td><td class="r plw-qcell"><input type="number" class="plw-q" data-pq="${escapeAttr(g.id + "¦" + it.i)}" min="0" max="${it.qNum + it.later}" step="1" value="${it.qNum}" title="Бройка за тази седмица. Намалиш ли я — разликата отива като Остатък в седмица ${nextNo}. Можеш и да я вдигнеш до ${erpNum(it.qNum + it.later)} (придърпва от по-късните седмици)." /><button type="button" class="pln-lx" data-prm="${escapeAttr(g.id + "¦" + it.i)}" title="Извади продукта от тази седмица — отива ЦЕЛИЯТ като Остатък в седмица ${nextNo} (нищо не се трие)">✕</button></td></tr>`).join("")}`;
 
   v.innerHTML = `
     <div class="erp-toolbar">
@@ -424,16 +624,52 @@ async function erpPlanningWeekView(v, wIdx, onBack) {
       <span class="erp-count">🗓 Седмица ${week.no} · ${plnDM(from)} – ${plnDM(to)}</span>
       <span class="erp-muted">${groups.length} ${groups.length === 1 ? "заявка" : "заявки"} · <b>${erpNum(totQty)}</b> бр.</span>
       <span class="spacer"></span>
-      ${groups.length ? `<button class="btn btn-small" id="plw-print">🖨 Принтирай</button>` : ""}
+      ${groups.length ? `<button class="btn btn-small${PLN_WGROUP ? " btn-primary" : ""}" id="plw-group" title="Групирай заявките на един и същи клиент една до друга">👥 По клиенти</button>
+      <button class="btn btn-small" id="plw-print">🖨 Принтирай</button>` : ""}
     </div>
-    ${groups.length ? `<table class="report-table corep-table"><thead><tr><th>Код</th><th>Изделие</th><th class="r">Бройка</th></tr></thead><tbody>
-      ${groups.map(g => `
-        <tr class="corep-prod"><td colspan="3">📋 №${escapeHtml(g.no)} · ${escapeHtml(g.client)}${g.dest ? ` · 🗺 ${escapeHtml(g.dest)}` : ""}${g.status ? ` <span class="pln-badge pln-st-${g.status === "в производство" ? "prod" : "new"}">${escapeHtml(g.status)}</span>` : ""}<span class="corep-meta">${g.items.length} ${g.items.length === 1 ? "ред" : "реда"} · <b>${g.tot}</b> бр.${g.deadline ? ` · <span${g.late ? ` class="pln-late" title="Срокът е минал"` : ""}>срок ${escapeHtml(g.deadline)}</span>` : ""}${typeof erpOpenCO === "function" ? ` <button type="button" class="btn btn-small" data-wo="${escapeAttr(g.id)}" title="Отвори заявката">Отвори →</button>` : ""}</span></td></tr>
-        ${g.items.map(it => `<tr><td><span class="dp-code" data-code="${escapeAttr(it.code)}">${escapeHtml(it.code)}</span></td><td>${escapeHtml(it.name)}</td><td class="r"><b>${escapeHtml(it.qty)}</b></td></tr>`).join("")}`).join("")}
+    ${groups.length ? `<p class="hint" style="margin:4px 0 8px">Сменяш бройката на продукт → разликата отива като <b>Остатък</b> в седмица ${nextNo} (блокче със същия №, местиш го като всяко друго). ✕ изважда целия продукт от седмицата — пак в Остатъка. Нищо не се трие: сборът по всеки ред си остава пълната бройка на заявката.</p>
+    <table class="report-table corep-table"><thead><tr><th>Код</th><th>Изделие</th><th class="r">Бройка</th></tr></thead><tbody>
+      ${sections.map(s => `${s.client != null ? `<tr class="plw-client"><td colspan="3">👥 ${escapeHtml(s.client)}<span class="corep-meta">${s.cnt} ${s.cnt === 1 ? "заявка" : "заявки"} · <b>${erpNum(s.tot)}</b> бр.</span></td></tr>` : ""}${s.groups.map(bandHtml).join("")}`).join("")}
     </tbody></table>` : `<p class="report-empty">Седмица ${week.no} е празна — още няма сложени заявки.</p>`}`;
 
+  const rr = () => erpPlanningWeekView(v, wIdx, onBack);
   v.querySelector("#plw-back").addEventListener("click", () => erpPlanningView(v, onBack));
+  const gb = v.querySelector("#plw-group");
+  if (gb) gb.addEventListener("click", () => { PLN_WGROUP = !PLN_WGROUP; rr(); });
   const pr = v.querySelector("#plw-print");
   if (pr) pr.addEventListener("click", () => plnPrintWeek(week, groups));
   v.querySelectorAll("[data-wo]").forEach(el => el.addEventListener("click", () => erpOpenCO(el.dataset.wo)));
+  // ✕ на продукт: ЦЯЛАТА му част за тази седмица → Остатък в следващата.
+  v.querySelectorAll("[data-prm]").forEach(el => el.addEventListener("click", () => {
+    const key = el.dataset.prm;
+    const [id, idx] = key.split("¦");
+    const full = lineQty((oById[id].lines || [])[Number(idx)]);
+    plnShiftQty(key, full, wIdx, nextOff, Infinity);
+    rr();
+  }));
+  // Смяна на бройката: по-малко → разликата в Остатък за следващата
+  // седмица; повече → придърпва обратно от по-късните седмици.
+  v.querySelectorAll(".plw-q").forEach(el => el.addEventListener("change", () => {
+    const key = el.dataset.pq;
+    const [id, idx] = key.split("¦");
+    const full = lineQty((oById[id].lines || [])[Number(idx)]);
+    const parts = plnPartsOf(key, full);
+    const here = parts.find(p => p[0] === wIdx);
+    if (!here) { rr(); return; }
+    const later = parts.filter(p => p[0] > wIdx).reduce((s, p) => s + p[1], 0);
+    let want = Math.floor(Number(el.value));
+    if (!(want >= 0)) want = here[1];
+    want = Math.min(want, here[1] + later);   // повече от наличното няма откъде
+    if (want < here[1]) {
+      plnShiftQty(key, full, wIdx, nextOff, here[1] - want);
+    } else if (want > here[1]) {
+      // придърпва от най-близката по-късна седмица, после от следващите
+      let need = want - here[1];
+      parts.filter(p => p[0] > wIdx).sort((a, b) => a[0] - b[0]).forEach(p => {
+        if (need <= 0) return;
+        need -= plnShiftQty(key, full, p[0], wIdx, need);
+      });
+    }
+    rr();
+  }));
 }
