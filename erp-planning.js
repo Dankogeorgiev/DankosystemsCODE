@@ -1,8 +1,8 @@
-/* Данко Системс — „🗓 ПЛАНИРАНЕ“ (Данко, 16.12.2026): ЧЕРНОВА НА ДИЗАЙНА.
+/* Данко Системс — „🗓 ПЛАНИРАНЕ“ (Данко, 16.12.2026): ПРОБЕН РЕЖИМ.
    Отваря се от „Заявки от клиенти“ (бутонът до „⚙ Механизми“).
-   НАРОЧНО НЕ Е СВЪРЗАНО С НИЩО: подреденото стои само докато е отворена
-   Системата и НЕ се записва никъде — първо се одобрява дизайнът
-   („💾 Запамети“ само обяснява; „🖨 Принтирай“ обаче РАБОТИ).
+   „💾 Запамети – Тест“ помни подредбата в app_config "planning_draft"
+   (Данко, 16.12.2026) — САМО запомня избора, нищо не тръгва към
+   производство/цеховете. „🖨 Принтирай“ работи.
    Устройство: тясна колона с клиентите и заявките им в папки + ЧЕТИРИ
    седмици (с номера на седмицата отгоре); стрелките ◀ ▶ местят кой
    прозорец от седмици се вижда (Данко, 16.12.2026 — края на годината).
@@ -18,6 +18,25 @@ let PLN_START = 0;            // първата ПОКАЗАНА седмица 
 const PLN_WEEKS = 4;          // по 4 седмици напред (Данко, 16.12.2026)
 const PLN_OPEN = new Set();   // отворените клиентски папки
 const PLN_PREVIEW = new Set(); // заявки с отворен преглед на продуктите
+let PLN_LOADED = false;       // запазеният пробен план е прочетен веднъж
+let PLN_SAVED_AT = null;      // кога е запазен за последно (ISO)
+
+/* „💾 Запамети – Тест“ (Данко, 16.12.2026): помни подредбата на ЦЕЛИЯ
+   план в app_config "planning_draft", за да не се губи при затваряне.
+   САМО запомня избора — нищо не тръгва към производство/цеховете. */
+async function plnSaveDraft() {
+  const saved = new Date().toISOString();
+  const { error } = await sb.from("app_config").upsert(
+    { id: "planning_draft", data: { saved, lines: PLN_LINES }, updated_at: saved });
+  if (error) { alert("Грешка при записа на пробния план: " + error.message); return false; }
+  PLN_SAVED_AT = saved;
+  return true;
+}
+function plnSavedLbl(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  return `${plnDM(d)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
 
 function plnMonday(d) {
   const x = new Date(d);
@@ -71,6 +90,15 @@ function plnPrintWeek(week, groups) {
 async function erpPlanningView(v, onBack) {
   v = v || erpView();
   if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
+  // Запазеният пробен план се чете веднъж при отваряне.
+  if (!PLN_LOADED) {
+    PLN_LOADED = true;
+    try {
+      const r = await sb.from("app_config").select("data").eq("id", "planning_draft").maybeSingle();
+      const d = r && r.data && r.data.data;
+      if (d && d.lines && !Object.keys(PLN_LINES).length) { PLN_LINES = d.lines; PLN_SAVED_AT = d.saved || null; }
+    } catch (e) {}
+  }
   const current = (erpCOList || []).filter(o => !erpCODoneish(o));
   const oById = {};
   current.forEach(o => { oById[String(o.id)] = o; });
@@ -159,7 +187,7 @@ async function erpPlanningView(v, onBack) {
     <div class="erp-toolbar">
       <button class="btn btn-small" id="pln-back">← Назад</button>
       <span class="erp-count">🗓 Планиране</span>
-      <span class="erp-muted" style="font-size:12.5px">чернова на дизайна — НИЩО не се записва още</span>
+      <span class="erp-muted" style="font-size:12.5px">пробен режим — „Запамети – Тест“ помни подредбата, нищо не тръгва към производство${PLN_SAVED_AT ? ` · запазено ${plnSavedLbl(PLN_SAVED_AT)}` : ""}</span>
       <span class="spacer"></span>
       <button class="btn btn-small" id="pln-prev-w" ${PLN_START <= 0 ? "disabled" : ""} title="Към по-ранните седмици">◀</button>
       <span class="erp-count">седмици ${weeks[0].no}–${weeks[weeks.length - 1].no}</span>
@@ -189,7 +217,7 @@ async function erpPlanningView(v, onBack) {
         return `
       <div class="pln-week" data-week="${w.idx}">
         <div class="pln-wbtns">
-          <button type="button" class="btn btn-small" data-wsave="${w.idx}" title="Чернова: запазването се пуска след одобрението на дизайна">💾 Запамети</button>
+          <button type="button" class="btn btn-small" data-wsave="${w.idx}" title="Пробен режим: запомня подредбата на ЦЕЛИЯ план, за да не се губи. Нищо не тръгва към производство.">💾 Запамети – Тест</button>
           <button type="button" class="btn btn-small" data-wprint="${w.idx}" title="Печат на седмицата: заявките с всички продукти и бройки">🖨 Принтирай</button>
         </div>
         <div class="pln-week-head">Седмица ${w.no}<span class="pln-wdate">${plnDM(w.from)} – ${plnDM(w.to)}</span>
@@ -257,8 +285,10 @@ async function erpPlanningView(v, onBack) {
     if (Number(w) < LAST) PLN_LINES[id + "¦" + idx] = plnNextOff(Number(w));
     rr();
   }));
-  v.querySelectorAll("[data-wsave]").forEach(el => el.addEventListener("click", () =>
-    alert("ЧЕРНОВА: запазването още не е пуснато нарочно — първо се одобрява дизайнът.\nЩом кажеш, ще го свържа както му е редът: със снимка на данните преди записа и бутон „↩ Върни“.")));
+  v.querySelectorAll("[data-wsave]").forEach(el => el.addEventListener("click", async () => {
+    el.disabled = true;
+    if (await plnSaveDraft()) rr(); else el.disabled = false;
+  }));
   v.querySelectorAll("[data-wprint]").forEach(el => el.addEventListener("click", () => {
     const wi = Number(el.dataset.wprint);
     const groups = [...weekCards[wi].entries()].map(([id, idxs]) => {
