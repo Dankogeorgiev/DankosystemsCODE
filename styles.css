@@ -159,6 +159,7 @@ body {
 /* ---------- Основният екран: всички бутони в един син пастелен стил ----------
    (като Заваръчно/Боядисване — .btn-paint). Само в хедъра! Същите класове
    другаде (напр. „Запази“ в модалите) остават плътни. */
+.app-header .btn { border-radius: 0; }  /* остри ъгли, без заобляне (Данко, 16.12.2026) */
 .app-header .btn-primary, .app-header .btn-claim, .app-header .btn-finance,
 .app-header .btn-contacts, .app-header .btn-msg, .app-header .btn-claim-reg,
 .app-header .btn-offer, .app-header .btn-erp, .app-header .btn-plan,
