@@ -30,34 +30,38 @@ function plnWeekNo(d) {   // ISO номер на седмицата (както 
 }
 function plnDM(d) { return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}`; }
 
-/* Печат на една седмица: нов прозорец само със заявките ѝ и print(). */
+/* Печат на една седмица — СЪЩИЯТ вид като разпечатката на „🚚 План за
+   седмицата" (lpPrintWeek в loading-plan.js): лента на заявка със
+   сбора вдясно, таблица с рамки и колона „Готово ✓" за отмятане на
+   ръка, бутон „🖨 Печат“ и A4 (Данко, 16.12.2026). */
+const PLN_PRINT_COLS = `<colgroup>
+  <col style="width:12%"><col><col style="width:12%"><col style="width:12%"></colgroup>`;
 function plnPrintWeek(week, groups) {
+  if (!groups.length) { alert("Няма какво да се печата за тази седмица."); return; }
   const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const html = `<!DOCTYPE html><html lang="bg"><head><meta charset="utf-8"><title>Седмица ${week.no}</title>
-    <style>
-      body { font: 14px/1.45 system-ui, "Segoe UI", sans-serif; margin: 24px; color: #111; }
-      h1 { font-size: 20px; margin: 0 0 2px; } .sub { color: #555; margin: 0 0 14px; }
-      .ord { border: 1px solid #bbb; border-radius: 8px; padding: 10px 12px; margin: 0 0 10px; page-break-inside: avoid; }
-      .oh { font-weight: 700; margin-bottom: 2px; } .om { color: #555; font-size: 12.5px; margin-bottom: 6px; }
-      table { border-collapse: collapse; width: 100%; } td, th { border-bottom: 1px solid #ddd; padding: 3px 6px; text-align: left; font-size: 13px; }
-      td.n, th.n { text-align: right; white-space: nowrap; } .tot { font-weight: 700; margin-top: 6px; }
-    </style></head><body>
-    <h1>🗓 План — седмица ${week.no}</h1>
-    <p class="sub">${plnDM(week.from)} – ${plnDM(week.to)} · ${groups.length} ${groups.length === 1 ? "заявка" : "заявки"}</p>
-    ${groups.map(g => `<div class="ord">
-      <div class="oh">№${esc(g.no)} · ${esc(g.client)}</div>
-      <div class="om">${[g.dest ? "дестинация: " + esc(g.dest) : "", g.deadline ? "срок: " + esc(g.deadline) : "", g.status ? esc(g.status) : ""].filter(Boolean).join(" · ") || ""}</div>
-      <table><thead><tr><th>Продукт</th><th class="n">Бройка</th></tr></thead>
-      <tbody>${g.items.map(it => `<tr><td>${esc(it.name)}</td><td class="n">${esc(it.qty)}</td></tr>`).join("")}</tbody></table>
-      <div class="tot">общо ${esc(g.tot)} бр.</div>
-    </div>`).join("") || "<p>Седмицата е празна.</p>"}
-    </body></html>`;
-  const w2 = window.open("", "_blank", "width=820,height=900");
-  if (!w2) { alert("Браузърът спря изскачащия прозорец за печат — позволи го за Системата."); return; }
+  const totQty = groups.reduce((s, g) => s + (Number(g.totNum) || 0), 0);
+  const body = groups.map(g => `<h3>${esc(g.client)} · заявка № ${esc(g.no)}${g.dest ? " · " + esc(g.dest) : ""}${g.deadline ? " · срок " + esc(g.deadline) : ""}
+      <span style="float:right;font-weight:400">${esc(g.tot)} бр.</span></h3>
+    <table>${PLN_PRINT_COLS}<thead><tr><th>Код</th><th>Изделие</th><th class="r">Бройка</th><th>Готово ✓</th></tr></thead>
+    <tbody>${g.items.map(it => `<tr><td>${esc(it.code)}</td><td>${esc(it.name)}</td><td class="r">${esc(it.qty)}</td><td></td></tr>`).join("")}</tbody></table>`).join("");
+  const html = `<!doctype html><html lang="bg"><head><meta charset="utf-8"><title>Планиране — седмица ${week.no}</title>
+    <style>body{font-family:Arial,sans-serif;margin:14px 18px;color:#111}
+    h1{font-size:20px;margin:0 0 2px}h2{font-size:13px;font-weight:400;color:#555;margin:0 0 12px}
+    h3{font-size:14px;margin:14px 0 4px;background:#eef2ff;padding:5px 8px;border-radius:6px;break-after:avoid;page-break-after:avoid}
+    table{width:100%;border-collapse:collapse;margin-bottom:6px;table-layout:fixed}
+    th,td{border:1px solid #94a3b8;padding:4px 6px;font-size:12px;text-align:left;word-wrap:break-word}
+    th{background:#f1f5f9}.r{text-align:right}
+    thead{display:table-header-group}tr{break-inside:avoid;page-break-inside:avoid}
+    @page{size:A4 portrait;margin:10mm}@media print{.noprint{display:none}}</style></head><body>
+    <div class="noprint" style="text-align:center;margin-bottom:8px"><button onclick="window.print()" style="padding:8px 18px;font-size:14px">🖨 Печат</button></div>
+    <h1>Планиране — седмица ${week.no}</h1>
+    <h2>${plnDM(week.from)}–${plnDM(week.to)}.${week.to.getFullYear()} · ${groups.length} ${groups.length === 1 ? "заявка" : "заявки"} · ${esc(erpNum(totQty))} бр.</h2>
+    ${body}</body></html>`;
+  const w2 = window.open("", "_blank");
+  if (!w2) { alert("Изскачащият прозорец е блокиран. Разреши popup за сайта."); return; }
   w2.document.write(html);
   w2.document.close();
   w2.focus();
-  setTimeout(() => { try { w2.print(); } catch (e) {} }, 300);
 }
 
 async function erpPlanningView(v, onBack) {
@@ -218,8 +222,9 @@ async function erpPlanningView(v, onBack) {
       return {
         no: String(o.ourNo || "—"), client: o.clientName || "—",
         dest: plnDest(o), deadline: o.deadline ? erpDMY(o.deadline) : "", status: o.status || "",
-        items: idxs.map(i => { const l = (o.lines || [])[i] || {}; return { name: String(l.name || l.code || "—"), qty: erpNum(lineQty(l)) }; }),
+        items: idxs.map(i => { const l = (o.lines || [])[i] || {}; return { code: String(l.code || ""), name: String(l.name || l.code || "—"), qty: erpNum(lineQty(l)) }; }),
         tot: erpNum(idxs.reduce((s, i) => s + lineQty((o.lines || [])[i]), 0)),
+        totNum: idxs.reduce((s, i) => s + lineQty((o.lines || [])[i]), 0),
       };
     });
     plnPrintWeek(weeks[wi], groups);
