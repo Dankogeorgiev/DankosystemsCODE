@@ -1149,4 +1149,4 @@ button.co-mob-card:active { background: #eff6ff; }
 .pln-nextdrop { border: 2px dashed #a5b4fc; border-radius: 10px; color: #6366f1; text-align: center; padding: 10px 6px; margin: 10px 0 2px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
 .pln-nextdrop.pln-over, .pln-nextdrop:hover { background: #e0e7ff; border-color: #6366f1; }
 /* 💶 сума за фактуриране под заглавието на седмицата (само на екрана) */
-.pln-wval { display: block; margin-top: 2px; font-size: 13px; font-weight: 800; color: #047857; }
+.pln-week-head .pln-wval { display: block; margin-top: 2px; font-size: 13px; font-weight: 800; color: #047857; }
