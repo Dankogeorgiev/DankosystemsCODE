@@ -2087,7 +2087,7 @@ function erpCOIsMechLine(l) {
   // МПК = „Механизъм Потапящ с Крак“ — затова и „потапящ“ е механизъм.
   return /механиз|mechanis|мпк|\bmpk\b|потапящ/.test(txt);
 }
-async function erpCOMechView(v, onBack) {
+async function erpCOMechView(v, onBack, mode) {
   v = v || erpView();
   if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
   // Рецептите/каталогът трябват за групата „Италия“ (търси се В РЕЦЕПТАТА).
@@ -2279,15 +2279,42 @@ async function erpCOMechView(v, onBack) {
     name: g, items: byGroup[g], qty: byGroup[g].reduce((s, [, d]) => s + d.qty, 0),
   }));
   const totQty = rows.reduce((s, r) => s + r.qty, 0);
+  // ПОДРЕДБА „ПО ЗАЯВКИ“ (Данко, 16.12.2026): същите редове, групирани по
+  // заявка — №, клиент, срок, и моделите ѝ отдолу.
+  const mode2 = mode === "orders" ? "orders" : "models";
+  const byOrder = new Map();
+  rows.forEach(r => {
+    const k = String(r.id);
+    const g = byOrder.get(k) || { no: String(r.no), client: r.client, deadline: r.deadline, id: r.id, qty: 0, items: [] };
+    g.qty += r.qty;
+    g.items.push(r);
+    byOrder.set(k, g);
+  });
+  const orderGroups = [...byOrder.values()].sort((a, b) =>
+    a.no.localeCompare(b.no, "bg", { numeric: true }) || a.client.localeCompare(b.client, "bg"));
+  const ordersHtml = `
+    <h4 class="erp-group-head">По заявки</h4>
+    <div class="pay-scroll"><table class="report-table erp-table">
+      <thead><tr><th>Модел</th><th class="num">Бройка (остава)</th><th>В производство</th></tr></thead>
+      <tbody>${orderGroups.map(g => `
+        <tr style="background:#eef2ff"><td colspan="3" style="font-weight:800">📋 №${escapeHtml(g.no)} · ${escapeHtml(g.client)} — ${g.items.length} ${g.items.length === 1 ? "модел" : "модела"} · <b>${erpNum(g.qty)}</b> бр. · срок ${erpDMY(g.deadline) || "—"} <button class="btn btn-small" data-mopen="${escapeAttr(String(g.id))}" style="margin-left:8px">Отвори →</button></td></tr>
+        ${g.items.map(r => `<tr>
+          <td data-label="Модел" style="padding-left:22px">${escapeHtml(r.model)}${r.alias ? `<div class="erp-muted" style="font-size:11.5px" title="Името, записано в заявката (вероятно клиентското — от AI импорта)">при клиента: ${escapeHtml(r.alias)}</div>` : ""}</td>
+          <td class="num" data-label="Бройка"><b>${erpNum(r.qty)}</b>${r.qty !== r.total ? ` <span class="erp-muted">от ${erpNum(r.total)}</span>` : ""}</td>
+          <td data-label="В производство">${prodCell(r)}</td>
+        </tr>`).join("")}`).join("")}</tbody>
+    </table></div>`;
   v.innerHTML = `
     <div class="erp-toolbar">
       <button class="btn btn-small" id="comech-back">← Назад</button>
       <span class="erp-count">⚙ Механизми по текущите заявки</span>
+      <button class="btn btn-small${mode2 === "models" ? " btn-primary" : ""}" id="comech-by-models">📂 По модели</button>
+      <button class="btn btn-small${mode2 === "orders" ? " btn-primary" : ""}" id="comech-by-orders">📋 По заявки</button>
       <span class="spacer"></span>
       <span class="erp-count"><b>${models.length}</b> модела · <b>${erpNum(totQty)}</b> бр. общо</span>
     </div>
     <p class="hint" style="margin:4px 0 8px">Само редовете-МЕХАНИЗМИ от незавършените заявки (познават се по името/групата). Бройката е ОСТАВАЩАТА за доставяне; изцяло доставените редове не влизат. Колоната „В производство“ показва пуснато ли е изделието по заявката в Цеховете: ✅ пуснато · ◔ частично · ✖ не е пускано.</p>
-    ${rows.length ? `
+    ${rows.length ? (mode2 === "orders" ? ordersHtml : `
     <h4 class="erp-group-head">По групи и модели</h4>
     <div class="pay-scroll"><table class="report-table erp-table">
       <thead><tr><th>Модел</th><th class="num">Общо бройки</th><th>В производство</th><th>Заявка №</th><th>За кого</th></tr></thead>
@@ -2313,8 +2340,11 @@ async function erpCOMechView(v, onBack) {
         <td data-label="Срок">${erpDMY(r.deadline) || "—"}</td>
         <td class="erp-row-actions" data-label=""><button class="btn btn-small" data-mopen="${escapeAttr(String(r.id))}">Отвори →</button></td>
       </tr>`).join("")}</tbody>
-    </table></div>` : `<p class="report-empty">В текущите заявки няма редове-механизми.</p>`}`;
+    </table></div>`) : `<p class="report-empty">В текущите заявки няма редове-механизми.</p>`}`;
   v.querySelector("#comech-back").addEventListener("click", () => (typeof onBack === "function" ? onBack() : erpRenderCustomerOrders()));
+  const mSwitch = (id, m2) => { const b = v.querySelector(id); if (b) b.addEventListener("click", () => erpCOMechView(v, onBack, m2)); };
+  mSwitch("#comech-by-models", "models");
+  mSwitch("#comech-by-orders", "orders");
   v.querySelectorAll("[data-mopen]").forEach(b => b.addEventListener("click", () => erpOpenCO(b.dataset.mopen)));
 }
 
