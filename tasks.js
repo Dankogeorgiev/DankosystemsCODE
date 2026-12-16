@@ -1488,6 +1488,43 @@ function wsTileImg(v, label) {
   if (v === "__all" || v === "__mine") return "";
   return WS_TILE_IMGS[wsNorm(label || v)] || WS_TILE_IMGS[wsNorm(v)] || "";
 }
+/* 🔔 Ивица на екрана „Избери цех“ (Данко, 16.12.2026): банерът за нови
+   въпроси/поръчки за снабдяване стои на ОСНОВНИЯ екран, а той е скрит,
+   докато е отворен модулът Цехове — затова поръчките се изпускаха.
+   Същото известие излиза и тук, най-отгоре, и се опреснява в реално време. */
+function wsPickAlertHtml() {
+  if (amWorker()) {
+    const { q, s, i } = msgCounts();
+    const n = q + s + i;
+    return n ? `🔔 Имаш <b>${n}</b> ${n === 1 ? "ново съобщение" : "нови съобщения"} — натисни, за да видиш.` : "";
+  }
+  const co = companyOpenCount();
+  if (!co.total) return "";
+  const parts = [];
+  if (co.q) parts.push(`<b>${co.q}</b> ${co.q === 1 ? "нов въпрос" : "нови въпроса"}`);
+  if (co.s) parts.push(`<b>${co.s}</b> ${co.s === 1 ? "поръчка за снабдяване" : "поръчки за снабдяване"}`);
+  return `🔔 Има ${parts.join(" и ")} — натисни, за да видиш.`;
+}
+function wsPickAlertOpen() {
+  const co = companyOpenCount();
+  msgType = amWorker() ? "question" : ((co.q > 0 || co.s === 0) ? "question" : "supply");
+  msgFilterTask = null; msgView = "active";
+  renderMessages();
+  markMessagesSeen();
+}
+function wsPickAlertRefresh() {
+  const host = document.getElementById("ws-picker");
+  if (!host || !host.innerHTML) return;   // плочките още не са рендерирани
+  const txt = wsPickAlertHtml();
+  let al = document.getElementById("ws-pick-alert");
+  if (!txt) { if (al) al.remove(); return; }
+  if (!al) {
+    host.insertAdjacentHTML("afterbegin", '<div id="ws-pick-alert" class="msg-alert" role="button"></div>');
+    al = document.getElementById("ws-pick-alert");
+    al.addEventListener("click", wsPickAlertOpen);
+  }
+  al.innerHTML = txt;
+}
 function renderWsPicker() {
   const host = document.getElementById("ws-picker");
   const sel = document.getElementById("task-workshop");
@@ -1518,6 +1555,7 @@ function renderWsPicker() {
     renderWorkerFilter();
     renderTasks();
   }));
+  wsPickAlertRefresh();
 }
 /* ---------- 🔦 ЛАЗЕРИ V2 (проба, по Данко 12.10.2026) ----------
    Детайлите на цех Лазери в ПАПКИ по клиент — цъкаш папката, отварят се
@@ -3886,6 +3924,7 @@ function mUpdateBadge() {
       alert.hidden = true;
     }
   }
+  wsPickAlertRefresh();   // ивицата на екрана „Избери цех“ (ако е на екрана)
 }
 async function openMessagesFromBanner() {
   await openTasks();

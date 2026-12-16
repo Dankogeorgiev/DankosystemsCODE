@@ -1879,6 +1879,9 @@ body.samples-hidden .btn-todo-fab { left: 18px; }
 #tasks-modal.ws-pick-mode #tasks-view > :not(#ws-picker) { display: none; }
 #tasks-modal.ws-pick-mode #ws-picker { display: block; padding: 8px 8px 32px; }
 .ws-pick-title { margin: 6px 4px 16px; font-size: 20px; color: #0f172a; }
+/* 🔔 известието за въпроси/поръчки за снабдяване НА екрана „Избери цех“ —
+   иначе банерът на основния екран стои скрит зад модула Цехове */
+#ws-pick-alert { margin: 10px auto 6px; font-size: 15px; padding: 8px 22px; }
 .ws-pick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
 @media (max-width: 1100px) { .ws-pick-grid { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 760px) { .ws-pick-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; } }
