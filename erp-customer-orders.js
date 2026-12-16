@@ -962,7 +962,8 @@ async function erpRenderCustomerOrders() {
       ${typeof erpAIStart === "function" ? '<button class="btn btn-small" id="erp-co-ai" title="Качи сканирана заявка (PDF/снимка) — Claude я разчита, ти потвърждаваш">🤖 Разчети заявка (AI)</button>' : ""}
       ${typeof erpCutlistOpen === "function" ? '<button class="btn btn-small" id="erp-co-cutlist" title="Разкроят на Григор: избираш заявки → списък за рязане на тръби за Бинков (вид, размер, бройка — от рецептите × бройките)">🪚 Подготовка за производство</button>' : ""}
       <button class="btn btn-small btn-primary" id="erp-co-new">+ Нова заявка</button>
-      <button class="btn btn-small" id="erp-co-repeat" style="margin-left:auto" title="Едни и същи (или подобни) продукти, поръчани в няколко различни заявки — от един и същ клиент или от различни">🔁 Повтарящи се продукти</button>
+      ${typeof erpMechTab === "function" ? '<button class="btn btn-small" id="erp-co-mech" style="margin-left:auto" title="Механизмите: какво да се пуска от Прозорец, Планка за колело, Винкел Италия, Винкел потапящ и спирачките + поръчаните механизми по заявки">⚙ Механизми</button>' : ""}
+      <button class="btn btn-small" id="erp-co-repeat" ${typeof erpMechTab === "function" ? "" : 'style="margin-left:auto" '}title="Едни и същи (или подобни) продукти, поръчани в няколко различни заявки — от един и същ клиент или от различни">🔁 Повтарящи се продукти</button>
     </div>
     ${stockHtml}
     <table class="report-table erp-table" id="co-orders-table">
@@ -1003,8 +1004,10 @@ async function erpRenderCustomerOrders() {
   if (calBtn) calBtn.addEventListener("click", () => erpCOCalendarView(erpView(), () => erpRenderCustomerOrders()));
   const repBtn = document.getElementById("erp-co-repeat");
   if (repBtn) repBtn.addEventListener("click", () => erpCORepeatView(erpView(), () => erpRenderCustomerOrders()));
-  // „⚙ Механизми" (и Прозорец/Планка/Винкелите) се премести в собствен
-  // таб на основната страница (parts-report.js → erpMechTab).
+  const mechBtn = document.getElementById("erp-co-mech");
+  if (mechBtn) mechBtn.addEventListener("click", () => erpMechTab(false, () => erpRenderCustomerOrders()));
+  // „⚙ Механизми" (и Прозорец/Планка/Винкелите) живее в parts-report.js
+  // (erpMechTab) — отваря се от бутона „⚙ Механизми" в тулбара тук.
   const cutBtn = document.getElementById("erp-co-cutlist");
   if (cutBtn) cutBtn.addEventListener("click", () => erpCutlistOpen());
   const quickBtn = document.getElementById("erp-co-quick");

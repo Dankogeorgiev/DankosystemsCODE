@@ -184,16 +184,20 @@ async function erpPartsSectionHtml(kind, opts) {
   </section>`;
 }
 
-/* Табът „⚙ Механизми“ на основната страница: 4-те вида наведнъж
-   + „Поръчани механизми (по заявки)“ (старият списък от Заявки от клиенти). */
-async function erpMechTab(showAll) {
+/* Екранът „⚙ Механизми“: 4-те вида наведнъж + „Поръчани механизми
+   (по заявки)“. Беше таб на основната страница; от 16.12.2026 се отваря
+   от „Заявки от клиенти“ (бутонът до „🔁 Повтарящи се продукти“), затова
+   носи onBack → „← Назад“ връща в Заявките. */
+async function erpMechTab(showAll, onBack) {
   const v = erpView();
-  v.innerHTML = `<div class="erp-toolbar"><span class="erp-count">⚙ Механизми</span></div>
+  const backBtn = typeof onBack === "function" ? `<button class="btn btn-small" id="mech-back">← Назад</button>` : "";
+  v.innerHTML = `<div class="erp-toolbar">${backBtn}<span class="erp-count">⚙ Механизми</span></div>
     <p class="erp-muted" style="margin:10px 0">Смятам: заявки → рецепти → склад → производство…</p>`;
   const secs = [];
   for (const k of PARTS_KINDS) secs.push(await erpPartsSectionHtml(k, { showAll }));
   v.innerHTML = `
     <div class="erp-toolbar">
+      ${backBtn}
       <span class="erp-count">⚙ Механизми — какво да се пуска</span>
       <button class="btn btn-small" id="mech-orders" title="Всички механизми от текущите заявки: модел, клиент, оставаща бройка — с обобщение по модели">📋 Поръчани механизми (по заявки)</button>
       <span class="spacer"></span>
@@ -201,10 +205,12 @@ async function erpMechTab(showAll) {
     </div>
     <p class="hint" style="margin:4px 0 8px">ТРЯБВАТ = оставащото по незавършените заявки (директни редове + през рецептите на поръчаните изделия). ДА СЕ ПУСНЕ = трябват − налични в Склад детайли − вече пуснато в Цеховете (оставащото на последната операция).</p>
     ${secs.join("")}`;
+  const bk = v.querySelector("#mech-back");
+  if (bk) bk.addEventListener("click", () => onBack());
   const mo = v.querySelector("#mech-orders");
-  if (mo && typeof erpCOMechView === "function") mo.addEventListener("click", () => erpCOMechView(v, () => erpMechTab(showAll)));
+  if (mo && typeof erpCOMechView === "function") mo.addEventListener("click", () => erpCOMechView(v, () => erpMechTab(showAll, onBack)));
   const all = v.querySelector("#parts-all");
-  if (all) all.addEventListener("change", () => erpMechTab(all.checked));
+  if (all) all.addEventListener("change", () => erpMechTab(all.checked, onBack));
 }
 
 /* ---------- Панелът „⚙ Механизми“ в Цех ПРЕСИ и Цех ЛАЗЕРИ ---------- */
