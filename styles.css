@@ -2015,3 +2015,39 @@ body.samples-hidden .btn-todo-fab { left: 18px; }
 #tasks-modal.abk2-mode .tasks-table input[type="number"],
 #tasks-modal.abk2-mode .tasks-table input[type="text"] { max-width: 100%; box-sizing: border-box; }
 #tasks-modal.abk2-mode .tasks-table td:last-child .btn { padding: 4px 7px; font-size: 12.5px; margin: 1px 0; }
+
+/* ---------- 🗓 Производствен план — канбан дъската (Данко, 16.12.2026) ---------- */
+.pp-box { width: min(1760px, 98vw); max-height: 94vh; }
+.pp-bar { flex-wrap: wrap; }
+.pp-bar input[type="search"] { font-size: 16px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 240px; max-width: 340px; }
+.pp-late-f { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #475569; white-space: nowrap; }
+.pp-board { display: grid; gap: 10px; align-items: start; margin-top: 8px; }
+.pp-cols-4 { grid-template-columns: repeat(4, 1fr); }
+.pp-cols-5 { grid-template-columns: repeat(5, 1fr); }
+.pp-cols-2, .pp-cols-3 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+@media (max-width: 1100px) { .pp-cols-4, .pp-cols-5 { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 640px) { .pp-cols-4, .pp-cols-5 { grid-template-columns: 1fr; } }
+.pp-col { background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 12px; padding: 8px; min-height: 60px; }
+.pp-col-h { font-weight: 800; font-size: 14px; padding: 2px 4px 6px; display: flex; justify-content: space-between; align-items: center; }
+.pp-col-n { background: #e2e8f0; border-radius: 999px; padding: 1px 9px; font-size: 12.5px; color: #334155; }
+.pp-empty { color: #94a3b8; font-size: 12.5px; text-align: center; padding: 10px 0; }
+.pp-card { background: #fff; border: 1px solid #e2e8f0; border-left: 5px solid #94a3b8; border-radius: 10px; padding: 10px 11px; margin: 8px 0; font-size: 13.5px; box-shadow: 0 1px 3px rgba(15,23,42,.07); }
+.pp-card.pp-late { border-left-color: #dc2626; background: #fffafa; }
+.pp-card.pp-soon { border-left-color: #f59e0b; }
+.pp-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.pp-no { font-size: 17px; font-weight: 800; }
+.pp-due { font-size: 12.5px; color: #64748b; white-space: nowrap; }
+.pp-due-late { color: #b91c1c; font-weight: 700; }
+.pp-due-soon { color: #b45309; font-weight: 700; }
+.pp-client { font-weight: 700; margin-top: 2px; }
+.pp-dest { color: #475569; font-size: 12.5px; margin-top: 1px; }
+.pp-lines { margin: 7px 0 2px; border-top: 1px dashed #e2e8f0; padding-top: 6px; }
+.pp-line { display: flex; justify-content: space-between; gap: 10px; padding: 1px 0; }
+.pp-line > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-qty { white-space: nowrap; font-weight: 600; }
+.pp-qty small { color: #94a3b8; font-weight: 400; }
+.pp-more { color: #64748b; font-size: 12px; margin-top: 2px; }
+.pp-prog { height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 7px; }
+.pp-prog i { display: block; height: 100%; background: #16a34a; border-radius: 999px; }
+.pp-prog-t { font-size: 11.5px; color: #475569; margin-top: 3px; }
+.pp-actions { margin-top: 7px; text-align: right; }
