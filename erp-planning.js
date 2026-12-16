@@ -386,6 +386,13 @@ async function erpPlanningView(v, onBack) {
       ${weeks.map(w => {
         const cards = plnSeqSort([...weekCards[w.idx].entries()], w.idx);
         const wTot = cards.reduce((s, [, items]) => s + items.reduce((s2, it) => s2 + it.q, 0), 0);
+        // Сума за фактуриране през седмицата: планираните бройки × продажната
+        // цена (EUR без ДДС). САМО на екрана — в разпечатките я НЯМА
+        // (Данко, 16.12.2026).
+        const wVal = cards.reduce((s, [id, items]) => s + items.reduce((s2, it) => {
+          const l = (oById[id].lines || [])[it.i] || {};
+          return s2 + it.q * (erpToNum(l.unitPrice) || 0);
+        }, 0), 0);
         return `
       <div class="pln-week" data-week="${w.idx}">
         <div class="pln-wbtns">
@@ -393,7 +400,8 @@ async function erpPlanningView(v, onBack) {
           <button type="button" class="btn btn-small" data-wprint="${w.idx}" title="Печат на седмицата: заявките с всички продукти и бройки">🖨 Принтирай</button>
         </div>
         <div class="pln-week-head" data-wopen="${w.idx}" title="Цъкни — цялата седмица на цял екран с всички поръчки">Седмица ${w.no}<span class="pln-wdate">${plnDM(w.from)} – ${plnDM(w.to)}</span>
-          <span class="pln-wsum">${cards.length ? `${cards.length} ${cards.length === 1 ? "заявка" : "заявки"} · <b>${erpNum(wTot)}</b> бр.` : "празна"}</span></div>
+          <span class="pln-wsum">${cards.length ? `${cards.length} ${cards.length === 1 ? "заявка" : "заявки"} · <b>${erpNum(wTot)}</b> бр.` : "празна"}</span>
+          ${cards.length ? `<span class="pln-wval" title="Колко ще се фактурира през седмицата: планираните бройки × продажната цена (EUR без ДДС). Само на екрана — не излиза при принтиране.">💶 ${erpEur(wVal)}</span>` : ""}</div>
         ${cards.map(([id, idxs]) => cardHtml(oById[id], w.idx, idxs)).join("") || `<div class="pln-empty">пусни заявка тук</div>`}
         ${w.idx === LAST ? `<div class="pln-nextdrop" data-nextdrop="${plnNextOff(LAST)}" title="Пусни блокче тук (или цъкни с избрано блокче) — отива в седмица ${plnWeekNo(wkFrom(plnNextOff(LAST)))}, след показаните. Виждаш я със стрелката ▶.">➡ седмица ${plnWeekNo(wkFrom(plnNextOff(LAST)))} (следващата)</div>` : ""}
       </div>`; }).join("")}
