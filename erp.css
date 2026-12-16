@@ -1133,3 +1133,6 @@ button.co-mob-card:active { background: #eff6ff; }
 /* Планиране: заглавието „Седмица N“ е кликаемо — отваря цялата седмица. */
 .pln-week-head[data-wopen] { cursor: pointer; }
 .pln-week-head[data-wopen]:hover { background: #f1f5f9; border-radius: 8px; }
+
+/* Планиране: индикатор при пренареждане — квадратчето застава ПРЕД това. */
+.pln-card.pln-drop-before { box-shadow: 0 -4px 0 0 #2563eb; }

@@ -20,6 +20,25 @@ const PLN_OPEN = new Set();   // отворените клиентски пап�
 const PLN_PREVIEW = new Set(); // заявки с отворен преглед на продуктите
 let PLN_LOADED = false;       // запазеният пробен план е прочетен веднъж
 let PLN_SAVED_AT = null;      // кога е запазен за последно (ISO)
+let PLN_SEQ = {};             // седмица → [orderId, …]: ръчната подредба в колоната
+
+/* Ръчна подредба в колоната (Данко, 16.12.2026): влачиш квадратче върху
+   друго в същата седмица → застава ПРЕД него. Пази се в PLN_SEQ и влиза
+   в „Запамети – Тест“. */
+function plnSeqPlace(id, week, beforeId) {
+  id = String(id);
+  Object.keys(PLN_SEQ).forEach(w => { PLN_SEQ[w] = PLN_SEQ[w].filter(x => x !== id); });
+  const arr = PLN_SEQ[week] = PLN_SEQ[week] || [];
+  const at = beforeId != null ? arr.indexOf(String(beforeId)) : -1;
+  if (at >= 0) arr.splice(at, 0, id); else arr.push(id);
+}
+function plnSeqSort(entries, week) {
+  const seq = PLN_SEQ[week] || [];
+  return entries.slice().sort((a, b) => {
+    const ia = seq.indexOf(String(a[0])), ib = seq.indexOf(String(b[0]));
+    return (ia < 0 ? 1e9 : ia) - (ib < 0 ? 1e9 : ib);
+  });
+}
 
 /* „💾 Запамети – Тест“ (Данко, 16.12.2026): помни подредбата на ЦЕЛИЯ
    план в app_config "planning_draft", за да не се губи при затваряне.
@@ -27,7 +46,7 @@ let PLN_SAVED_AT = null;      // кога е запазен за последн�
 async function plnSaveDraft() {
   const saved = new Date().toISOString();
   const { error } = await sb.from("app_config").upsert(
-    { id: "planning_draft", data: { saved, lines: PLN_LINES }, updated_at: saved });
+    { id: "planning_draft", data: { saved, lines: PLN_LINES, seq: PLN_SEQ }, updated_at: saved });
   if (error) { alert("Грешка при записа на пробния план: " + error.message); return false; }
   PLN_SAVED_AT = saved;
   return true;
@@ -106,7 +125,7 @@ async function erpPlanningView(v, onBack) {
     try {
       const r = await sb.from("app_config").select("data").eq("id", "planning_draft").maybeSingle();
       const d = r && r.data && r.data.data;
-      if (d && d.lines && !Object.keys(PLN_LINES).length) { PLN_LINES = d.lines; PLN_SAVED_AT = d.saved || null; }
+      if (d && d.lines && !Object.keys(PLN_LINES).length) { PLN_LINES = d.lines; PLN_SEQ = d.seq || {}; PLN_SAVED_AT = d.saved || null; }
     } catch (e) {}
   }
   const current = (erpCOList || []).filter(o => !erpCODoneish(o));
@@ -200,7 +219,7 @@ async function erpPlanningView(v, onBack) {
       <button class="btn btn-small" id="pln-next-w" title="Към по-късните седмици">▶</button>
       <span class="erp-count" style="margin-left:14px"><b>${planOrders.size}</b> заявки в плана${offView ? ` <span class="erp-muted">(част са извън показаните седмици)</span>` : ""}</span>
     </div>
-    <p class="hint" style="margin:4px 0 8px">Цъкни папка на клиент → излизат заявките му. ЕДИН клик на заявка → показва какво е поръчано; ДВОЕН клик → квадратче в първата седмица с всичките ѝ продукти. Цъкни „Седмица N“ → цялата седмица на цял екран. Клик на квадратче го избира, клик в друга седмица го мести (може и с влачене); ✕ горе го връща при клиента, а ✕ до ОТДЕЛЕН продукт го праща за СЛЕДВАЩАТА седмица (доставка на части).</p>
+    <p class="hint" style="margin:4px 0 8px">Цъкни папка на клиент → излизат заявките му. ЕДИН клик на заявка → показва какво е поръчано; ДВОЕН клик → квадратче в първата седмица с всичките ѝ продукти. Цъкни „Седмица N“ → цялата седмица на цял екран. Клик на квадратче го избира, клик в друга седмица го мести (може и с влачене); ✕ горе го връща при клиента, а ✕ до ОТДЕЛЕН продукт го праща за СЛЕДВАЩАТА седмица (доставка на части). Влачиш квадратче ВЪРХУ друго → застава пред него (подредба по клиенти в колоната).</p>
     <div class="pln-grid">
       <div class="pln-folders">
         <div class="pln-head">📁 Клиенти и заявки</div>
@@ -219,7 +238,7 @@ async function erpPlanningView(v, onBack) {
           }).join("") : ""}`).join("") || `<p class="report-empty">Няма незавършени заявки.</p>`}
       </div>
       ${weeks.map(w => {
-        const cards = [...weekCards[w.idx].entries()];
+        const cards = plnSeqSort([...weekCards[w.idx].entries()], w.idx);
         const wTot = cards.reduce((s, [id, idxs]) => s + idxs.reduce((s2, i) => s2 + lineQty((oById[id].lines || [])[i]), 0), 0);
         return `
       <div class="pln-week" data-week="${w.idx}">
@@ -236,6 +255,7 @@ async function erpPlanningView(v, onBack) {
   const rr = () => erpPlanningView(v, onBack);
   const moveCard = (id, from, to) => {
     placedOf(id).forEach(k => { if (PLN_LINES[k] === from || from == null) PLN_LINES[k] = to; });
+    plnSeqPlace(id, to);
   };
   v.querySelector("#pln-back").addEventListener("click", () => (typeof onBack === "function" ? onBack() : erpRenderCustomerOrders()));
   v.querySelector("#pln-prev-w").addEventListener("click", () => {
@@ -265,7 +285,7 @@ async function erpPlanningView(v, onBack) {
     el.addEventListener("dblclick", () => {
       clearTimeout(clkT);
       const id = el.dataset.order;
-      if (!inPlan(id)) { linesOf(oById[id]).forEach(x => { PLN_LINES[id + "¦" + x.i] = PLN_START; }); rr(); }
+      if (!inPlan(id)) { linesOf(oById[id]).forEach(x => { PLN_LINES[id + "¦" + x.i] = PLN_START; }); plnSeqPlace(id, PLN_START); rr(); }
     });
     el.addEventListener("dragstart", ev => ev.dataTransfer.setData("text/plain", "o:" + el.dataset.order));
   });
@@ -276,11 +296,36 @@ async function erpPlanningView(v, onBack) {
       rr();
     });
     el.addEventListener("dragstart", ev => ev.dataTransfer.setData("text/plain", "c:" + el.dataset.card));
+    // Пускане ВЪРХУ квадратче: застава ПРЕД него — така се подрежда
+    // нагоре/надолу в колоната (Данко, 16.12.2026). Работи и за влачене
+    // от друга седмица, и за заявка от папката.
+    el.addEventListener("dragover", ev => { ev.preventDefault(); ev.stopPropagation(); el.classList.add("pln-drop-before"); });
+    el.addEventListener("dragleave", () => el.classList.remove("pln-drop-before"));
+    el.addEventListener("drop", ev => {
+      ev.preventDefault(); ev.stopPropagation();
+      el.classList.remove("pln-drop-before");
+      const [tid, tw] = el.dataset.card.split("¦");
+      // Снимка на видимия ред на колоната → PLN_SEQ, за да е стабилна
+      // подредбата и на неместените квадратчета.
+      const col = el.closest(".pln-week");
+      if (col) PLN_SEQ[Number(tw)] = [...col.querySelectorAll("[data-card]")].map(c => c.dataset.card.split("¦")[0]);
+      const d = ev.dataTransfer.getData("text/plain") || "";
+      if (d.startsWith("c:")) {
+        const [id, w] = d.slice(2).split("¦");
+        if (id !== tid) { moveCard(id, Number(w), Number(tw)); plnSeqPlace(id, Number(tw), tid); }
+      } else if (d.startsWith("o:")) {
+        const id = d.slice(2);
+        if (oById[id]) { linesOf(oById[id]).forEach(x => { if (PLN_LINES[id + "¦" + x.i] == null) PLN_LINES[id + "¦" + x.i] = Number(tw); }); plnSeqPlace(id, Number(tw), tid); }
+      } else return;
+      PLN_SEL = null;
+      rr();
+    });
   });
   v.querySelectorAll("[data-unplace]").forEach(el => el.addEventListener("click", ev => {
     ev.stopPropagation();
     const [id, w] = el.dataset.unplace.split("¦");
     placedOf(id).forEach(k => { if (PLN_LINES[k] === Number(w)) delete PLN_LINES[k]; });
+    if (PLN_SEQ[w]) PLN_SEQ[w] = PLN_SEQ[w].filter(x => x !== String(id));
     if (PLN_SEL === el.dataset.unplace) PLN_SEL = null;
     rr();
   }));
@@ -305,7 +350,7 @@ async function erpPlanningView(v, onBack) {
   }));
   v.querySelectorAll("[data-wprint]").forEach(el => el.addEventListener("click", () => {
     const wi = Number(el.dataset.wprint);
-    const groups = [...weekCards[wi].entries()].map(([id, idxs]) => {
+    const groups = plnSeqSort([...weekCards[wi].entries()], wi).map(([id, idxs]) => {
       const o = oById[id];
       return {
         no: String(o.ourNo || "—"), client: o.clientName || "—",
@@ -329,7 +374,7 @@ async function erpPlanningView(v, onBack) {
       ev.preventDefault();
       const d = ev.dataTransfer.getData("text/plain") || "";
       if (d.startsWith("c:")) { const [id, w] = d.slice(2).split("¦"); moveCard(id, Number(w), wi); }
-      else if (d.startsWith("o:")) { const id = d.slice(2); if (oById[id]) linesOf(oById[id]).forEach(x => { if (PLN_LINES[id + "¦" + x.i] == null) PLN_LINES[id + "¦" + x.i] = wi; }); }
+      else if (d.startsWith("o:")) { const id = d.slice(2); if (oById[id]) { linesOf(oById[id]).forEach(x => { if (PLN_LINES[id + "¦" + x.i] == null) PLN_LINES[id + "¦" + x.i] = wi; }); plnSeqPlace(id, wi); } }
       PLN_SEL = null;
       rr();
     });
@@ -359,7 +404,7 @@ async function erpPlanningWeekView(v, wIdx, onBack) {
   });
   byOrder.forEach(a => a.sort((x, y) => x - y));
   const today = (() => { const t = new Date(); t.setHours(0, 0, 0, 0); return t; })();
-  const groups = [...byOrder.entries()].map(([id, idxs]) => {
+  const groups = plnSeqSort([...byOrder.entries()], wIdx).map(([id, idxs]) => {
     const o = oById[id];
     const totNum = idxs.reduce((s, i) => s + lineQty((o.lines || [])[i]), 0);
     return {
@@ -370,7 +415,7 @@ async function erpPlanningWeekView(v, wIdx, onBack) {
       items: idxs.map(i => { const l = (o.lines || [])[i] || {}; return { code: String(l.code || ""), name: String(l.name || l.code || "—"), qty: erpNum(lineQty(l)) }; }),
       tot: erpNum(totNum), totNum,
     };
-  }).sort((a, b) => a.client.localeCompare(b.client, "bg") || a.no.localeCompare(b.no, "bg", { numeric: true }));
+  });   // редът следва ръчната подредба от колоната (PLN_SEQ)
   const totQty = groups.reduce((s, g) => s + g.totNum, 0);
 
   v.innerHTML = `
