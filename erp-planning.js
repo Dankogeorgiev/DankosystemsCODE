@@ -53,6 +53,16 @@ function plnWeekNo(d) {   // ISO номер на седмицата (както 
 }
 function plnDM(d) { return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}`; }
 
+// Дестинацията от получателя, изчистена за показване: без пощенския
+// код и скобите, с нормални букви — „75100 Matera,“ → „Matera“,
+// „31044 MONTEBELLUNA (TV)“ → „Montebelluna“ (Данко, 16.12.2026).
+function plnDest(o) {
+  const raw = String(((o || {}).consignee || {}).city || "").trim();
+  const base = raw.replace(/^[\s\d,.\-]+/, "").replace(/[\s,]+$/, "")
+    .replace(/\(.*?\)/g, " ").replace(/\s+/g, " ").trim();
+  return base.replace(/\S+/g, w => w[0] + w.slice(1).toLowerCase());
+}
+
 /* Печат на една седмица — СЪЩИЯТ вид като разпечатката на „🚚 План за
    седмицата“ (lpPrintWeek в loading-plan.js): лента на заявка със
    сбора вдясно, таблица с рамки и колона „Готово ✓“ за отмятане на
@@ -138,15 +148,6 @@ async function erpPlanningView(v, onBack) {
   // Взетото от стария Производствен план: дестинацията на блокчето,
   // статусът като цветна лентичка, срокът с ЧЕРВЕНО при просрочие и
   // сборът на седмицата в заглавието ѝ. Само визия — нищо не се записва.
-  // Дестинацията от получателя, изчистена за показване: без пощенския
-  // код и скобите, с нормални букви — „75100 Matera,“ → „Matera“,
-  // „31044 MONTEBELLUNA (TV)“ → „Montebelluna“ (Данко, 16.12.2026).
-  const plnDest = o => {
-    const raw = String(((o || {}).consignee || {}).city || "").trim();
-    const base = raw.replace(/^[\s\d,.\-]+/, "").replace(/[\s,]+$/, "")
-      .replace(/\(.*?\)/g, " ").replace(/\s+/g, " ").trim();
-    return base.replace(/\S+/g, w => w[0] + w.slice(1).toLowerCase());
-  };
   const today = (() => { const t = new Date(); t.setHours(0, 0, 0, 0); return t; })();
   const dueHtml = o => {
     if (!o.deadline) return "";
@@ -199,7 +200,7 @@ async function erpPlanningView(v, onBack) {
       <button class="btn btn-small" id="pln-next-w" title="Към по-късните седмици">▶</button>
       <span class="erp-count" style="margin-left:14px"><b>${planOrders.size}</b> заявки в плана${offView ? ` <span class="erp-muted">(част са извън показаните седмици)</span>` : ""}</span>
     </div>
-    <p class="hint" style="margin:4px 0 8px">Цъкни папка на клиент → излизат заявките му. ЕДИН клик на заявка → показва какво е поръчано; ДВОЕН клик → квадратче в първата седмица с всичките ѝ продукти. Клик на квадратче го избира, клик в друга седмица го мести (може и с влачене); ✕ горе го връща при клиента, а ✕ до ОТДЕЛЕН продукт го праща за СЛЕДВАЩАТА седмица (доставка на части).</p>
+    <p class="hint" style="margin:4px 0 8px">Цъкни папка на клиент → излизат заявките му. ЕДИН клик на заявка → показва какво е поръчано; ДВОЕН клик → квадратче в първата седмица с всичките ѝ продукти. Цъкни „Седмица N“ → цялата седмица на цял екран. Клик на квадратче го избира, клик в друга седмица го мести (може и с влачене); ✕ горе го връща при клиента, а ✕ до ОТДЕЛЕН продукт го праща за СЛЕДВАЩАТА седмица (доставка на части).</p>
     <div class="pln-grid">
       <div class="pln-folders">
         <div class="pln-head">📁 Клиенти и заявки</div>
@@ -226,7 +227,7 @@ async function erpPlanningView(v, onBack) {
           <button type="button" class="btn btn-small" data-wsave="${w.idx}" title="Пробен режим: запомня подредбата на ЦЕЛИЯ план, за да не се губи. Нищо не тръгва към производство.">💾 Запамети – Тест</button>
           <button type="button" class="btn btn-small" data-wprint="${w.idx}" title="Печат на седмицата: заявките с всички продукти и бройки">🖨 Принтирай</button>
         </div>
-        <div class="pln-week-head">Седмица ${w.no}<span class="pln-wdate">${plnDM(w.from)} – ${plnDM(w.to)}</span>
+        <div class="pln-week-head" data-wopen="${w.idx}" title="Цъкни — цялата седмица на цял екран с всички поръчки">Седмица ${w.no}<span class="pln-wdate">${plnDM(w.from)} – ${plnDM(w.to)}</span>
           <span class="pln-wsum">${cards.length ? `${cards.length} ${cards.length === 1 ? "заявка" : "заявки"} · <b>${erpNum(wTot)}</b> бр.` : "празна"}</span></div>
         ${cards.map(([id, idxs]) => cardHtml(oById[id], w.idx, idxs)).join("") || `<div class="pln-empty">пусни заявка тук</div>`}
       </div>`; }).join("")}
@@ -291,6 +292,13 @@ async function erpPlanningView(v, onBack) {
     if (Number(w) < LAST) PLN_LINES[id + "¦" + idx] = plnNextOff(Number(w));
     rr();
   }));
+  // Клик на „Седмица N“ → цялата седмица на цял екран (с избрано
+  // квадратче кликът продължава да МЕСТИ — тогава не отваряме).
+  v.querySelectorAll("[data-wopen]").forEach(el => el.addEventListener("click", ev => {
+    if (PLN_SEL != null) return;
+    ev.stopPropagation();
+    erpPlanningWeekView(v, Number(el.dataset.wopen), onBack);
+  }));
   v.querySelectorAll("[data-wsave]").forEach(el => el.addEventListener("click", async () => {
     el.disabled = true;
     if (await plnSaveDraft()) rr(); else el.disabled = false;
@@ -326,4 +334,61 @@ async function erpPlanningView(v, onBack) {
       rr();
     });
   });
+}
+
+/* Цялата седмица на цял екран (Данко, 16.12.2026): цъкаш заглавието
+   „Седмица N“ в Планирането → всички поръчки на седмицата в стегнат
+   списък (corep-стил) с „← Назад“ и „🖨 Принтирай“. В екрана, не попъп. */
+async function erpPlanningWeekView(v, wIdx, onBack) {
+  v = v || erpView();
+  if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
+  const oById = {};
+  (erpCOList || []).filter(o => !erpCODoneish(o)).forEach(o => { oById[String(o.id)] = o; });
+  const mon0 = plnMonday(new Date());
+  const from = new Date(mon0); from.setDate(from.getDate() + 7 * wIdx);
+  const to = new Date(from); to.setDate(to.getDate() + 6);
+  const week = { idx: wIdx, no: plnWeekNo(from), from, to };
+  const lineQty = l => erpToNum(l && l.qty) || 0;
+  const byOrder = new Map();
+  Object.entries(PLN_LINES).forEach(([k, wi]) => {
+    if (Number(wi) !== wIdx) return;
+    const [id, idx] = k.split("¦");
+    if (!oById[id]) return;
+    if (!byOrder.has(id)) byOrder.set(id, []);
+    byOrder.get(id).push(Number(idx));
+  });
+  byOrder.forEach(a => a.sort((x, y) => x - y));
+  const today = (() => { const t = new Date(); t.setHours(0, 0, 0, 0); return t; })();
+  const groups = [...byOrder.entries()].map(([id, idxs]) => {
+    const o = oById[id];
+    const totNum = idxs.reduce((s, i) => s + lineQty((o.lines || [])[i]), 0);
+    return {
+      id, no: String(o.ourNo || "—"), client: o.clientName || "—",
+      dest: plnDest(o), status: o.status || "",
+      deadline: o.deadline ? erpDMY(o.deadline) : "",
+      late: o.deadline ? new Date(o.deadline) < today : false,
+      items: idxs.map(i => { const l = (o.lines || [])[i] || {}; return { code: String(l.code || ""), name: String(l.name || l.code || "—"), qty: erpNum(lineQty(l)) }; }),
+      tot: erpNum(totNum), totNum,
+    };
+  }).sort((a, b) => a.client.localeCompare(b.client, "bg") || a.no.localeCompare(b.no, "bg", { numeric: true }));
+  const totQty = groups.reduce((s, g) => s + g.totNum, 0);
+
+  v.innerHTML = `
+    <div class="erp-toolbar">
+      <button class="btn btn-small" id="plw-back">← Назад към Планирането</button>
+      <span class="erp-count">🗓 Седмица ${week.no} · ${plnDM(from)} – ${plnDM(to)}</span>
+      <span class="erp-muted">${groups.length} ${groups.length === 1 ? "заявка" : "заявки"} · <b>${erpNum(totQty)}</b> бр.</span>
+      <span class="spacer"></span>
+      ${groups.length ? `<button class="btn btn-small" id="plw-print">🖨 Принтирай</button>` : ""}
+    </div>
+    ${groups.length ? `<table class="report-table corep-table"><thead><tr><th>Код</th><th>Изделие</th><th class="r">Бройка</th></tr></thead><tbody>
+      ${groups.map(g => `
+        <tr class="corep-prod"><td colspan="3">📋 №${escapeHtml(g.no)} · ${escapeHtml(g.client)}${g.dest ? ` · 🗺 ${escapeHtml(g.dest)}` : ""}${g.status ? ` <span class="pln-badge pln-st-${g.status === "в производство" ? "prod" : "new"}">${escapeHtml(g.status)}</span>` : ""}<span class="corep-meta">${g.items.length} ${g.items.length === 1 ? "ред" : "реда"} · <b>${g.tot}</b> бр.${g.deadline ? ` · <span${g.late ? ` class="pln-late" title="Срокът е минал"` : ""}>срок ${escapeHtml(g.deadline)}</span>` : ""}${typeof erpOpenCO === "function" ? ` <button type="button" class="btn btn-small" data-wo="${escapeAttr(g.id)}" title="Отвори заявката">Отвори →</button>` : ""}</span></td></tr>
+        ${g.items.map(it => `<tr><td><span class="dp-code" data-code="${escapeAttr(it.code)}">${escapeHtml(it.code)}</span></td><td>${escapeHtml(it.name)}</td><td class="r"><b>${escapeHtml(it.qty)}</b></td></tr>`).join("")}`).join("")}
+    </tbody></table>` : `<p class="report-empty">Седмица ${week.no} е празна — още няма сложени заявки.</p>`}`;
+
+  v.querySelector("#plw-back").addEventListener("click", () => erpPlanningView(v, onBack));
+  const pr = v.querySelector("#plw-print");
+  if (pr) pr.addEventListener("click", () => plnPrintWeek(week, groups));
+  v.querySelectorAll("[data-wo]").forEach(el => el.addEventListener("click", () => erpOpenCO(el.dataset.wo)));
 }

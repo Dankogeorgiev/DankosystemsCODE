@@ -1129,3 +1129,7 @@ button.co-mob-card:active { background: #eff6ff; }
 /* AI разчитане: лентата „📍 Дестинация“ над редовете (Данко, 16.12.2026). */
 .ai-cons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 8px; }
 .ai-cons .ai-cons-sel { outline: 2px solid #2563eb; outline-offset: 1px; background: #dbeafe; font-weight: 700; }
+
+/* Планиране: заглавието „Седмица N“ е кликаемо — отваря цялата седмица. */
+.pln-week-head[data-wopen] { cursor: pointer; }
+.pln-week-head[data-wopen]:hover { background: #f1f5f9; border-radius: 8px; }
