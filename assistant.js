@@ -200,7 +200,10 @@ function asstRender() {
   const esc = s => (typeof escapeHtml === "function" ? escapeHtml(s) : String(s));
   const rows = asstMsgs.map(m => `<div class="asst-msg asst-${m.role}">${esc(m.text).replace(/\n/g, "<br>")}${m.used ? `<div class="asst-used" title="Отговорът е по живи данни от Системата">📊 справки: ${esc(m.used.join(", "))}</div>` : ""}</div>`).join("");
   const typing = asstBusy ? `<div class="asst-msg asst-assistant asst-typing">пише…</div>` : "";
-  box.innerHTML = (rows + typing) || `<div class="asst-hint">Здравей! 👋 Питай за работата със СИСТЕМАТА — напр.:<br>• „как да пусна поръчка в производство"<br>• „кои материали са под минимум"<br>• „как се отчита бройка в цеха"</div>`;
+  const hint = asstToolsWanted()
+    ? `<div class="asst-hint">Здравей! 👋 Мога да отговарям и по ЖИВИТЕ данни на Системата (📊) — напр.:<br>• „кои заявки са текущи и какво остава по тях“<br>• „кой не си е платил фактурите и колко е просрочено“<br>• „кои материали са под минимума“<br>• „какви задачи висят в Преси“<br>…или питай как се прави нещо в СИСТЕМАТА.</div>`
+    : `<div class="asst-hint">Здравей! 👋 Питай за работата със СИСТЕМАТА — напр.:<br>• „как да пусна поръчка в производство"<br>• „кои материали са под минимум"<br>• „как се отчита бройка в цеха"</div>`;
+  box.innerHTML = (rows + typing) || hint;
   box.scrollTop = box.scrollHeight;
   const send = document.getElementById("asst-send"); if (send) send.disabled = asstBusy;
 }
