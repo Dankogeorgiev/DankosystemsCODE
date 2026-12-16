@@ -138,9 +138,14 @@ async function erpPlanningView(v, onBack) {
   // Взетото от стария Производствен план: дестинацията на блокчето,
   // статусът като цветна лентичка, срокът с ЧЕРВЕНО при просрочие и
   // сборът на седмицата в заглавието ѝ. Само визия — нищо не се записва.
+  // Дестинацията от получателя, изчистена за показване: без пощенския
+  // код и скобите, с нормални букви — „75100 Matera,“ → „Matera“,
+  // „31044 MONTEBELLUNA (TV)“ → „Montebelluna“ (Данко, 16.12.2026).
   const plnDest = o => {
     const raw = String(((o || {}).consignee || {}).city || "").trim();
-    return raw.replace(/^[\s\d,.\-]+/, "").replace(/[\s,]+$/, "");
+    const base = raw.replace(/^[\s\d,.\-]+/, "").replace(/[\s,]+$/, "")
+      .replace(/\(.*?\)/g, " ").replace(/\s+/g, " ").trim();
+    return base.replace(/\S+/g, w => w[0] + w.slice(1).toLowerCase());
   };
   const today = (() => { const t = new Date(); t.setHours(0, 0, 0, 0); return t; })();
   const dueHtml = o => {
@@ -208,7 +213,8 @@ async function erpPlanningView(v, onBack) {
             const prev = PLN_PREVIEW.has(oid) ? `<div class="pln-prev">${linesOf(o).map(x =>
               `<div class="pln-line"><span>${escapeHtml(String(x.l.name || x.l.code || "—"))} <b>× ${erpNum(lineQty(x.l))}</b></span></div>`).join("") || `<div class="pln-line erp-muted">няма редове</div>`}
               <div class="pln-line pln-pt"><span>общо <b>${erpNum(linesOf(o).reduce((s, x) => s + lineQty(x.l), 0))}</b> бр.${dueHtml(o)}</span></div></div>` : "";
-            return `<div class="pln-order${placed ? " pln-placed" : ""}" data-order="${escapeAttr(oid)}" draggable="true" title="Клик = покажи продуктите; ${placed ? "вече е в плана" : "двоен клик → в първата седмица (или завлечи в седмица)"}">📋 №${escapeHtml(String(o.ourNo || "—"))}${o.deadline ? ` · срок ${erpDMY(o.deadline)}` : ""}${placed ? " · 🗓 в плана" : ""}</div>${prev}`;
+            const dst = plnDest(o); // дестинацията до номера — Matera/Montebelluna (Данко, 16.12.2026)
+            return `<div class="pln-order${placed ? " pln-placed" : ""}" data-order="${escapeAttr(oid)}" draggable="true" title="${dst ? escapeAttr(dst) + " — " : ""}Клик = покажи продуктите; ${placed ? "вече е в плана" : "двоен клик → в първата седмица (или завлечи в седмица)"}">📋 №${escapeHtml(String(o.ourNo || "—"))}${dst ? ` · <b class="pln-odest">🗺 ${escapeHtml(dst)}</b>` : ""}${o.deadline ? ` · срок ${erpDMY(o.deadline)}` : ""}${placed ? " · 🗓 в плана" : ""}</div>${prev}`;
           }).join("") : ""}`).join("") || `<p class="report-empty">Няма незавършени заявки.</p>`}
       </div>
       ${weeks.map(w => {

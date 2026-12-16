@@ -1071,7 +1071,9 @@ button.co-mob-card:active { background: #eff6ff; }
 .pln-folder .pln-fname { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .pln-folder .erp-muted { flex: 0 0 auto; }
 .pln-folder:hover { background: #f1f5f9; }
-.pln-order { padding: 6px 8px 6px 24px; border-radius: 8px; cursor: pointer; font-size: 13px; user-select: none; }
+.pln-order { padding: 6px 8px 6px 24px; border-radius: 8px; cursor: pointer; font-size: 13px; user-select: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Дестинацията до номера на заявката (Matera/Montebelluna). */
+.pln-odest { color: #4338ca; font-weight: 700; }
 .pln-order:hover { background: #eef2ff; }
 .pln-order.pln-placed { opacity: .55; }
 .pln-card { position: relative; border: 1px solid #c7d2fe; background: #eef2ff; border-radius: 10px; padding: 8px 26px 8px 10px; margin: 8px 0; cursor: pointer; font-size: 12.5px; }
