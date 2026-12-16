@@ -1085,10 +1085,16 @@ button.co-mob-card:active { background: #eff6ff; }
 .pln-x { position: absolute; top: 3px; right: 4px; border: none; background: none; cursor: pointer; color: #94a3b8; font-size: 14px; padding: 2px 4px; }
 .pln-x:hover { color: #b91c1c; }
 .pln-week.pln-over { background: #f0f9ff; border-color: #38bdf8; }
+/* Седмиците пътуват със скрола (Данко, 16.12.2026): дългият списък с
+   клиенти скролва, а колоните-седмици остават на екрана — заявка от
+   клиент долу в списъка пак може да се пусне в тях. При много
+   квадратчета седмицата сама си скролва вътрешно. */
+.pln-week { position: sticky; top: 8px; max-height: calc(100vh - 110px); overflow-y: auto; }
 .pln-empty { color: #94a3b8; font-size: 12.5px; text-align: center; padding: 26px 6px; border: 1px dashed #e2e8f0; border-radius: 10px; margin-top: 6px; }
 @media (max-width: 760px) {
   .pln-grid { grid-template-columns: 1fr; }
   .pln-folders, .pln-week { min-height: auto; }
+  .pln-week { position: static; max-height: none; overflow-y: visible; }
 }
 
 /* Планиране: взетото от стария Производствен план — дестинация, статус,
