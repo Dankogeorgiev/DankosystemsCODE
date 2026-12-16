@@ -960,6 +960,7 @@ async function erpRenderCustomerOrders() {
       ${typeof erpOrdersInbox === "function" ? '<button class="btn btn-small" id="erp-co-inbox" title="Писмата от danko.orders@gmail.com, които агентът е разчел — чакат одобрение">📥 Входящи</button>' : ""}
       ${typeof erpQuickHome === "function" ? '<button class="btn btn-small" id="erp-co-quick-cat" title="Каталог на бързите изделия по клиентски код — преглед, редакция, чертежи, шаблони">📦</button><button class="btn btn-small" id="erp-co-quick" title="Нова заявка с нестандартни изделия по клиентски код — добавяш ги с „⚡ Ново бързо изделие" направо във формата">+ Нестандартни поръчки</button>' : ""}
       ${typeof erpAIStart === "function" ? '<button class="btn btn-small" id="erp-co-ai" title="Качи сканирана заявка (PDF/снимка) — Claude я разчита, ти потвърждаваш">🤖 Разчети заявка (AI)</button>' : ""}
+      <button class="btn btn-small" id="erp-co-repeat" title="Едни и същи продукти, поръчани в няколко различни заявки — от един и същ клиент или от различни">🔁 Повтарящи се продукти</button>
       ${typeof erpCutlistOpen === "function" ? '<button class="btn btn-small" id="erp-co-cutlist" title="Разкроят на Григор: избираш заявки → списък за рязане на тръби за Бинков (вид, размер, бройка — от рецептите × бройките)">🪚 Подготовка за производство</button>' : ""}
       <button class="btn btn-small btn-primary" id="erp-co-new">+ Нова заявка</button>
     </div>
@@ -1000,6 +1001,8 @@ async function erpRenderCustomerOrders() {
   if (inboxBtn) { inboxBtn.addEventListener("click", () => erpOrdersInbox()); if (typeof inboxBadge === "function") inboxBadge(inboxBtn); }
   const calBtn = document.getElementById("erp-co-cal");
   if (calBtn) calBtn.addEventListener("click", () => erpCOCalendarView(erpView(), () => erpRenderCustomerOrders()));
+  const repBtn = document.getElementById("erp-co-repeat");
+  if (repBtn) repBtn.addEventListener("click", () => erpCORepeatView(erpView(), () => erpRenderCustomerOrders()));
   // „⚙ Механизми" (и Прозорец/Планка/Винкелите) се премести в собствен
   // таб на основната страница (parts-report.js → erpMechTab).
   const cutBtn = document.getElementById("erp-co-cutlist");
@@ -2346,6 +2349,78 @@ async function erpCOMechView(v, onBack, mode) {
   mSwitch("#comech-by-models", "models");
   mSwitch("#comech-by-orders", "orders");
   v.querySelectorAll("[data-mopen]").forEach(b => b.addEventListener("click", () => erpOpenCO(b.dataset.mopen)));
+}
+
+/* ---------- 🔁 Повтарящи се продукти по поръчки (Данко, 16.12.2026) ----------
+   Едно и също изделие, поръчано в ДВЕ или повече РАЗЛИЧНИ незавършени
+   заявки — от един и същ клиент или от различни (напр. САМАК със Slide
+   Tom, ЕГТ). Отваря се В ЕКРАНА на раздела, с „← Назад“; бройките са
+   ОСТАВАЩИТЕ за доставяне. */
+async function erpCORepeatView(v, onBack) {
+  v = v || erpView();
+  if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
+  try { if (typeof erpEnsureLoaded === "function") await erpEnsureLoaded(); } catch (e) {}   // ERP.prodById за нашите имена
+  const left = l => { const q = erpToNum(l.qty) || 0; return Math.max(0, q - Math.min(Math.max(0, Number(l.delivered) || 0), q)); };
+  const current = (erpCOList || []).filter(o => !erpCODoneish(o));
+  // Ключът на изделието: кодът, иначе продуктът от каталога, иначе името —
+  // както в „⚙ Механизми“: AI импортът понякога записва КЛИЕНТСКОТО име,
+  // затова един и същ продукт не бива да се брои по името.
+  const byProd = new Map();
+  current.forEach(o => (o.lines || []).forEach(l => {
+    if (left(l) <= 0) return;   // изцяло доставените редове не влизат
+    const code = String(l.code || "").trim();
+    const name = String(l.name || "").trim();
+    const key = code ? "c" + code : (l.productId ? "p" + l.productId : "~" + name.toLowerCase());
+    const g = byProd.get(key) || { code: "", pid: null, prodName: "", counts: {}, qty: 0, total: 0, orders: new Map(), clients: new Set() };
+    if (!g.code && code) g.code = code;
+    if (!g.pid && l.productId) g.pid = l.productId;
+    if (g.pid && !g.prodName && typeof ERP !== "undefined" && ERP.prodById && ERP.prodById[g.pid]) g.prodName = String(ERP.prodById[g.pid].name || "").trim();
+    if (name) g.counts[name] = (g.counts[name] || 0) + 1;
+    g.qty += left(l); g.total += erpToNum(l.qty) || 0;
+    const ok = String(o.id);
+    const og = g.orders.get(ok) || { id: o.id, no: String(o.ourNo || "—"), client: o.clientName || "—", deadline: o.deadline || "", qty: 0, total: 0 };
+    og.qty += left(l); og.total += erpToNum(l.qty) || 0;
+    g.orders.set(ok, og);
+    g.clients.add(o.clientName || "—");
+    byProd.set(key, g);
+  }));
+  // Повтарящ се = среща се в ДВЕ или повече различни заявки
+  // (два реда в ЕДНА и съща заявка не го правят повтарящ се).
+  const reps = [...byProd.values()].filter(g => g.orders.size >= 2);
+  reps.forEach(g => {
+    if (!g.prodName) {   // без продукт от каталога: най-често срещаното КИРИЛСКО име
+      const names = Object.entries(g.counts);
+      const cyr = names.filter(([n2]) => /[А-Яа-я]/.test(n2));
+      const pick = (cyr.length ? cyr : names).sort((a, b) => b[1] - a[1]);
+      g.prodName = (pick[0] && pick[0][0]) || "—";
+    }
+    g.list = [...g.orders.values()].sort((a, b) => a.no.localeCompare(b.no, "bg", { numeric: true }));
+  });
+  reps.sort((a, b) => b.orders.size - a.orders.size || b.qty - a.qty || a.prodName.localeCompare(b.prodName, "bg"));
+  const totOrders = new Set();
+  reps.forEach(g => g.list.forEach(x => totOrders.add(String(x.id))));
+  v.innerHTML = `
+    <div class="erp-toolbar">
+      <button class="btn btn-small" id="corep-back">← Назад</button>
+      <span class="erp-count">🔁 Повтарящи се продукти по поръчки</span>
+      <span class="spacer"></span>
+      <span class="erp-count"><b>${reps.length}</b> ${reps.length === 1 ? "продукт" : "продукта"} · в <b>${totOrders.size}</b> заявки</span>
+    </div>
+    <p class="hint" style="margin:4px 0 8px">Продукти, които се срещат в ДВЕ или повече различни незавършени заявки — от един и същ клиент или от различни. Бройката е ОСТАВАЩАТА за доставяне; изцяло доставените редове и завършените заявки не влизат. Посочи името на продукта за чертежа.</p>
+    ${reps.length ? `<div class="pay-scroll"><table class="report-table erp-table">
+      <thead><tr><th>Заявка №</th><th>Клиент</th><th class="num">Бройка (остава)</th><th>Срок</th><th></th></tr></thead>
+      <tbody>${reps.map(g => `
+        <tr style="background:#eef2ff"><td colspan="5" style="font-weight:800">📦 <span class="dp-code" data-code="${escapeAttr(g.code)}"${g.pid ? ` data-pid="${escapeAttr(String(g.pid))}"` : ""} title="Посочи за чертежа">${g.code ? escapeHtml(g.code) + " · " : ""}${escapeHtml(g.prodName)}</span> — ${g.list.length} заявки · <b>${erpNum(g.qty)}</b> бр. общо · ${[...g.clients].map(c => escapeHtml(c)).join(", ")}</td></tr>
+        ${g.list.map(x => `<tr>
+          <td data-label="Заявка №" style="padding-left:22px;white-space:nowrap"><b>№${escapeHtml(x.no)}</b></td>
+          <td data-label="Клиент">${escapeHtml(x.client)}</td>
+          <td class="num" data-label="Бройка"><b>${erpNum(x.qty)}</b>${x.qty !== x.total ? ` <span class="erp-muted">от ${erpNum(x.total)}</span>` : ""}</td>
+          <td data-label="Срок">${erpDMY(x.deadline) || "—"}</td>
+          <td class="erp-row-actions" data-label=""><button class="btn btn-small" data-ropen="${escapeAttr(String(x.id))}">Отвори →</button></td>
+        </tr>`).join("")}`).join("")}</tbody>
+    </table></div>` : `<p class="report-empty">Няма продукт, който да се среща в две или повече незавършени заявки.</p>`}`;
+  v.querySelector("#corep-back").addEventListener("click", () => (typeof onBack === "function" ? onBack() : erpRenderCustomerOrders()));
+  v.querySelectorAll("[data-ropen]").forEach(b => b.addEventListener("click", () => erpOpenCO(b.dataset.ropen)));
 }
 
 /* ---------- 🚚 Разгъване в „По плана“ (Данко, 14.12.2026) ----------
