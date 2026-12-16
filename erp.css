@@ -1145,3 +1145,6 @@ button.co-mob-card:active { background: #eff6ff; }
 .plw-qcell .pln-lx { margin-left: 4px; font-size: 14px; }
 .corep-table .plw-client td { background: #c7d2fe; font-weight: 800; font-size: 13.5px; border-top: 3px solid #818cf8; }
 .corep-table .plw-remrow td { background: #fef9c3; }
+/* „➡ седмица N (следващата)“ — пускане на блокче СЛЕД показаните седмици */
+.pln-nextdrop { border: 2px dashed #a5b4fc; border-radius: 10px; color: #6366f1; text-align: center; padding: 10px 6px; margin: 10px 0 2px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+.pln-nextdrop.pln-over, .pln-nextdrop:hover { background: #e0e7ff; border-color: #6366f1; }

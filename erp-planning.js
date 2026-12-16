@@ -21,6 +21,7 @@ const PLN_PREVIEW = new Set(); // заявки с отворен преглед 
 let PLN_LOADED = false;       // запазеният пробен план е прочетен веднъж
 let PLN_SAVED_AT = null;      // кога е запазен за последно (ISO)
 let PLN_SEQ = {};             // седмица → [orderId, …]: ръчната подредба в колоната
+let PLN_DRAG_T = 0;           // влачене над ◀ ▶: кога прозорецът се мести за последно
 let PLN_WGROUP = false;       // екранът на седмицата: групирай заявките по клиент
 
 // „Остатък“ (Данко, 16.12.2026) = блокче на заявка, която има част и в
@@ -394,6 +395,7 @@ async function erpPlanningView(v, onBack) {
         <div class="pln-week-head" data-wopen="${w.idx}" title="Цъкни — цялата седмица на цял екран с всички поръчки">Седмица ${w.no}<span class="pln-wdate">${plnDM(w.from)} – ${plnDM(w.to)}</span>
           <span class="pln-wsum">${cards.length ? `${cards.length} ${cards.length === 1 ? "заявка" : "заявки"} · <b>${erpNum(wTot)}</b> бр.` : "празна"}</span></div>
         ${cards.map(([id, idxs]) => cardHtml(oById[id], w.idx, idxs)).join("") || `<div class="pln-empty">пусни заявка тук</div>`}
+        ${w.idx === LAST ? `<div class="pln-nextdrop" data-nextdrop="${plnNextOff(LAST)}" title="Пусни блокче тук (или цъкни с избрано блокче) — отива в седмица ${plnWeekNo(wkFrom(plnNextOff(LAST)))}, след показаните. Виждаш я със стрелката ▶.">➡ седмица ${plnWeekNo(wkFrom(plnNextOff(LAST)))} (следващата)</div>` : ""}
       </div>`; }).join("")}
     </div>`;
 
@@ -517,6 +519,46 @@ async function erpPlanningView(v, onBack) {
     ev.stopPropagation();
     erpPlanningWeekView(v, Number(el.dataset.wopen), onBack);
   }));
+  // „➡ седмица N (следващата)“ в последната колона: пускаш (или цъкаш с
+  // избрано блокче) → блокчето отива ЕДНА седмица СЛЕД показаните — за
+  // остатък, който трябва да иде още напред (Данко, 16.12.2026).
+  v.querySelectorAll("[data-nextdrop]").forEach(el => {
+    const to = Number(el.dataset.nextdrop);
+    el.addEventListener("click", ev => {
+      ev.stopPropagation();
+      if (PLN_SEL == null) return;
+      const [id, w] = PLN_SEL.split("¦");
+      moveCard(id, Number(w), to);
+      PLN_SEL = null;
+      rr();
+    });
+    el.addEventListener("dragover", ev => { ev.preventDefault(); ev.stopPropagation(); el.classList.add("pln-over"); });
+    el.addEventListener("dragleave", () => el.classList.remove("pln-over"));
+    el.addEventListener("drop", ev => {
+      ev.preventDefault(); ev.stopPropagation();
+      const d = ev.dataTransfer.getData("text/plain") || "";
+      if (d.startsWith("c:")) { const [id, w] = d.slice(2).split("¦"); moveCard(id, Number(w), to); }
+      else if (d.startsWith("o:")) { const id = d.slice(2); if (oById[id]) { linesOf(oById[id]).forEach(x => { if (PLN_LINES[id + "¦" + x.i] == null) PLN_LINES[id + "¦" + x.i] = to; }); plnSeqPlace(id, to); } }
+      else return;
+      PLN_SEL = null;
+      rr();
+    });
+  });
+  // Влачене НАД стрелките ◀ ▶ мести прозореца от седмици — така блокче
+  // се завлачва и в седмица, която в момента не се вижда.
+  [[v.querySelector("#pln-prev-w"), -1], [v.querySelector("#pln-next-w"), 1]].forEach(([b, dir]) => {
+    if (!b) return;
+    b.addEventListener("dragover", ev => {
+      ev.preventDefault();
+      const now = Date.now();
+      if (now - PLN_DRAG_T < 600) return;
+      if (dir < 0 && PLN_START <= 0) return;
+      PLN_DRAG_T = now;
+      if (dir < 0) { PLN_START--; while (PLN_START > 0 && plnSkip(PLN_START)) PLN_START--; }
+      else PLN_START = plnNextOff(PLN_START);
+      rr();
+    });
+  });
   v.querySelectorAll("[data-wsave]").forEach(el => el.addEventListener("click", async () => {
     el.disabled = true;
     if (await plnSaveDraft()) rr(); else el.disabled = false;
