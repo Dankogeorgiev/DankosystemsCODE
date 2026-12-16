@@ -190,11 +190,14 @@ function plnPrintWeek(week, groups) {
 function plnSamacReport(oById) {
   const lq = l => erpToNum(l && l.qty) || 0;
   const mon0 = plnMonday(new Date());
+  // Разпознава клиента и като „САМАК“, и като „S.A.M.A.C. SRL“ — точките,
+  // интервалите и тиретата се махат преди проверката (Данко, 16.12.2026).
+  const isSamac = o => /самак|samac/i.test(String((o || {}).clientName || "").replace(/[^a-zа-яё]/gi, ""));
   const byWeek = new Map();   // офсет на седмица → Map(orderId → [{i, q}])
   Object.keys(PLN_LINES).forEach(k => {
     const [id, idx] = k.split("¦");
     const o = oById[id];
-    if (!o || !/самак|samac/i.test(String(o.clientName || ""))) return;
+    if (!o || !isSamac(o)) return;
     plnPartsOf(k, lq((o.lines || [])[Number(idx)])).forEach(([w, q]) => {
       if (!byWeek.has(w)) byWeek.set(w, new Map());
       const m = byWeek.get(w);
