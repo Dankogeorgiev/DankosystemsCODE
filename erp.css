@@ -1064,7 +1064,12 @@ button.co-mob-card:active { background: #eff6ff; }
 .pln-head { font-weight: 800; font-size: 13.5px; padding: 4px 6px 8px; border-bottom: 1px solid #e2e8f0; margin-bottom: 6px; }
 .pln-week-head { font-weight: 800; text-align: center; padding: 4px 6px 8px; border-bottom: 1px solid #e2e8f0; margin-bottom: 6px; }
 .pln-week-head span { display: block; font-weight: 600; font-size: 12px; color: #64748b; }
-.pln-folder { padding: 7px 8px; border-radius: 8px; cursor: pointer; font-weight: 700; font-size: 13.5px; user-select: none; }
+.pln-week-head .pln-wdate { font-size: 13.5px; font-weight: 700; color: #475569; }
+/* Дълго име на клиент: съкращава се с „…“ на ЕДИН ред, а броят заявки
+   си остава видим (Данко, 16.12.2026). */
+.pln-folder { padding: 7px 8px; border-radius: 8px; cursor: pointer; font-weight: 700; font-size: 13.5px; user-select: none; display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.pln-folder .pln-fname { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pln-folder .erp-muted { flex: 0 0 auto; }
 .pln-folder:hover { background: #f1f5f9; }
 .pln-order { padding: 6px 8px 6px 24px; border-radius: 8px; cursor: pointer; font-size: 13px; user-select: none; }
 .pln-order:hover { background: #eef2ff; }

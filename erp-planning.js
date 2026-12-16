@@ -86,14 +86,21 @@ async function erpPlanningView(v, onBack) {
   clients.forEach(([, list]) => list.sort((a, b) => String(a.ourNo || "").localeCompare(String(b.ourNo || ""), "bg", { numeric: true })));
 
   // Четирите показани седмици: от PLN_START (стрелките я местят) нататък.
+  // Седмица 53 (между Коледа и Нова година) е ПОЧИВНА и не се планира —
+  // прескача се: след 52 идва направо 1-ва (Данко, 16.12.2026).
   const mon0 = plnMonday(new Date());
-  const weeks = Array.from({ length: PLN_WEEKS }, (_, i) => {
-    const off = PLN_START + i;
-    const from = new Date(mon0); from.setDate(from.getDate() + 7 * off);
+  const wkFrom = off => { const d = new Date(mon0); d.setDate(d.getDate() + 7 * off); return d; };
+  const plnSkip = off => plnWeekNo(wkFrom(off)) === 53;
+  const plnNextOff = off => { let n = off + 1; while (plnSkip(n)) n++; return n; };
+  while (plnSkip(PLN_START)) PLN_START++;
+  const weeks = [];
+  for (let off = PLN_START; weeks.length < PLN_WEEKS; off++) {
+    if (plnSkip(off)) continue;
+    const from = wkFrom(off);
     const to = new Date(from); to.setDate(to.getDate() + 6);
-    return { idx: off, no: plnWeekNo(from), from, to };
-  });
-  const LAST = PLN_START + PLN_WEEKS - 1;
+    weeks.push({ idx: off, no: plnWeekNo(from), from, to });
+  }
+  const LAST = weeks[weeks.length - 1].idx;
 
   const lineQty = l => erpToNum(l && l.qty) || 0;
   const linesOf = o => (o.lines || []).map((l, i) => ({ l, i })).filter(x => lineQty(x.l) > 0);
@@ -164,7 +171,7 @@ async function erpPlanningView(v, onBack) {
       <div class="pln-folders">
         <div class="pln-head">📁 Клиенти и заявки</div>
         ${clients.map(([c, list]) => `
-          <div class="pln-folder" data-folder="${escapeAttr(c)}">${PLN_OPEN.has(c) ? "📂" : "📁"} ${escapeHtml(c)} <span class="erp-muted">(${list.length})</span></div>
+          <div class="pln-folder" data-folder="${escapeAttr(c)}" title="${escapeAttr(c)}">${PLN_OPEN.has(c) ? "📂" : "📁"} <span class="pln-fname">${escapeHtml(c)}</span> <span class="erp-muted">(${list.length})</span></div>
           ${PLN_OPEN.has(c) ? list.map(o => {
             const placed = inPlan(o.id);
             const oid = String(o.id);
@@ -185,7 +192,7 @@ async function erpPlanningView(v, onBack) {
           <button type="button" class="btn btn-small" data-wsave="${w.idx}" title="Чернова: запазването се пуска след одобрението на дизайна">💾 Запамети</button>
           <button type="button" class="btn btn-small" data-wprint="${w.idx}" title="Печат на седмицата: заявките с всички продукти и бройки">🖨 Принтирай</button>
         </div>
-        <div class="pln-week-head">Седмица ${w.no}<span>${plnDM(w.from)} – ${plnDM(w.to)}</span>
+        <div class="pln-week-head">Седмица ${w.no}<span class="pln-wdate">${plnDM(w.from)} – ${plnDM(w.to)}</span>
           <span class="pln-wsum">${cards.length ? `${cards.length} ${cards.length === 1 ? "заявка" : "заявки"} · <b>${erpNum(wTot)}</b> бр.` : "празна"}</span></div>
         ${cards.map(([id, idxs]) => cardHtml(oById[id], w.idx, idxs)).join("") || `<div class="pln-empty">пусни заявка тук</div>`}
       </div>`; }).join("")}
@@ -196,8 +203,13 @@ async function erpPlanningView(v, onBack) {
     placedOf(id).forEach(k => { if (PLN_LINES[k] === from || from == null) PLN_LINES[k] = to; });
   };
   v.querySelector("#pln-back").addEventListener("click", () => (typeof onBack === "function" ? onBack() : erpRenderCustomerOrders()));
-  v.querySelector("#pln-prev-w").addEventListener("click", () => { if (PLN_START > 0) { PLN_START--; rr(); } });
-  v.querySelector("#pln-next-w").addEventListener("click", () => { PLN_START++; rr(); });
+  v.querySelector("#pln-prev-w").addEventListener("click", () => {
+    if (PLN_START <= 0) return;
+    PLN_START--;
+    while (PLN_START > 0 && plnSkip(PLN_START)) PLN_START--;
+    rr();
+  });
+  v.querySelector("#pln-next-w").addEventListener("click", () => { PLN_START = plnNextOff(PLN_START); rr(); });
   v.querySelectorAll("[data-folder]").forEach(el => el.addEventListener("click", () => {
     const c = el.dataset.folder;
     if (PLN_OPEN.has(c)) PLN_OPEN.delete(c); else PLN_OPEN.add(c);
@@ -237,11 +249,12 @@ async function erpPlanningView(v, onBack) {
     if (PLN_SEL === el.dataset.unplace) PLN_SEL = null;
     rr();
   }));
-  // ✕ на отделен продукт: за СЛЕДВАЩАТА седмица (доставка на части).
+  // ✕ на отделен продукт: за СЛЕДВАЩАТА седмица (доставка на части);
+  // почивната 53-та се прескача.
   v.querySelectorAll("[data-lx]").forEach(el => el.addEventListener("click", ev => {
     ev.stopPropagation();
     const [id, idx, w] = el.dataset.lx.split("¦");
-    if (Number(w) < LAST) PLN_LINES[id + "¦" + idx] = Number(w) + 1;
+    if (Number(w) < LAST) PLN_LINES[id + "¦" + idx] = plnNextOff(Number(w));
     rr();
   }));
   v.querySelectorAll("[data-wsave]").forEach(el => el.addEventListener("click", () =>
