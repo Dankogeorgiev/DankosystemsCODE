@@ -90,6 +90,14 @@ async function erpPartsCompute(kind) {
   }));
 
   // 2) В ПРОИЗВОДСТВО: поточните серии за вида — оставащото на последната операция.
+  //    ПРАВИЛО (Данко, 16.12.2026): групира се по ПАРТИДА, не по операция!
+  //    Ключът на серията е "pid¦операция¦зая:ID" — всяка операция (Щанцоване,
+  //    Фрезенк, Огъване, Боя…) носи РАЗЛИЧЕН ключ за СЪЩАТА партида. Броенето
+  //    по пълния ключ броеше партидата по веднъж на операция (50 407 вместо
+  //    14 580 за Винкел Италия). Затова: партида = pid + частта „¦зая:…" /
+  //    „¦склад:…" от ключа; в нея се гледа само ПОСЛЕДНАТА операция — колкото
+  //    остава там, толкова ще станат готови. Архивните серии („¦арх:") не са
+  //    в производство и не се броят. Важи за ВСИЧКИ видове в Механизмите.
   const inProd = {};
   try {
     const { data } = await erpSelectAll("tasks", "id,data,done", "data->source->>flow", "true");
@@ -97,7 +105,10 @@ async function erpPartsCompute(kind) {
     (data || []).forEach(r => {
       const d = r.data || {}, src = d.source || {};
       if (src.kind !== "series" || src.pid == null || !isKind(src.pid)) return;
-      const k = String(src.seriesKey || (src.pid + "¦?"));
+      const sk = String(src.seriesKey || "");
+      if (sk.includes("¦арх:")) return;
+      const batch = (sk.match(/¦(?:зая|склад):[^¦]*/) || [])[0];
+      const k = String(src.pid) + (batch || "¦" + (sk || "?"));
       const step = Number(src.step) || 0;
       const cur = bySeries[k];
       if (!cur || step > cur.step) {
@@ -146,7 +157,14 @@ function erpPartsTableHtml(rows, opts) {
       ? `<button type="button" class="btn btn-small btn-primary parts-rep" data-pid="${escapeAttr(String(r.pid))}" data-code="${escapeAttr(r.code)}" title="Записва направеното в задачата от Цеховете — склад, дневник и следващата операция се движат както при обикновен отчет">✅ Отчети</button>`
       : `<span class="erp-muted" title="В твоя цех няма пусната задача за този детайл — пуска се от Планирането">—</span>`;
   };
-  return `<div class="pay-scroll"><table class="report-table erp-table${opts && opts.compact ? " corep-table" : ""}">
+  // Симетрия (Данко, 16.12.2026): всички секции ползват ЕДНИ И СЪЩИ ширини
+  // на колоните (colgroup + table-layout: fixed), за да стоят подредени
+  // една под друга, а не всяка таблица да си разпъва колоните различно.
+  const cols = rep
+    ? `<colgroup><col style="width:7%"><col style="width:15%"><col style="width:9%"><col><col style="width:11%"><col style="width:10%"><col style="width:12%"><col style="width:8%"></colgroup>`
+    : `<colgroup><col style="width:7%"><col style="width:16%"><col style="width:10%"><col><col style="width:12%"><col style="width:10%"><col style="width:13%"></colgroup>`;
+  return `<div class="pay-scroll"><table class="report-table erp-table parts-table${opts && opts.compact ? " corep-table" : ""}">
+    ${cols}
     <thead><tr><th>Код</th><th>Вид</th><th class="num">Трябват (заявки)</th><th>По заявки (клиент)</th><th class="num">Налични (Склад детайли)</th><th class="num">В производство</th><th>Да се пусне</th>${rep ? "<th>Отчет</th>" : ""}</tr></thead>
     <tbody>${rows.map(r => `<tr${r.toLaunch > 0 ? ` style="background:#fef2f2"` : ""}>
       <td data-label="Код"><b>${escapeHtml(r.code)}</b></td>

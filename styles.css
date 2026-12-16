@@ -1932,6 +1932,10 @@ body.samples-hidden .btn-todo-fab { left: 18px; }
 .tasks-parts-panel { margin: 8px 0; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 10px; background: #f8fafc; }
 .tasks-parts-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
 .parts-orders { font-size: 12.5px; color: #475569; line-height: 1.45; white-space: nowrap; }
+/* ⚙ Механизми: еднакви ширини на колоните във ВСИЧКИ секции (симетрия,
+   Данко 16.12.2026) — colgroup + fixed, иначе всяка таблица се разпъва посвоему */
+.parts-table { table-layout: fixed; }
+.parts-table .parts-orders { white-space: normal; }
 /* Проверката на материала под кода на изделието (Преси). */
 .t-mat-chk { font-size: 11.5px; font-weight: 700; margin-top: 2px; white-space: nowrap; }
 .t-mat-chk-ok { color: #15803d; }
