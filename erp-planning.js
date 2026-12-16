@@ -265,12 +265,14 @@ function plnSamacReport(oById) {
         const l = (o.lines || [])[it.i] || {};
         const full = lq(l);
         wTot += it.q;
-        return `<tr>${k === 0 ? `<td rowspan="${items.length}" class="ord">${esc(String(o.ourNo || "—"))}${rem ? `<br><span class="rem">balance</span>` : ""}</td><td rowspan="${items.length}" class="dest">${esc(dest || "—")}</td>` : ""}<td>${esc(String(l.clientCode || l.code || ""))}</td><td>${esc(plnEnItem(l))}</td><td class="r"><b>${esc(num(it.q))}</b>${it.q < full ? ` <span class="part">of ${esc(num(full))}</span>` : ""}</td></tr>`;
+        // До нашия номер стои и ТЕХНИЯТ номер на поръчката (clientNo,
+        // напр. 2.029) — Данко, 16.12.2026.
+        return `<tr>${k === 0 ? `<td rowspan="${items.length}" class="ord">${esc(String(o.ourNo || "—"))}${o.clientNo ? `<br><span class="cno">ref ${esc(String(o.clientNo))}</span>` : ""}${rem ? `<br><span class="rem">balance</span>` : ""}</td><td rowspan="${items.length}" class="dest">${esc(dest || "—")}</td>` : ""}<td>${esc(String(l.clientCode || l.code || ""))}</td><td>${esc(plnEnItem(l))}</td><td class="r"><b>${esc(num(it.q))}</b>${it.q < full ? ` <span class="part">of ${esc(num(full))}</span>` : ""}</td></tr>`;
       }).join("");
     }).join("");
     grand += wTot;
     return `<h2 class="wk">Week ${plnWeekNo(from)} · ${fmtEn(from)} – ${fmtEn(to)} ${to.getFullYear()} <span style="float:right">${esc(num(wTot))} pcs</span></h2>
-    <table><colgroup><col style="width:9%"><col style="width:15%"><col style="width:14%"><col><col style="width:13%"></colgroup>
+    <table><colgroup><col style="width:11%"><col style="width:14%"><col style="width:14%"><col><col style="width:13%"></colgroup>
     <thead><tr><th>Order</th><th>Destination</th><th>Code</th><th>Item</th><th class="r">Qty</th></tr></thead>
     <tbody>${rows}</tbody></table>`;
   }).join("");
@@ -280,6 +282,7 @@ function plnSamacReport(oById) {
     h1{font-size:20px;margin:0 0 2px}p.sub{font-size:13px;color:#555;margin:0 0 12px}
     h2.wk{font-size:15px;margin:14px 0 4px;background:#dbeafe;padding:6px 8px;border-radius:6px;break-after:avoid;page-break-after:avoid}
     .ord{font-weight:700}.dest{color:#4338ca;font-weight:600}
+    .cno{color:#64748b;font-weight:400;font-size:11px;white-space:nowrap}
     .rem{background:#fef3c7;color:#92400e;border-radius:6px;padding:0 5px;font-size:10px;font-weight:700}
     .part{color:#64748b;font-weight:400;font-size:11px}
     table{width:100%;border-collapse:collapse;margin-bottom:6px;table-layout:fixed}
