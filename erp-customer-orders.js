@@ -2287,7 +2287,7 @@ async function erpCOMechView(v, onBack, mode) {
   const totQty = rows.reduce((s, r) => s + r.qty, 0);
   // ПОДРЕДБА „ПО ЗАЯВКИ“ (Данко, 16.12.2026): същите редове, групирани по
   // заявка — №, клиент, срок, и моделите ѝ отдолу.
-  const mode2 = mode === "orders" ? "orders" : "models";
+  const mode2 = mode === "orders" ? "orders" : (mode === "dest" ? "dest" : "models");
   const byOrder = new Map();
   rows.forEach(r => {
     const k = String(r.id);
@@ -2310,17 +2310,57 @@ async function erpCOMechView(v, onBack, mode) {
           <td data-label="В производство">${prodCell(r)}</td>
         </tr>`).join("")}`).join("")}</tbody>
     </table></div>`;
+  // ПОДРЕДБА „ПО ДЕСТИНАЦИИ“ (Данко, 16.12.2026): consignee-градът на
+  // заявката — Matera и Montebelluna на САМАК са различни товари, трябва
+  // да се гледат поотделно. Пощенският код се маха за ключа и етикета.
+  const destOf = o => {
+    const raw = String(((o || {}).consignee || {}).city || "").trim();
+    const label = raw.replace(/^[\s\d,.\-]+/, "").replace(/[\s,]+$/, "");
+    if (!label) return { key: "~none", label: "Без дестинация" };
+    return { key: label.replace(/\(.*?\)/g, " ").replace(/\s+/g, " ").trim().toLowerCase(), label };
+  };
+  const destByOrder = {};
+  current.forEach(o => { destByOrder[String(o.id)] = destOf(o); });
+  const byDest = new Map();
+  rows.forEach(r => {
+    const di = destByOrder[String(r.id)] || { key: "~none", label: "Без дестинация" };
+    const d = byDest.get(di.key) || { label: di.label, orders: new Set(), models: new Map(), qty: 0 };
+    d.orders.add(String(r.id));
+    d.qty += r.qty;
+    const m = d.models.get(r.model) || { qty: 0, launchedQty: 0, totQty: 0, nos: new Set(), clients: {} };
+    m.qty += r.qty; m.launchedQty += Math.min(r.launched, r.total); m.totQty += r.total;
+    if (r.no && r.no !== "—") m.nos.add(String(r.no));
+    m.clients[r.client] = (m.clients[r.client] || 0) + r.qty;
+    d.models.set(r.model, m);
+    byDest.set(di.key, d);
+  });
+  const destGroups = [...byDest.values()].sort((a, b) => b.qty - a.qty || a.label.localeCompare(b.label, "bg"));
+  const destHtml = `
+    <h4 class="erp-group-head">По дестинации</h4>
+    <div class="pay-scroll"><table class="report-table erp-table">
+      <thead><tr><th>Модел</th><th class="num">Общо бройки</th><th>В производство</th><th>Заявка №</th><th>За кого</th></tr></thead>
+      <tbody>${destGroups.map(d => `
+        <tr style="background:#eef2ff"><td colspan="5" style="font-weight:800">🗺 ${escapeHtml(d.label)} — ${d.models.size} ${d.models.size === 1 ? "модел" : "модела"} · <b>${erpNum(d.qty)}</b> бр. · ${d.orders.size} ${d.orders.size === 1 ? "заявка" : "заявки"}</td></tr>
+        ${[...d.models.entries()].sort((a, b) => b[1].qty - a[1].qty).map(([mn, m]) => `<tr>
+          <td data-label="Модел" style="padding-left:22px">${escapeHtml(mn)}</td>
+          <td class="num" data-label="Бройки"><b>${erpNum(m.qty)}</b></td>
+          <td data-label="В производство">${gProdCell(m)}</td>
+          <td data-label="Заявка №" style="white-space:nowrap"><b>${[...m.nos].sort((a, b) => a.localeCompare(b, "bg", { numeric: true })).map(n2 => "№" + escapeHtml(n2)).join(" · ") || "—"}</b></td>
+          <td data-label="За кого">${Object.entries(m.clients).sort((a, b) => b[1] - a[1]).map(([c, q2]) => `${escapeHtml(c)} (${erpNum(q2)})`).join(" · ")}</td>
+        </tr>`).join("")}`).join("")}</tbody>
+    </table></div>`;
   v.innerHTML = `
     <div class="erp-toolbar">
       <button class="btn btn-small" id="comech-back">← Назад</button>
       <span class="erp-count">⚙ Механизми по текущите заявки</span>
       <button class="btn btn-small${mode2 === "models" ? " btn-primary" : ""}" id="comech-by-models">📂 По модели</button>
       <button class="btn btn-small${mode2 === "orders" ? " btn-primary" : ""}" id="comech-by-orders">📋 По заявки</button>
+      <button class="btn btn-small${mode2 === "dest" ? " btn-primary" : ""}" id="comech-by-dest" title="Групирано по мястото на доставка (Consignee-града от заявката) — напр. Matera и Montebelluna поотделно">🗺 По дестинации</button>
       <span class="spacer"></span>
       <span class="erp-count"><b>${models.length}</b> модела · <b>${erpNum(totQty)}</b> бр. общо</span>
     </div>
     <p class="hint" style="margin:4px 0 8px">Само редовете-МЕХАНИЗМИ от незавършените заявки (познават се по името/групата). Бройката е ОСТАВАЩАТА за доставяне; изцяло доставените редове не влизат. Колоната „В производство“ показва пуснато ли е изделието по заявката в Цеховете: ✅ пуснато · ◔ частично · ✖ не е пускано.</p>
-    ${rows.length ? (mode2 === "orders" ? ordersHtml : `
+    ${rows.length ? (mode2 === "orders" ? ordersHtml : mode2 === "dest" ? destHtml : `
     <h4 class="erp-group-head">По групи и модели</h4>
     <div class="pay-scroll"><table class="report-table erp-table">
       <thead><tr><th>Модел</th><th class="num">Общо бройки</th><th>В производство</th><th>Заявка №</th><th>За кого</th></tr></thead>
@@ -2351,6 +2391,7 @@ async function erpCOMechView(v, onBack, mode) {
   const mSwitch = (id, m2) => { const b = v.querySelector(id); if (b) b.addEventListener("click", () => erpCOMechView(v, onBack, m2)); };
   mSwitch("#comech-by-models", "models");
   mSwitch("#comech-by-orders", "orders");
+  mSwitch("#comech-by-dest", "dest");
   v.querySelectorAll("[data-mopen]").forEach(b => b.addEventListener("click", () => erpOpenCO(b.dataset.mopen)));
 }
 
