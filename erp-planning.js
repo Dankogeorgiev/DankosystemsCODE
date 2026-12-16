@@ -186,7 +186,47 @@ function plnPrintWeek(week, groups) {
 
 /* 🇬🇧 Report SAMAC (Данко, 16.12.2026): на английски, по седмици — какво
    е планирано за доставка, кога и за коя дестинация (Matera/Montebelluna).
-   Печата се като другите разпечатки: бутон 🖨 Print → принтер или PDF. */
+   Печата се като другите разпечатки: бутон 🖨 Print → принтер или PDF.
+   ИЗЦЯЛО на английски, БЕЗ кирилица (Данко, 16.12.2026): взема се
+   клиентското име/код на продукта от поръчката на САМАК (clientName/
+   clientCode — напр. ALZAPENISOLA SMALL); няма ли, нашето име се превежда
+   по речника (Тръба=Tube, Механизъм=Mechanism…), а непозната дума се
+   изписва на латиница. */
+const PLN_EN_WORDS = {
+  "тръба": "tube", "тръби": "tubes", "механизъм": "mechanism", "механизми": "mechanisms",
+  "планка": "plate", "планки": "plates", "прозорец": "window", "винкел": "angle",
+  "колело": "wheel", "колела": "wheels", "пружина": "spring", "пружини": "springs",
+  "капак": "cover", "държач": "holder", "основа": "base", "крак": "leg", "крака": "legs",
+  "рамка": "frame", "кутия": "box", "панта": "hinge", "панти": "hinges", "ос": "axle",
+  "болт": "bolt", "гайка": "nut", "шайба": "washer", "втулка": "bushing",
+  "градуса": "degrees", "градус": "degree", "телескоп": "telescope", "комплект": "set",
+  "малък": "small", "малка": "small", "малко": "small", "малки": "small",
+  "голям": "large", "голяма": "large", "големи": "large",
+  "бял": "white", "бяла": "white", "бяло": "white", "бели": "white",
+  "черен": "black", "черна": "black", "черно": "black", "черни": "black",
+  "сив": "grey", "сива": "grey", "поцинкован": "galvanized", "поцинкована": "galvanized",
+  "боядисан": "painted", "боядисана": "painted", "гол": "bare", "гола": "bare",
+  "ляв": "left", "лява": "left", "десен": "right", "дясна": "right",
+  "горен": "upper", "горна": "upper", "долен": "lower", "долна": "lower",
+  "потапящ": "dip-coated", "италия": "Italy", "с": "with", "без": "without",
+  "за": "for", "и": "and", "мм": "mm", "см": "cm", "бр": "pcs",
+};
+const PLN_TRANSLIT = { "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sht", "ъ": "a", "ь": "y", "ю": "yu", "я": "ya" };
+function plnEnWord(w) {
+  const hit = PLN_EN_WORDS[w.toLowerCase().replace(/[.,]+$/, "")];
+  if (hit) return hit;
+  if (!/[а-я]/i.test(w)) return w;   // латиница/цифри — остава както е
+  return w.replace(/[а-яА-Я]/g, c => {
+    const lo = PLN_TRANSLIT[c.toLowerCase()] || "";
+    return c === c.toLowerCase() ? lo : (lo.charAt(0).toUpperCase() + lo.slice(1));
+  });
+}
+function plnEnItem(l) {
+  const cn = String((l || {}).clientName || "").trim();
+  if (cn) return cn;   // как САМАК си нарича продукта — най-ясното за тях
+  const out = String((l || {}).name || (l || {}).code || "").split(/\s+/).map(plnEnWord).join(" ");
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
 function plnSamacReport(oById) {
   const lq = l => erpToNum(l && l.qty) || 0;
   const mon0 = plnMonday(new Date());
@@ -209,44 +249,47 @@ function plnSamacReport(oById) {
   const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const fmtEn = d => `${String(d.getDate()).padStart(2, "0")} ${MON[d.getMonth()]}`;
+  const num = n => Number(n || 0).toLocaleString("en-GB");   // 1,000 — не кирилски формат
   let grand = 0;
+  // Сбито: ЕДНА таблица на седмица — Order · Destination · Code · Item · Qty.
   const secs = [...byWeek.keys()].sort((a, b) => a - b).map(w => {
     const from = new Date(mon0); from.setDate(from.getDate() + 7 * w);
     const to = new Date(from); to.setDate(to.getDate() + 6);
-    const orders = [...byWeek.get(w).entries()].map(([id, items]) => {
+    let wTot = 0;
+    const rows = [...byWeek.get(w).entries()].map(([id, items]) => {
       const o = oById[id];
       items.sort((a, b) => a.i - b.i);
-      const tot = items.reduce((s, it) => s + it.q, 0);
       const dest = plnDest(o);
-      return `<h3>Order No ${esc(String(o.ourNo || "—"))}${dest ? ` — <span class="dest">Destination: ${esc(dest)}</span>` : ""}${plnIsRem(id, w) ? ` <span class="rem">balance of the order</span>` : ""}
-          <span style="float:right;font-weight:400">${esc(erpNum(tot))} pcs</span></h3>
-        <table>${PLN_PRINT_COLS}<thead><tr><th>Code</th><th>Item</th><th class="r">Qty</th><th>Delivered ✓</th></tr></thead>
-        <tbody>${items.map(it => {
-          const l = (o.lines || [])[it.i] || {};
-          const full = lq(l);
-          return `<tr><td>${esc(String(l.code || ""))}</td><td>${esc(String(l.name || l.code || "—"))}</td><td class="r">${esc(erpNum(it.q))}${it.q < full ? ` <span class="part">of ${esc(erpNum(full))}</span>` : ""}</td><td></td></tr>`;
-        }).join("")}</tbody></table>`;
+      const rem = plnIsRem(id, w);
+      return items.map((it, k) => {
+        const l = (o.lines || [])[it.i] || {};
+        const full = lq(l);
+        wTot += it.q;
+        return `<tr>${k === 0 ? `<td rowspan="${items.length}" class="ord">${esc(String(o.ourNo || "—"))}${rem ? `<br><span class="rem">balance</span>` : ""}</td><td rowspan="${items.length}" class="dest">${esc(dest || "—")}</td>` : ""}<td>${esc(String(l.clientCode || l.code || ""))}</td><td>${esc(plnEnItem(l))}</td><td class="r"><b>${esc(num(it.q))}</b>${it.q < full ? ` <span class="part">of ${esc(num(full))}</span>` : ""}</td></tr>`;
+      }).join("");
     }).join("");
-    const wTot = [...byWeek.get(w).values()].reduce((s, items) => s + items.reduce((s2, it) => s2 + it.q, 0), 0);
     grand += wTot;
-    return `<h2 class="wk">Week ${plnWeekNo(from)} · ${fmtEn(from)} – ${fmtEn(to)} ${to.getFullYear()} <span style="float:right">${esc(erpNum(wTot))} pcs</span></h2>${orders}`;
+    return `<h2 class="wk">Week ${plnWeekNo(from)} · ${fmtEn(from)} – ${fmtEn(to)} ${to.getFullYear()} <span style="float:right">${esc(num(wTot))} pcs</span></h2>
+    <table><colgroup><col style="width:9%"><col style="width:15%"><col style="width:14%"><col><col style="width:13%"></colgroup>
+    <thead><tr><th>Order</th><th>Destination</th><th>Code</th><th>Item</th><th class="r">Qty</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
   }).join("");
   const now = new Date();
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SAMAC — Delivery Plan</title>
     <style>body{font-family:Arial,sans-serif;margin:14px 18px;color:#111}
     h1{font-size:20px;margin:0 0 2px}p.sub{font-size:13px;color:#555;margin:0 0 12px}
-    h2.wk{font-size:15px;margin:16px 0 4px;background:#dbeafe;padding:6px 8px;border-radius:6px;break-after:avoid;page-break-after:avoid}
-    h3{font-size:13px;margin:10px 0 4px;background:#eef2ff;padding:5px 8px;border-radius:6px;break-after:avoid;page-break-after:avoid}
-    .dest{color:#4338ca}.rem{background:#fef3c7;color:#92400e;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700}
+    h2.wk{font-size:15px;margin:14px 0 4px;background:#dbeafe;padding:6px 8px;border-radius:6px;break-after:avoid;page-break-after:avoid}
+    .ord{font-weight:700}.dest{color:#4338ca;font-weight:600}
+    .rem{background:#fef3c7;color:#92400e;border-radius:6px;padding:0 5px;font-size:10px;font-weight:700}
     .part{color:#64748b;font-weight:400;font-size:11px}
     table{width:100%;border-collapse:collapse;margin-bottom:6px;table-layout:fixed}
-    th,td{border:1px solid #94a3b8;padding:4px 6px;font-size:12px;text-align:left;word-wrap:break-word}
+    th,td{border:1px solid #94a3b8;padding:4px 6px;font-size:12px;text-align:left;word-wrap:break-word;vertical-align:top}
     th{background:#f1f5f9}.r{text-align:right}
     thead{display:table-header-group}tr{break-inside:avoid;page-break-inside:avoid}
     @page{size:A4 portrait;margin:10mm}@media print{.noprint{display:none}}</style></head><body>
     <div class="noprint" style="text-align:center;margin-bottom:8px"><button onclick="window.print()" style="padding:8px 18px;font-size:14px">🖨 Print / PDF</button></div>
     <h1>SAMAC — Delivery Plan</h1>
-    <p class="sub">Prepared on ${fmtEn(now)} ${now.getFullYear()} · total planned: <b>${esc(erpNum(grand))} pcs</b></p>
+    <p class="sub">Prepared on ${fmtEn(now)} ${now.getFullYear()} · total planned: <b>${esc(num(grand))} pcs</b></p>
     ${secs}</body></html>`;
   const w2 = window.open("", "_blank");
   if (!w2) { alert("Изскачащият прозорец е блокиран. Разреши popup за сайта."); return; }
