@@ -51,7 +51,8 @@ const SYSTEM = `Ти си прецизен разчитач на търговс�
 - Дати връщай във формат YYYY-MM-DD, ако е разчетима; иначе null.
 - Върни всеки ред от таблицата с артикулите като отделен запис в lines.
 - Документите винаги имат ДВЕ фирми: „Данко Системс" / DANKO SYSTEMS (ЕИК/VAT 115789385) сме НИЕ. В client_name се записва ДРУГАТА фирма — при фактура от доставчик това е ИЗДАТЕЛЯТ (доставчикът), при заявка — клиентът. НИКОГА не връщай „Данко Системс" в client_name.
-- Фактурите за МЕТАЛИ (напр. thyssenkrupp) често имат ДВЕ количества на ред: брой (Колич.1, напр. 10 БР) и тегло (Колич.2, напр. 475,824 КГ), а цената е за 1000 КГ (колона ЕП). Тогава: quantity = броят, quantity_kg = килограмите, price_per = числото, за което важи цената (напр. 1000). Килограмите са ВАЖНИ — не ги изпускай.`;
+- Фактурите за МЕТАЛИ (напр. thyssenkrupp) често имат ДВЕ количества на ред: брой (Колич.1, напр. 10 БР) и тегло (Колич.2, напр. 475,824 КГ), а цената е за 1000 КГ (колона ЕП). Тогава: quantity = броят, quantity_kg = килограмите, price_per = числото, за което важи цената (напр. 1000). Килограмите са ВАЖНИ — не ги изпускай.
+- При ЗАЯВКА ОТ КЛИЕНТ търси и АДРЕСА ЗА ДОСТАВКА (получателя на стоката) — надписи като „Ship to“, „Deliver to“, „Consegna“, „Destinazione merce“, „Luogo di consegna“, „Punto di scarico“, „Indirizzo di consegna“, „Получател“. Той често е РАЗЛИЧЕН от седалището на купувача (друг град/склад). Върни го в ship_to (name/street/city/country/vat). Ако документът НЕ показва отделен адрес за доставка → ship_to = null. НИКОГА не преписвай седалището на купувача или НАШИЯ адрес като ship_to.`;
 
 // Схемата на извлечения резултат (принуждаваме я през tool use).
 const TOOL = {
@@ -66,6 +67,17 @@ const TOOL = {
       supplier_address: { type: ["string", "null"], description: "Градът и адресът на ИЗДАТЕЛЯ, както са изписани. null ако липсват." },
       supplier_mol: { type: ["string", "null"], description: "МОЛ на ИЗДАТЕЛЯ (име на човек). null ако липсва." },
       supplier_iban: { type: ["string", "null"], description: "IBAN на ИЗДАТЕЛЯ (доставчика) от фактурата — само самият IBAN (напр. BG97BNBG96618000112001), без име на банка и BIC. НЕ взимай наш IBAN (на Данко Системс). null ако не е изписан." },
+      ship_to: {
+        type: ["object", "null"],
+        description: "САМО при заявка: адресът за ДОСТАВКА (получателят на стоката), ако документът показва отделен такъв — напр. Ship to / Consegna / Destinazione merce / Luogo di consegna. null, ако няма отделен адрес за доставка. НИКОГА седалището на купувача и НИКОГА наш адрес (Данко Системс).",
+        properties: {
+          name: { type: ["string", "null"], description: "Име на получателя, както е изписано." },
+          street: { type: ["string", "null"], description: "Улица/адрес на доставката." },
+          city: { type: ["string", "null"], description: "Пощенски код и град на доставката, както са изписани (напр. „75100 Matera“, „31044 MONTEBELLUNA (TV)“)." },
+          country: { type: ["string", "null"], description: "Държава на доставката." },
+          vat: { type: ["string", "null"], description: "ДДС номер на получателя, ако е изписан." },
+        },
+      },
       order_no: { type: ["string", "null"], description: "Номер на заявката/документа на клиента." },
       order_date: { type: ["string", "null"], description: "Дата на документа, YYYY-MM-DD или null." },
       due_date: { type: ["string", "null"], description: "Срок за доставка (при заявка) или падеж за плащане (при фактура), YYYY-MM-DD или null." },
@@ -128,7 +140,7 @@ Deno.serve(async (req: Request) => {
     ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: b64 } }
     : { type: "image", source: { type: "base64", media_type: mediaType || "image/jpeg", data: b64 } };
   const kind = body.doc_type === "фактура_доставчик" ? "фактура от доставчик" : "заявка от клиент";
-  const userText = `Това е ${kind}. Разчети я дословно и извикай record_document с извлечените данни. Всеки артикул от таблицата е отделен ред в lines. Ако код на артикул е напъхан в описанието — извади го в client_code.${body.doc_type === "фактура_доставчик" ? " ВАЖНО: в client_name запиши ИЗДАТЕЛЯ на фактурата (доставчика), НЕ получателя \u201eДанко Системс\u201c (ЕИК 115789385) — получателят сме ние." : ""}`;
+  const userText = `Това е ${kind}. Разчети я дословно и извикай record_document с извлечените данни. Всеки артикул от таблицата е отделен ред в lines. Ако код на артикул е напъхан в описанието — извади го в client_code.${body.doc_type === "фактура_доставчик" ? " ВАЖНО: в client_name запиши ИЗДАТЕЛЯ на фактурата (доставчика), НЕ получателя \u201eДанко Системс\u201c (ЕИК 115789385) — получателят сме ние." : " Ако заявката показва отделен адрес за ДОСТАВКА (Ship to / Consegna / Destinazione merce / Luogo di consegna) — върни го в ship_to; ако няма такъв, ship_to = null."}`;
 
   try {
     const r = await fetch("https://api.anthropic.com/v1/messages", {

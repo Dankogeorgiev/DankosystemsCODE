@@ -176,6 +176,15 @@ async function erpAIRenderReview(parsed, fileInfo, usage) {
   // Опит за автоматично познаване на клиента по име.
   const pn = aiNormName(parsed.client_name);
   const cm = pn ? clients.find(c => aiNormName(c.company) === pn) || clients.find(c => aiNormName(c.company).includes(pn) || pn.includes(aiNormName(c.company))) : null;
+  // Дестинацията (Данко, 16.12.2026): от документа (ship_to), иначе избор
+  // от познатите получатели на клиента; при клиент с дестинации записът
+  // НЕ минава без избрана (или нарочно „без получател“).
+  const st0 = parsed.ship_to || null;
+  const consFromDoc = (st0 && (st0.city || st0.name))
+    ? { name: st0.name || "", street: st0.street || "", city: st0.city || "", country: st0.country || "", vat: st0.vat || "", person: "" }
+    : null;
+  let consCands = [];
+  try { if (typeof erpCOConsCandidates === "function") consCands = await erpCOConsCandidates(parsed.client_name || ""); } catch (e) {}
   const rows = (parsed.lines || []).map((l, i) => {
     const m = erpAIMatchLine(l, { clientId: cm ? cm.id : null, clientName: parsed.client_name || "" });
     return {
@@ -187,8 +196,66 @@ async function erpAIRenderReview(parsed, fileInfo, usage) {
       productId: m.productId || null, confidence: m.confidence, suggestions: m.suggestions, revOk: false,
     };
   });
-  AI_STATE = { parsed, fileInfo, usage, clientId: cm ? cm.id : null, clientName: parsed.client_name || "", clients, rows };
+  AI_STATE = { parsed, fileInfo, usage, clientId: cm ? cm.id : null, clientName: parsed.client_name || "", clients, rows,
+    consignee: consFromDoc, consFromDoc, consCands, consNone: false };
+  erpAIConsAutoPick();
   erpAIDraw();
+}
+
+/* ---------- Дестинация (получател) в прегледа ---------- */
+function erpAIConsLbl(cs) { return cs ? ([cs.name, cs.city].filter(Boolean).join(" · ") || cs.street || "—") : ""; }
+// Ако нищо не е избрано, а клиентът има САМО ЕДНА позната дестинация —
+// слагаме я сами. При няколко (като САМАК: Matera/Montebelluna) нарочно
+// НЕ гадаем: човекът избира.
+function erpAIConsAutoPick() {
+  const s = AI_STATE;
+  if (!s || s.consignee || s.consNone) return;
+  const cities = [...new Set((s.consCands || []).map(r => aiNormName(r.cs.city)).filter(Boolean))];
+  if (cities.length === 1 && s.consCands.length) {
+    const c = s.consCands[0].cs;
+    s.consignee = { name: c.name || "", street: c.street || "", city: c.city || "", country: c.country || "", vat: c.vat || "", person: c.person || "" };
+    s.consAuto = true;
+  }
+}
+function erpAIConsBox() {
+  const s = AI_STATE;
+  const box = document.getElementById("ai-cons");
+  if (!box || !s) return;
+  const key = cs => [cs && cs.name || "", cs && cs.city || ""].map(x => String(x).trim().toLowerCase()).join("¦");
+  const cur = s.consignee ? key(s.consignee) : "";
+  const chips = [];
+  if (s.consFromDoc) chips.push({ cs: s.consFromDoc, tag: "от документа" });
+  (s.consCands || []).forEach(r => {
+    if (s.consFromDoc && key(r.cs) === key(s.consFromDoc)) return;
+    chips.push({ cs: r.cs, tag: r.count > 1 ? "×" + r.count : "" });
+  });
+  box.innerHTML = `<span class="erp-muted" style="font-size:12px">📍 Дестинация (получател):</span>
+    ${chips.map((c, i) => `<button type="button" class="co-cs-chip${cur && cur === key(c.cs) ? " ai-cons-sel" : ""}" data-ci="${i}" title="${escapeAttr([c.cs.name, c.cs.street, c.cs.city, c.cs.country, c.cs.vat].filter(Boolean).join("\n"))}">${escapeHtml(erpAIConsLbl(c.cs))}${c.tag ? ` <small>${escapeHtml(c.tag)}</small>` : ""}</button>`).join("")}
+    <button type="button" class="co-cs-chip${s.consNone ? " ai-cons-sel" : ""}" id="ai-cons-none" title="Нарочно без отделен получател — стоката е за самия купувач">✕ без получател</button>
+    ${!chips.length ? `<span class="erp-muted" style="font-size:12px">клиентът няма познати дестинации</span>` : ""}
+    ${s.consignee && s.consAuto ? `<span class="co-cs-auto">⚡ единствената позната — смени, ако не е тя</span>` : ""}`;
+  box.querySelectorAll("[data-ci]").forEach(el => el.addEventListener("click", () => {
+    const c = chips[Number(el.dataset.ci)].cs;
+    s.consignee = { name: c.name || "", street: c.street || "", city: c.city || "", country: c.country || "", vat: c.vat || "", person: c.person || "" };
+    s.consNone = false; s.consAuto = false;
+    erpAIConsBox();
+  }));
+  const none = box.querySelector("#ai-cons-none");
+  if (none) none.addEventListener("click", () => { s.consignee = null; s.consNone = true; s.consAuto = false; erpAIConsBox(); });
+}
+let AI_CONS_REQ = 0;
+// При смяна на клиента — наново познатите му дестинации.
+async function erpAIConsReload() {
+  const s = AI_STATE;
+  if (!s) return;
+  const my = ++AI_CONS_REQ;
+  let cands = [];
+  try { if (typeof erpCOConsCandidates === "function") cands = await erpCOConsCandidates(s.clientName || ""); } catch (e) {}
+  if (my !== AI_CONS_REQ || AI_STATE !== s) return;
+  s.consCands = cands;
+  if (s.consAuto) { s.consignee = null; s.consAuto = false; }   // авто-то не лепне към друг клиент
+  erpAIConsAutoPick();
+  erpAIConsBox();
 }
 
 function erpAIDraw() {
@@ -227,6 +294,7 @@ function erpAIDraw() {
           <label>Дата <input type="date" id="ai-date" value="${escapeAttr(s.parsed.order_date || "")}" /></label>
           <label>Срок <input type="date" id="ai-due" value="${escapeAttr(s.parsed.due_date || "")}" /></label>
         </div>
+        <div class="ai-cons" id="ai-cons"></div>
         <p class="ai-legend"><span class="ai-c-high">●</span> висока (авто) · <span class="ai-c-mid">●</span> средна (предложение) · <span class="ai-c-none">●</span> няма (избери ръчно). Всеки ред трябва да е вързан с наш продукт и с отметната ревизия.</p>
         <label class="ai-allrev"><input type="checkbox" id="ai-allrev" /> ✓ Отметни всички ревизии наведнъж</label>
         <div id="ai-rows">${s.rows.map(erpAIRowHtml).join("")}</div>
@@ -242,10 +310,12 @@ function erpAIDraw() {
     const m = s.clients.find(c => (c.company || "") === e.target.value);
     s.clientId = m ? m.id : null;
     erpAIRematch();
+    erpAIConsReload();
   });
   document.getElementById("ai-orderno").addEventListener("input", e => s.parsed.order_no = e.target.value);
   document.getElementById("ai-date").addEventListener("input", e => s.parsed.order_date = e.target.value);
   document.getElementById("ai-due").addEventListener("input", e => s.parsed.due_date = e.target.value);
+  erpAIConsBox();
   erpAISetupViewer();
   const allRev = document.getElementById("ai-allrev");
   if (allRev) allRev.addEventListener("change", e => {
@@ -415,6 +485,16 @@ async function erpAIConfirm() {
   if (badQty.length) { block(`${badQty.length} реда с количество ≤ 0.`, badQty); return; }
   const noRev = s.rows.filter(r => !r.revOk);
   if (noRev.length) { block(`${noRev.length} реда без потвърдена ревизия на чертежа. Отметни „рев. ✓" на всеки ред — или „Отметни всички ревизии" горе.`, noRev); return; }
+  // Пазач за дестинацията (Данко, 16.12.2026): клиент с познати дестинации
+  // (като САМАК — Matera/Montebelluna) НЕ минава без избрана, освен ако
+  // човекът нарочно цъкне „✕ без получател“.
+  if ((s.consCands || []).length && !s.consNone && !(s.consignee && (s.consignee.city || s.consignee.name))) {
+    const known = [...new Set(s.consCands.map(r => erpAIConsLbl(r.cs)).filter(Boolean))].slice(0, 4).join(", ");
+    block(`Не е избрана ДЕСТИНАЦИЯ, а клиентът има познати: ${known}. Избери я от „📍 Дестинация“ над редовете (или нарочно „✕ без получател“).`);
+    const cb = document.getElementById("ai-cons");
+    if (cb) { cb.scrollIntoView({ behavior: "smooth", block: "center" }); cb.classList.add("ai-row-bad"); setTimeout(() => cb.classList.remove("ai-row-bad"), 2600); }
+    return;
+  }
 
   const btn = document.getElementById("ai-confirm");
   if (btn) { btn.disabled = true; btn.textContent = "Създавам…"; }
@@ -427,6 +507,7 @@ async function erpAIConfirm() {
       deadline: s.parsed.due_date || "",
       status: "нова",
       note: "",
+      ...(s.consignee && (s.consignee.city || s.consignee.name) ? { consignee: s.consignee } : {}),
       aiParsed: s.parsed,                 // одитна следа: суровият отговор
       files: [s.fileInfo],                // оригиналът, вързан за заявката
       lines: s.rows.map(r => {

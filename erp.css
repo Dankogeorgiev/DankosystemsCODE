@@ -1125,3 +1125,7 @@ button.co-mob-card:active { background: #eff6ff; }
 .pln-prev { margin: 0 4px 4px 24px; padding: 6px 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 12.5px; }
 .pln-prev .pln-line { justify-content: flex-start; gap: 6px; }
 .pln-prev .pln-pt { border-top: 1px dashed #e2e8f0; margin-top: 4px; padding-top: 3px; color: #475569; }
+
+/* AI разчитане: лентата „📍 Дестинация“ над редовете (Данко, 16.12.2026). */
+.ai-cons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 8px; }
+.ai-cons .ai-cons-sel { outline: 2px solid #2563eb; outline-offset: 1px; background: #dbeafe; font-weight: 700; }
