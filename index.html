@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>СИСТЕМАТА</title>
-  <link rel="stylesheet" href="styles.css?v=369" />
+  <link rel="stylesheet" href="styles.css?v=368" />
   <link rel="stylesheet" href="erp.css?v=344" />
   <link rel="stylesheet" href="crm.css?v=2" />
 </head>
@@ -30,7 +30,7 @@
       </label>
       <p id="login-error" class="login-error"></p>
       <button type="submit" id="login-submit" class="btn btn-primary btn-block">Вход</button>
-      <p class="login-version">версия 1157</p>
+      <p class="login-version">версия 1158</p>
     </form>
   </div>
 
@@ -62,7 +62,6 @@
         <button id="btn-logout" class="btn btn-small">Изход</button></span>
       <div class="hz-plans">
         <button id="btn-loading" class="btn btn-plan" style="display:none" title="Какво се стремим да произведем и експедираме тази седмица">🚚 План за седмицата</button>
-        <button id="btn-prodplan" class="btn btn-plan" style="display:none" title="Жива канбан дъска: заявките като блокчета по пътя Непуснати → В производство → Готово → За експедиция, с клиент, дестинация, артикули и срокове">🗓 Производствен план</button>
         <button id="btn-matreq" class="btn btn-plan" title="Доставчици по групи материали (папки): какво сме купували от всеки, с бърза заявка + регистър на заявките — какво чакаме и кога ще дойде">📨 Заявки за материали</button>
       </div>
       <div class="hz-plans">
@@ -596,16 +595,6 @@
   </div>
 
   <!-- Модал: План за товарене -->
-  <div id="prodplan-modal" class="overlay mini-overlay" hidden>
-    <div class="mini-box pp-box">
-      <div class="mini-head">
-        <h3>🗓 Производствен план</h3>
-        <button id="prodplan-close" class="btn btn-small">Затвори</button>
-      </div>
-      <div id="prodplan-view"></div>
-    </div>
-  </div>
-
   <div id="loading-modal" class="overlay mini-overlay" hidden>
     <div class="mini-box">
       <div class="mini-head">
@@ -772,7 +761,6 @@
   <script src="planning.js?v=165"></script>
   <script src="board.js?v=243"></script>
   <script src="loading-plan.js?v=21"></script>
-  <script src="prod-plan.js?v=1"></script>
   <script src="rogosh.js?v=203"></script>
   <script src="nit.js?v=58"></script>
   <script src="contacts-data.js?v=139"></script>
@@ -840,7 +828,7 @@
   <script src="assistant.js?v=184"></script>
   <script src="pulse.js?v=239"></script>
   <script src="office-calendar.js?v=3"></script>
-  <script src="info-news.js?v=75"></script>
+  <script src="info-news.js?v=74"></script>
   <script src="erp-qr.js?v=3"></script>
   <script src="danko-todo.js?v=14"></script>
   <script src="crm-sales-data.js?v=1"></script>
