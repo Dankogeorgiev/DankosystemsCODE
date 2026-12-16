@@ -2040,3 +2040,11 @@ body.samples-hidden .btn-todo-fab { left: 18px; }
 #tasks-modal.abk2-mode .tasks-table input[type="number"],
 #tasks-modal.abk2-mode .tasks-table input[type="text"] { max-width: 100%; box-sizing: border-box; }
 #tasks-modal.abk2-mode .tasks-table td:last-child .btn { padding: 4px 7px; font-size: 12.5px; margin: 1px 0; }
+
+/* ---------- ОСТРИ РЪБОВЕ навсякъде (Данко, 16.12.2026) ----------
+   Всички кутии, бутони, ленти, карти, диалози и полета — правоъгълни, без
+   заобляне. Само истинските кръгчета (брояч-точки, аватари, ✕-чета,
+   плаващият асистент) остават кръгли. */
+*, *::before, *::after { border-radius: 0 !important; }
+.cat-dot, .wav, .tf-x, .chip-x, legend .num, .files-list .remove-file,
+.inq-num, .rog-av, .erp-rl-x, .asst-fab, .pay-flag-btn, .pk3i-mark { border-radius: 50% !important; }
