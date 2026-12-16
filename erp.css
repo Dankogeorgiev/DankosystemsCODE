@@ -221,6 +221,7 @@ tr.erp-top-product:hover td { background: #d1fae5; }
 .asst-user { align-self: flex-end; background: #0f766e; color: #fff; border-bottom-right-radius: 4px; }
 .asst-assistant { align-self: flex-start; background: #f1f5f9; color: #0f172a; border-bottom-left-radius: 4px; }
 .asst-typing { opacity: .6; font-style: italic; }
+.asst-used { margin-top: 6px; font-size: 11px; color: #0f766e; border-top: 1px dashed #cbd5e1; padding-top: 4px; }
 .asst-hint { color: #64748b; font-size: 13px; line-height: 1.6; padding: 10px; }
 .asst-input-row { display: flex; gap: 6px; padding: 10px; border-top: 1px solid var(--line); }
 .asst-input-row textarea { flex: 1; resize: none; font: inherit; font-size: 14px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; }

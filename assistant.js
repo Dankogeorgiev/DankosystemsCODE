@@ -4,8 +4,17 @@
    към Claude стои в Supabase Edge функцията „assistant" — не в браузъра.
    Не показва заплати/маржове/себестойности (те са само за офиса). */
 
-let asstMsgs = [];   // [{ role:'user'|'assistant', text }]
+let asstMsgs = [];   // [{ role:'user'|'assistant', text, used? }]
 let asstBusy = false;
+// ЖИВИ СПРАВКИ (Данко, 16.12.2026): за одобрените акаунти (секретът
+// ASST_ERP_EMAILS на функцията) асистентът пита Claude С ИНСТРУМЕНТИТЕ на
+// MCP-то — 28-те справки само за четене. Пробваме за всеки админ; откаже ли
+// функцията (403), падаме тихо на стария режим и не опитваме повече.
+let asstToolsDenied = false;
+function asstToolsWanted() {
+  return !asstToolsDenied
+    && typeof MY_ACCESS !== "undefined" && MY_ACCESS && MY_ACCESS.isAdmin === true;
+}
 
 const ASST_SYSTEM = `Ти си асистентът на „СИСТЕМАТА" — вътрешният софтуер на фирма Данко Системс (металообработване). Помагаш на служителите, докато работят.
 Отговаряй кратко, ясно и на български. Ако въпросът е „как се прави нещо" — обясни стъпките в СИСТЕМАТА. Ако е за конкретни данни — ползвай раздела „Текущи данни" по-долу; ако ги нямаш там, кажи честно и посочи къде в СИСТЕМАТА се виждат.
@@ -159,14 +168,26 @@ async function asstSend() {
     const messages = asstMsgs.map(m => ({ role: m.role, content: m.text }));
     let token = cfg.SUPABASE_ANON_KEY;
     try { const { data } = await sb.auth.getSession(); if (data && data.session && data.session.access_token) token = data.session.access_token; } catch (e) {}
-    const res = await fetch(cfg.SUPABASE_URL.replace(/\/$/, "") + "/functions/v1/assistant", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "apikey": cfg.SUPABASE_ANON_KEY, "Authorization": "Bearer " + token },
-      body: JSON.stringify({ system, messages, max_tokens: 1024 }),
-    });
-    const j = await res.json().catch(() => ({}));
+    const call = async withTools => {
+      const res = await fetch(cfg.SUPABASE_URL.replace(/\/$/, "") + "/functions/v1/assistant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "apikey": cfg.SUPABASE_ANON_KEY, "Authorization": "Bearer " + token },
+        body: JSON.stringify(withTools
+          ? { system: system + "\n\nИмаш и ЖИВИ СПРАВКИ (инструментите) — за въпроси по данни ги ползвай вместо раздела „Текущи данни“; той може да е непълен.", messages, max_tokens: 2000, erp_tools: true }
+          : { system, messages, max_tokens: 1024 }),
+      });
+      const j = await res.json().catch(() => ({}));
+      return { res, j };
+    };
+    let { res, j } = await call(asstToolsWanted());
+    if (res.status === 403 && j && j.forbidden) {
+      // Акаунтът не е в списъка за живи справки — запомняме и минаваме по старому.
+      asstToolsDenied = true;
+      ({ res, j } = await call(false));
+    }
     if (!res.ok || j.error) throw new Error(j.error || ("HTTP " + res.status));
-    asstMsgs.push({ role: "assistant", text: j.text || "(празен отговор)" });
+    asstMsgs.push({ role: "assistant", text: j.text || "(празен отговор)",
+      used: Array.isArray(j.erp_tools_used) && j.erp_tools_used.length ? [...new Set(j.erp_tools_used)] : null });
   } catch (e) {
     asstMsgs.push({ role: "assistant", text: "⚠ Асистентът не отговори: " + (e.message || e) + "\n\nАко още не е настроен: трябва да се качи Edge функцията assistant в Supabase и да се зададе ANTHROPIC_API_KEY (виж ASSISTANT-SETUP.md)." });
   }
@@ -177,7 +198,7 @@ function asstRender() {
   const box = document.getElementById("asst-msgs");
   if (!box) return;
   const esc = s => (typeof escapeHtml === "function" ? escapeHtml(s) : String(s));
-  const rows = asstMsgs.map(m => `<div class="asst-msg asst-${m.role}">${esc(m.text).replace(/\n/g, "<br>")}</div>`).join("");
+  const rows = asstMsgs.map(m => `<div class="asst-msg asst-${m.role}">${esc(m.text).replace(/\n/g, "<br>")}${m.used ? `<div class="asst-used" title="Отговорът е по живи данни от Системата">📊 справки: ${esc(m.used.join(", "))}</div>` : ""}</div>`).join("");
   const typing = asstBusy ? `<div class="asst-msg asst-assistant asst-typing">пише…</div>` : "";
   box.innerHTML = (rows + typing) || `<div class="asst-hint">Здравей! 👋 Питай за работата със СИСТЕМАТА — напр.:<br>• „как да пусна поръчка в производство"<br>• „кои материали са под минимум"<br>• „как се отчита бройка в цеха"</div>`;
   box.scrollTop = box.scrollHeight;
