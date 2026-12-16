@@ -1,199 +1,157 @@
-/* Данко Системс — „Планиране на производството" (само за офиса/админ).
-   Обзор над всичко пуснато в цеховете, от два ъгъла:
-   - По поръчки: всяка поръчка с напредък, срок/товарене (петък), риск и
-     приоритет на ниво поръчка (пренася се на всичките ѝ задачи).
-   - По цехове: натовареност на всеки цех (оставащи бройки + прибл. време от
-     „Времена") — за да се вижда тясното място.
-   Ползва TASKS, tSaveTask, workshopList, priInfo/priLevel/TASK_PRIORITIES,
-   collectTimeRows, fmtSecDur, showSub, renderTasks, escapeHtml от tasks.js. */
+/* Данко Системс — „🗓 ПЛАНИРАНЕ“ (Данко, 16.12.2026): ЧЕРНОВА НА ДИЗАЙНА.
+   Отваря се от „Заявки от клиенти“ (бутонът до „⚙ Механизми“).
+   НАРОЧНО НЕ Е СВЪРЗАНО С НИЩО: подреденото стои само докато е отворена
+   Системата и НЕ се записва никъде — първо се одобрява дизайнът.
+   Устройство: 4 колони. Първата (1/4 от екрана) — клиентите с заявките
+   им в папки; другите три — седмици (с номера на седмицата отгоре).
+   Двоен клик на заявка в папката → квадратче в първата седмица.
+   Клик на квадратче го избира; клик в друга седмица го мести (работи
+   и с влачене). ✕ на квадратчето го връща при клиента. */
 
-let planTab = "orders";   // orders | shops
+let PLN_PLACED = {};          // orderId → 0 | 1 | 2 (коя седмица)
+let PLN_SEL = null;           // избраното квадратче (orderId)
+const PLN_OPEN = new Set();   // отворените клиентски папки
 
-// Стандартен срок за серийните продукти ~3 седмици; товарене само в петък.
-const PLAN_LEAD_DAYS = 21;    // до 21 дни → „пусни сега"
-const PLAN_TIGHT_DAYS = 14;   // под 14 → стегнат срок
-const PLAN_URGENT_DAYS = 7;   // под 7 → спешно
+function plnMonday(d) {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+  return x;
+}
+function plnWeekNo(d) {   // ISO номер на седмицата (както в Плана за товарене)
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  x.setDate(x.getDate() + 3 - ((x.getDay() + 6) % 7));
+  const w1 = new Date(x.getFullYear(), 0, 4);
+  return 1 + Math.round(((x - w1) / 86400000 - 3 + ((w1.getDay() + 6) % 7)) / 7);
+}
+function plnDM(d) { return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}`; }
 
-function planParseDue(due) {
-  const s = String(due || "").trim();
-  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (m) { const dt = new Date(+m[1], +m[2] - 1, +m[3]); dt.setHours(0, 0, 0, 0); return isNaN(dt.getTime()) ? null : dt; }
-  m = s.match(/(\d{1,2})[-./](\d{1,2})[-./](\d{2,4})/);
-  if (m) { let y = m[3]; if (y.length === 2) y = "20" + y; const dt = new Date(+y, +m[2] - 1, +m[1]); dt.setHours(0, 0, 0, 0); return isNaN(dt.getTime()) ? null : dt; }
-  return null;
-}
-// Последният петък на/преди датата — реалният ден на товарене.
-function planShipFriday(d) {
-  const x = new Date(d); const off = (x.getDay() - 5 + 7) % 7; x.setDate(x.getDate() - off); x.setHours(0, 0, 0, 0); return x;
-}
-function planFmtDate(d) {
-  if (!d) return "—";
-  const p = n => String(n).padStart(2, "0");
-  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()}`;
-}
-function planRisk(dueDate) {
-  if (!dueDate) return { level: 0, label: "", cls: "", days: null, ship: null };
-  const ship = planShipFriday(dueDate);
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const days = Math.round((ship - today) / 864e5);
-  if (days < 0) return { level: 4, label: "Просрочена", cls: "plan-r-over", days, ship };
-  if (days <= PLAN_URGENT_DAYS) return { level: 3, label: "Спешно", cls: "plan-r-urgent", days, ship };
-  if (days <= PLAN_TIGHT_DAYS) return { level: 2, label: "Стегнат срок", cls: "plan-r-tight", days, ship };
-  if (days <= PLAN_LEAD_DAYS) return { level: 1, label: "Пусни сега", cls: "plan-r-warn", days, ship };
-  return { level: 0, label: "В срок", cls: "plan-r-ok", days, ship };
-}
-
-// Средно време за 1 брой по операция (от отчетените времена) — за оценка на натоварването.
-function planAvgSecByOp() {
-  const rows = (typeof collectTimeRows === "function") ? collectTimeRows() : [];
-  const m = {};
-  rows.forEach(r => {
-    let pp = null;
-    if (r.tPiece && r.tPiece.sec) pp = r.tPiece.sec;
-    else if (r.tOrder && r.tOrder.sec && (Number(r.qty) || 0) > 0) pp = r.tOrder.sec / Number(r.qty);
-    if (pp == null) return;
-    const k = r.operation || "";
-    const g = m[k] || (m[k] = { sum: 0, q: 0 });
-    const q = Number(r.qty) || 1; g.sum += pp * q; g.q += q;
+async function erpPlanningView(v, onBack) {
+  v = v || erpView();
+  if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
+  const current = (erpCOList || []).filter(o => !erpCODoneish(o));
+  // Изчезнали/завършени заявки отпадат тихо от черновата.
+  Object.keys(PLN_PLACED).forEach(id => { if (!current.some(o => String(o.id) === id)) delete PLN_PLACED[id]; });
+  const byClient = new Map();
+  current.forEach(o => {
+    const c = o.clientName || "—";
+    if (!byClient.has(c)) byClient.set(c, []);
+    byClient.get(c).push(o);
   });
-  const out = {};
-  Object.keys(m).forEach(k => { if (m[k].q > 0) out[k] = m[k].sum / m[k].q; });
-  return out;
-}
+  const clients = [...byClient.entries()].sort((a, b) => a[0].localeCompare(b[0], "bg"));
+  clients.forEach(([, list]) => list.sort((a, b) => String(a.ourNo || "").localeCompare(String(b.ourNo || ""), "bg", { numeric: true })));
+  const oById = {};
+  current.forEach(o => { oById[String(o.id)] = o; });
 
-// Ключ за групиране по поръчка.
-function planOrderKey(t) {
-  const s = t.source;
-  if (s && s.sampleId) return (s.sampleType || "order") + ":" + s.sampleId;
-  return "manual:" + (t.client || "Серия");
-}
-
-// Събиране на поръчките и на натовареността по цехове.
-function planCollect() {
-  const avg = planAvgSecByOp();
-  const orders = {};
-  const shops = {};
-  (TASKS || []).forEach(t => {
-    const qty = Number(t.qty) || 0, prod = Number(t.produced) || 0;
-    const rem = Math.max(qty - prod, 0);
-    const isDone = qty > 0 && prod >= qty;
-    // --- поръчки ---
-    const k = planOrderKey(t);
-    const o = orders[k] || (orders[k] = { key: k, client: t.client || "", products: {}, due: "", dueDate: null, tasks: [], total: 0, done: 0, byShop: {} });
-    o.tasks.push(t); o.total++; if (isDone) o.done++;
-    if (t.client && !o.client) o.client = t.client;
-    if (t.product || t.code) o.products[(t.code || "") + "¦" + (t.product || "")] = { code: t.code || "", name: t.product || "" };
-    const dd = planParseDue(t.due);
-    if (dd && (!o.dueDate || dd < o.dueDate)) { o.dueDate = dd; o.due = t.due; }
-    if (!isDone && rem > 0) o.byShop[t.workshop] = (o.byShop[t.workshop] || 0) + rem;
-    // --- цехове (само чакащото) ---
-    if (!isDone) {
-      const g = shops[t.workshop] || (shops[t.workshop] = { workshop: t.workshop, tasks: 0, pieces: 0, sec: 0, hasTime: false });
-      g.tasks++; g.pieces += rem;
-      const a = avg[t.operation || ""];
-      if (a) { g.sec += rem * a; g.hasTime = true; }
-    }
+  // Трите седмици: текущата + следващите две.
+  const mon0 = plnMonday(new Date());
+  const weeks = [0, 1, 2].map(i => {
+    const from = new Date(mon0); from.setDate(from.getDate() + 7 * i);
+    const to = new Date(from); to.setDate(to.getDate() + 6);
+    return { idx: i, no: plnWeekNo(from), from, to };
   });
-  const orderList = Object.values(orders).map(o => {
-    o.priority = o.tasks.reduce((mx, t) => Math.max(mx, (typeof priLevel === "function" ? priLevel(t) : 0)), 0);
-    o.risk = planRisk(o.dueDate);
-    o.productList = Object.values(o.products);
-    return o;
-  });
-  // Сортиране: най-напред по риск, после по най-близък срок, после по приоритет.
-  orderList.sort((a, b) =>
-    (b.risk.level - a.risk.level) ||
-    ((a.risk.days == null ? 1e9 : a.risk.days) - (b.risk.days == null ? 1e9 : b.risk.days)) ||
-    (b.priority - a.priority));
-  const shopList = Object.values(shops).sort((a, b) => (b.sec - a.sec) || (b.pieces - a.pieces));
-  return { orderList, shopList };
-}
 
-/* ---------- Изглед ---------- */
-function togglePlanning() {
-  const v = document.getElementById("planning-view");
-  if (v && !v.hidden) { showSub("tasks"); renderTasks(); return; }
-  renderPlanning();
-}
-function renderPlanning() {
-  showSub("planning");
-  const v = document.getElementById("planning-view");
-  if (!v) return;
-  const { orderList, shopList } = planCollect();
-  const openOrders = orderList.filter(o => o.done < o.total);
-  const atRisk = openOrders.filter(o => o.risk.level >= 2).length;
-  const tabBtn = (t, lbl) => `<button class="btn btn-small ${planTab === t ? "btn-primary" : ""}" data-ptab="${t}">${lbl}</button>`;
+  // Взетото от стария Производствен план (Данко, 16.12.2026 — „ако видиш
+  // функционалност… въведи я и тук"): дестинацията на блокчето, статусът
+  // като цветна лентичка, срокът с ЧЕРВЕНО при просрочие и сборът на
+  // седмицата в заглавието ѝ. Само визия — нищо не се записва/пуска.
+  const plnDest = o => {
+    const raw = String(((o || {}).consignee || {}).city || "").trim();
+    return raw.replace(/^[\s\d,.\-]+/, "").replace(/[\s,]+$/, "");
+  };
+  const today = (() => { const t = new Date(); t.setHours(0, 0, 0, 0); return t; })();
+  const dueHtml = o => {
+    if (!o.deadline) return "";
+    const late = new Date(o.deadline) < today;
+    return ` · <span${late ? ` class="pln-late" title="Срокът е минал"` : ""}>срок ${erpDMY(o.deadline)}</span>`;
+  };
+  const totOf = o => (o.lines || []).reduce((s, l) => s + (erpToNum(l.qty) || 0), 0);
+  const cardHtml = o => {
+    const items = (o.lines || []).filter(l => (erpToNum(l.qty) || 0) > 0);
+    const lis = items.slice(0, 3).map(l =>
+      `<div class="pln-line">${escapeHtml(String(l.name || l.code || "—"))} <b>× ${erpNum(erpToNum(l.qty) || 0)}</b></div>`).join("")
+      + (items.length > 3 ? `<div class="pln-line erp-muted">+ още ${items.length - 3} продукта…</div>` : "");
+    const dest = plnDest(o);
+    return `<div class="pln-card${PLN_SEL === String(o.id) ? " pln-sel" : ""}" data-card="${escapeAttr(String(o.id))}" draggable="true" title="Клик = избери, после клик в друга седмица я мести. Може и с влачене.">
+      <button type="button" class="pln-x" data-unplace="${escapeAttr(String(o.id))}" title="Махни от плана (връща се при клиента)">✕</button>
+      <div class="pln-cl">№${escapeHtml(String(o.ourNo || "—"))} · ${escapeHtml(o.clientName || "—")}</div>
+      ${dest || o.status ? `<div class="pln-sub">${dest ? `🗺 ${escapeHtml(dest)}` : ""}${o.status ? `<span class="pln-badge pln-st-${o.status === "в производство" ? "prod" : "new"}">${escapeHtml(o.status)}</span>` : ""}</div>` : ""}
+      ${lis || `<div class="pln-line erp-muted">няма редове</div>`}
+      <div class="pln-tot">общо <b>${erpNum(totOf(o))}</b> бр.${dueHtml(o)}</div>
+    </div>`;
+  };
 
   v.innerHTML = `
-    <div class="workers-head"><h3>📅 Планиране на производството</h3>
-      <button id="plan-back" class="btn btn-small">← Назад</button></div>
-    <div class="plan-summary">${openOrders.length} активни поръчки · <b class="${atRisk ? "plan-warn" : ""}">${atRisk} с рисков срок</b> · ${shopList.length} цеха с работа</div>
-    <div class="pr-row" style="margin:8px 0">${tabBtn("orders", "📋 По поръчки")}${tabBtn("shops", "🏭 По цехове")}</div>
-    <div id="plan-out"></div>`;
+    <div class="erp-toolbar">
+      <button class="btn btn-small" id="pln-back">← Назад</button>
+      <span class="erp-count">🗓 Планиране</span>
+      <span class="erp-muted" style="font-size:12.5px">чернова на дизайна — НИЩО не се записва още</span>
+      <span class="spacer"></span>
+      <span class="erp-count"><b>${Object.keys(PLN_PLACED).length}</b> заявки в плана</span>
+    </div>
+    <p class="hint" style="margin:4px 0 8px">Цъкни папка на клиент → излизат заявките му. ДВОЕН клик на заявка → квадратче в първата седмица. Клик на квадратче го избира, клик в друга седмица го мести (може и с влачене); ✕ го връща при клиента.</p>
+    <div class="pln-grid">
+      <div class="pln-folders">
+        <div class="pln-head">📁 Клиенти и заявки</div>
+        ${clients.map(([c, list]) => `
+          <div class="pln-folder" data-folder="${escapeAttr(c)}">${PLN_OPEN.has(c) ? "📂" : "📁"} ${escapeHtml(c)} <span class="erp-muted">(${list.length})</span></div>
+          ${PLN_OPEN.has(c) ? list.map(o => {
+            const placed = PLN_PLACED[String(o.id)] != null;
+            return `<div class="pln-order${placed ? " pln-placed" : ""}" data-order="${escapeAttr(String(o.id))}" draggable="true" title="${placed ? "Вече е в плана" : "Двоен клик → в първата седмица (или завлечи в седмица)"}">📋 №${escapeHtml(String(o.ourNo || "—"))}${o.deadline ? ` · срок ${erpDMY(o.deadline)}` : ""}${placed ? " · 🗓 в плана" : ""}</div>`;
+          }).join("") : ""}`).join("") || `<p class="report-empty">Няма незавършени заявки.</p>`}
+      </div>
+      ${weeks.map(w => {
+        const ids = Object.entries(PLN_PLACED).filter(([, wi]) => wi === w.idx).map(([id]) => id).filter(id => oById[id]);
+        const wTot = ids.reduce((s, id) => s + totOf(oById[id]), 0);
+        return `
+      <div class="pln-week" data-week="${w.idx}">
+        <div class="pln-week-head">Седмица ${w.no}<span>${plnDM(w.from)} – ${plnDM(w.to)}</span>
+          <span class="pln-wsum">${ids.length ? `${ids.length} ${ids.length === 1 ? "заявка" : "заявки"} · <b>${erpNum(wTot)}</b> бр.` : "празна"}</span></div>
+        ${ids.map(id => cardHtml(oById[id])).join("") || `<div class="pln-empty">пусни заявка тук</div>`}
+      </div>`; }).join("")}
+    </div>`;
 
-  v.querySelector("#plan-back").addEventListener("click", () => { showSub("tasks"); renderTasks(); });
-  v.querySelectorAll("[data-ptab]").forEach(b => b.addEventListener("click", () => { planTab = b.dataset.ptab; renderPlanning(); }));
-
-  if (planTab === "orders") planRenderOrders(orderList);
-  else planRenderShops(shopList);
-}
-
-function planRenderOrders(orderList) {
-  const out = document.getElementById("plan-out");
-  const rows = orderList.map(o => {
-    const pi = (typeof priInfo === "function") ? priInfo({ priority: o.priority }) : { icon: "☆", cls: "" };
-    const pct = o.total ? Math.round(o.done / o.total * 100) : 0;
-    const prods = o.productList.slice(0, 3).map(p => escapeHtml((p.code ? p.code + " " : "") + p.name)).join("<br>") + (o.productList.length > 3 ? `<br><span class="muted">+${o.productList.length - 3} още</span>` : "");
-    const shopChips = Object.entries(o.byShop).sort((a, b) => b[1] - a[1]).map(([w, n]) => `<span class="plan-chip">${escapeHtml(w)} <b>${n}</b></span>`).join(" ") || '<span class="muted">— готово —</span>';
-    const shipTxt = o.risk.ship ? `${planFmtDate(o.risk.ship)}${o.risk.days != null ? ` <span class="muted">(${o.risk.days >= 0 ? "след " + o.risk.days + " дни" : "преди " + (-o.risk.days) + " дни"})</span>` : ""}` : "—";
-    const riskBadge = o.risk.label ? `<span class="plan-risk ${o.risk.cls}">${o.risk.label}</span>` : "—";
-    return `<tr class="${o.done >= o.total ? "plan-done" : ""}">
-      <td data-label="Приоритет"><button class="btn-plan-prio ${pi.cls}" data-prio="${escapeAttr(o.key)}" title="Приоритет на цялата поръчка">${pi.icon}</button></td>
-      <td data-label="Клиент">${o.client ? escapeHtml(o.client) : '<span class="serie">СЕРИЯ</span>'}</td>
-      <td data-label="Продукти">${prods || "—"}</td>
-      <td data-label="Срок">${planFmtDate(o.dueDate)}</td>
-      <td data-label="Товарене (петък)">${shipTxt}</td>
-      <td data-label="Риск">${riskBadge}</td>
-      <td data-label="Напредък"><div class="plan-prog"><span style="width:${pct}%"></span></div><span class="muted">${o.done}/${o.total} (${pct}%)</span></td>
-      <td data-label="Цехове">${shopChips}</td>
-    </tr>`;
-  }).join("") || `<tr><td colspan="8" class="report-empty">Няма пуснати поръчки в производство.</td></tr>`;
-
-  out.innerHTML = `<table class="report-table erp-table plan-table">
-    <thead><tr><th>Пр.</th><th>Клиент</th><th>Продукти</th><th>Срок</th><th>Товарене (петък)</th><th>Риск</th><th>Напредък</th><th>По цехове (остатък)</th></tr></thead>
-    <tbody>${rows}</tbody></table>
-    <p class="hint">Срокът се смята спрямо деня на товарене (петък). До ${PLAN_LEAD_DAYS} дни → „пусни сега"; под ${PLAN_TIGHT_DAYS} → стегнат; под ${PLAN_URGENT_DAYS} → спешно.</p>`;
-
-  const { orderList: fresh } = planCollect();
-  const byKey = {}; fresh.forEach(o => byKey[o.key] = o);
-  out.querySelectorAll("[data-prio]").forEach(b => b.addEventListener("click", () => planCyclePriority(byKey[b.dataset.prio])));
-}
-
-async function planCyclePriority(order) {
-  if (!order || !order.tasks) return;
-  const next = ((order.priority || 0) + 1) % 3;   // Нормален → Висок → Спешно → …
-  for (const t of order.tasks) { t.priority = next; if (typeof tSaveTask === "function") await tSaveTask(t); }
-  renderPlanning();
-}
-
-function planRenderShops(shopList) {
-  const out = document.getElementById("plan-out");
-  const maxSec = Math.max(1, ...shopList.map(s => s.sec));
-  const maxPc = Math.max(1, ...shopList.map(s => s.pieces));
-  const rows = shopList.map((s, i) => {
-    const w = s.hasTime ? Math.round(s.sec / maxSec * 100) : Math.round(s.pieces / maxPc * 100);
-    const timeTxt = s.hasTime ? (typeof fmtSecDur === "function" ? fmtSecDur({ sec: Math.round(s.sec) }) : Math.round(s.sec / 60) + " мин") : '<span class="muted">няма данни</span>';
-    return `<tr>
-      <td data-label="Цех"><b>${escapeHtml(s.workshop)}</b>${i === 0 && s.sec > 0 ? ' <span class="plan-risk plan-r-tight">тясно място</span>' : ""}</td>
-      <td class="num" data-label="Чакащи задачи">${s.tasks}</td>
-      <td class="num" data-label="Оставащи бройки">${s.pieces}</td>
-      <td data-label="Прибл. време">${timeTxt}</td>
-      <td data-label="Натовареност"><div class="plan-load"><span class="${s.hasTime ? "" : "nodata"}" style="width:${w}%"></span></div></td>
-    </tr>`;
-  }).join("") || `<tr><td colspan="5" class="report-empty">Няма чакаща работа в цеховете.</td></tr>`;
-
-  out.innerHTML = `<table class="report-table erp-table plan-table">
-    <thead><tr><th>Цех</th><th class="num">Чакащи задачи</th><th class="num">Оставащи бройки</th><th>Прибл. време</th><th>Натовареност</th></tr></thead>
-    <tbody>${rows}</tbody></table>
-    <p class="hint">Времето е приблизително — от средните времена за операциите в „Времена". Цеховете са подредени по натовареност (най-натовареният отгоре).</p>`;
+  const rr = () => erpPlanningView(v, onBack);
+  v.querySelector("#pln-back").addEventListener("click", () => (typeof onBack === "function" ? onBack() : erpRenderCustomerOrders()));
+  v.querySelectorAll("[data-folder]").forEach(el => el.addEventListener("click", () => {
+    const c = el.dataset.folder;
+    if (PLN_OPEN.has(c)) PLN_OPEN.delete(c); else PLN_OPEN.add(c);
+    rr();
+  }));
+  v.querySelectorAll("[data-order]").forEach(el => {
+    el.addEventListener("dblclick", () => {
+      const id = el.dataset.order;
+      if (PLN_PLACED[id] == null) { PLN_PLACED[id] = 0; rr(); }
+    });
+    el.addEventListener("dragstart", ev => ev.dataTransfer.setData("text/plain", el.dataset.order));
+  });
+  v.querySelectorAll("[data-card]").forEach(el => {
+    el.addEventListener("click", ev => {
+      if (ev.target.closest("[data-unplace]")) return;
+      PLN_SEL = PLN_SEL === el.dataset.card ? null : el.dataset.card;
+      rr();
+    });
+    el.addEventListener("dragstart", ev => ev.dataTransfer.setData("text/plain", el.dataset.card));
+  });
+  v.querySelectorAll("[data-unplace]").forEach(el => el.addEventListener("click", ev => {
+    ev.stopPropagation();
+    delete PLN_PLACED[el.dataset.unplace];
+    if (PLN_SEL === el.dataset.unplace) PLN_SEL = null;
+    rr();
+  }));
+  v.querySelectorAll("[data-week]").forEach(col => {
+    const wi = Number(col.dataset.week);
+    col.addEventListener("click", ev => {
+      if (ev.target.closest("[data-card]")) return;   // кликът по квадратче е избор
+      if (PLN_SEL != null) { PLN_PLACED[PLN_SEL] = wi; PLN_SEL = null; rr(); }
+    });
+    col.addEventListener("dragover", ev => { ev.preventDefault(); col.classList.add("pln-over"); });
+    col.addEventListener("dragleave", () => col.classList.remove("pln-over"));
+    col.addEventListener("drop", ev => {
+      ev.preventDefault();
+      const id = ev.dataTransfer.getData("text/plain");
+      if (id && oById[id]) { PLN_PLACED[id] = wi; PLN_SEL = null; rr(); }
+    });
+  });
 }

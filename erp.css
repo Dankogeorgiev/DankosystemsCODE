@@ -1054,3 +1054,39 @@ button.co-mob-card:active { background: #eff6ff; }
   .corep-meta { float: none; display: block; margin: 2px 0 0; }
   .corep-table .corep-ind, .corep-table .corep-sub td { padding-left: 14px; }
 }
+
+/* „🗓 Планиране" (чернова): 1-ва колона папките на клиентите (1/4 от
+   екрана), после 3 колони-седмици с квадратчетата-заявки. */
+.pln-grid { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 10px; align-items: start; }
+.pln-folders, .pln-week { background: var(--panel, #fff); border: 1px solid var(--line, #e2e8f0); border-radius: 12px; padding: 8px; min-height: 420px; box-shadow: var(--shadow, none); }
+.pln-head { font-weight: 800; font-size: 13.5px; padding: 4px 6px 8px; border-bottom: 1px solid #e2e8f0; margin-bottom: 6px; }
+.pln-week-head { font-weight: 800; text-align: center; padding: 4px 6px 8px; border-bottom: 1px solid #e2e8f0; margin-bottom: 6px; }
+.pln-week-head span { display: block; font-weight: 600; font-size: 12px; color: #64748b; }
+.pln-folder { padding: 7px 8px; border-radius: 8px; cursor: pointer; font-weight: 700; font-size: 13.5px; user-select: none; }
+.pln-folder:hover { background: #f1f5f9; }
+.pln-order { padding: 6px 8px 6px 24px; border-radius: 8px; cursor: pointer; font-size: 13px; user-select: none; }
+.pln-order:hover { background: #eef2ff; }
+.pln-order.pln-placed { opacity: .55; }
+.pln-card { position: relative; border: 1px solid #c7d2fe; background: #eef2ff; border-radius: 10px; padding: 8px 26px 8px 10px; margin: 8px 0; cursor: pointer; font-size: 12.5px; }
+.pln-card:hover { border-color: #818cf8; }
+.pln-card.pln-sel { outline: 3px solid #2563eb; outline-offset: 1px; }
+.pln-cl { font-weight: 800; font-size: 13px; margin-bottom: 4px; }
+.pln-line { line-height: 1.35; }
+.pln-tot { margin-top: 5px; color: #475569; border-top: 1px dashed #c7d2fe; padding-top: 4px; }
+.pln-x { position: absolute; top: 3px; right: 4px; border: none; background: none; cursor: pointer; color: #94a3b8; font-size: 14px; padding: 2px 4px; }
+.pln-x:hover { color: #b91c1c; }
+.pln-week.pln-over { background: #f0f9ff; border-color: #38bdf8; }
+.pln-empty { color: #94a3b8; font-size: 12.5px; text-align: center; padding: 26px 6px; border: 1px dashed #e2e8f0; border-radius: 10px; margin-top: 6px; }
+@media (max-width: 760px) {
+  .pln-grid { grid-template-columns: 1fr; }
+  .pln-folders, .pln-week { min-height: auto; }
+}
+
+/* Планиране: взетото от стария Производствен план — дестинация, статус,
+   просрочен срок, сбор на седмицата. */
+.pln-sub { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; color: #475569; }
+.pln-badge { font-size: 11px; font-weight: 700; border-radius: 999px; padding: 1px 8px; }
+.pln-st-prod { background: #fef9c3; color: #854d0e; }
+.pln-st-new { background: #e0f2fe; color: #075985; }
+.pln-late { color: #b91c1c; font-weight: 700; }
+.pln-wsum { display: block; font-weight: 700; font-size: 12px; color: #334155; margin-top: 2px; }
