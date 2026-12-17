@@ -299,6 +299,8 @@ function erpPLRenderGrid() {
       <input type="search" id="pl-q" placeholder="търси в листата… (Enter)" value="${escapeAttr(PL_TERM)}" autocomplete="off" />
       <button class="btn btn-small" id="pl-add">+ Добави продукт</button>
       <span class="erp-count">${all.length} продукта за <b>${escapeHtml(PL_CLIENT.company || "")}</b></span>
+      <button class="btn btn-small" id="pl-passport" title="Паспорт на клиента — обобщение, контакти и рекламации (същият като в Клиенти/Доставчици)">🧭 Паспорт</button>
+      <button class="btn btn-small" id="pl-history" title="Изпълнените (минали) заявки на този клиент — отваря се в екрана, с „← Назад“">📜 Минали заявки</button>
       <span class="spacer"></span>
       <button class="btn btn-small" id="pl-export">⤓ Excel</button>
       <label class="btn btn-small" for="pl-import">⤴ Импортирай</label>
@@ -378,6 +380,56 @@ function erpPLRenderGrid() {
   });
   const expNew = host.querySelector("#pl-export-new");
   if (expNew) expNew.addEventListener("click", erpPLExportNewPrices);
+  // 🧭 Паспорт на клиента (формата от Клиенти/Доставчици) + 📜 минали заявки.
+  const pass = host.querySelector("#pl-passport");
+  if (pass) pass.addEventListener("click", () => {
+    erpPLCollect();
+    if (typeof cliForm === "function") cliForm(PL_CLIENT.company || "");
+    else alert("Паспортът не е зареден — отвори го от таба Клиенти/Доставчици.");
+  });
+  const hist = host.querySelector("#pl-history");
+  if (hist) hist.addEventListener("click", () => { erpPLCollect(); erpPLHistoryView(); });
+}
+
+/* ---------- 📜 Минали заявки на клиента (Данко, 17.12.2026) ----------
+   Справка В ЕКРАНА на Ценови листи (без изскачащ прозорец): изпълнените
+   заявки на избрания клиент, с „← Назад" към листата. Редакциите по
+   листата не се губят — пазят се в паметта (erpPLCollect преди отваряне). */
+async function erpPLHistoryView() {
+  const host = document.getElementById("pl-body");
+  if (!host || !PL_CLIENT) return;
+  host.innerHTML = `<p class="erp-muted">Зареждане на заявките…</p>`;
+  try { if ((typeof erpCOList === "undefined" || !erpCOList) && typeof erpLoadCustomerOrders === "function") await erpLoadCustomerOrders(); } catch (e) {}
+  const cn = String(PL_CLIENT.company || "").trim().toLowerCase();
+  const doneish = o => (typeof erpCODoneish === "function") ? erpCODoneish(o) : ((o.status || "") === "завършена");
+  const done = (((typeof erpCOList !== "undefined" && erpCOList) || [])
+    .filter(o => String(o.clientName || "").trim().toLowerCase() === cn && doneish(o)))
+    .sort((a, b) => String(b.closedAt || b.date || "").localeCompare(String(a.closedAt || a.date || "")));
+  const dmy = d => (typeof erpDMY === "function" && d) ? erpDMY(d) : (d || "—");
+  host.innerHTML = `
+    <div class="erp-toolbar">
+      <button class="btn btn-small" id="pl-hist-back">← Назад към листата</button>
+      <span class="erp-count">📜 ${done.length} изпълнени заявки на <b>${escapeHtml(PL_CLIENT.company || "")}</b></span>
+    </div>
+    <table class="report-table erp-table">
+      <thead><tr><th>Наш №</th><th>Клиентски №</th><th>Получена</th><th>Приключена</th><th>Продукти</th><th></th></tr></thead>
+      <tbody>${done.map(o => `
+        <tr>
+          <td data-label="Наш №"><b>${escapeHtml(o.ourNo || "—")}</b></td>
+          <td data-label="Клиентски №">${escapeHtml(o.clientNo || "—")}</td>
+          <td data-label="Получена">${dmy(o.date)}</td>
+          <td data-label="Приключена">${dmy((o.closedAt || "").slice(0, 10) || o.date)}</td>
+          <td data-label="Продукти">${(o.lines || []).filter(l => (erpToNum(l.qty) || 0) > 0).map(l => {
+            const q = erpToNum(l.qty) || 0, dl = Math.min(Math.max(0, Number(l.delivered) || 0), q);
+            return `<div><b>${escapeHtml(l.code || "")}</b> ${escapeHtml(l.name || "")} — ${dl < q ? `доставени ${erpNum(dl)} от ${erpNum(q)}` : erpNum(q)} бр.</div>`;
+          }).join("") || `<span class="erp-muted">няма редове</span>`}</td>
+          <td class="erp-row-actions"><button class="btn btn-small" data-open="${escapeAttr(o.id)}">Отвори →</button></td>
+        </tr>`).join("") || `<tr><td colspan="6" class="report-empty">Този клиент още няма изпълнени заявки.</td></tr>`}
+      </tbody>
+    </table>
+    <p class="hint">Тук са заявките, които са приключени или изцяло доставени. „Отвори →" показва самата заявка в таба Заявки от клиенти.</p>`;
+  host.querySelector("#pl-hist-back").addEventListener("click", () => erpPLRenderGrid());
+  host.querySelectorAll("[data-open]").forEach(b => b.addEventListener("click", () => { if (typeof erpOpenCO === "function") erpOpenCO(b.dataset.open); }));
 }
 
 /* Файлът за клиента: код, продукт (клиентското име, ако има), сегашна и
