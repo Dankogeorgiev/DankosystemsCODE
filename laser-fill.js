@@ -1,17 +1,30 @@
-/* Данко Системс — „ПЪЛНЕЖ" (Лазери).
+/* Данко Системс — „ПЪЛНЕЖ" (Лазери/Преси).
    Лазерджиите отбелязват единичните бройки, с които допълват листовете
-   (мостри, рязано за нас). Пише се: код (ако го знаят), дебелина на материала,
-   наименование, брой, дата, служител. После админ слага/поправя кода на детайла
-   и с „Заприходи" бройката влиза в Склад Детайли като готов детайл, а
-   ламарината се изписва от склад Материали по рецептата на детайла.
+   (мостри, рязано за нас): код (ако го знаят), дебелина на материала,
+   наименование, брой, дата, служител.
+   ОТ 17.12.2026 (по Данко) записите са САМО ИНФОРМАТИВНИ — не влизат в
+   склада и НЕ пускат производство по веригата. Действия по редовете има
+   само админът (Данко): 📥 Заприходи — САМО детайл, чиято последна операция
+   е на лазера/пресата (влиза в Склад Детайли + изписва ламарината);
+   изтриване на ред/избрани; „🗑 Изтрий всички чакащи" със снимка
+   laser_fill_backup + „↩ Върни". Детайл с още операции се отчита в
+   Цеховете по заявката — НЕ оттук.
    Пази се в app_config id="laser_fill": { list:[...] }. Ползва erpDialog,
    ERP (продукти/рецепти), product_movements + stock_movements. */
 
 let LFILL = null;
 
+/* Зарежда списъка. Връща true при успех; при грешка LFILL = [] и false —
+   опасните записващи операции проверяват резултата, за да не презапишат
+   базата с празен списък. */
 async function lfillLoad() {
-  try { const { data } = await sb.from("app_config").select("data").eq("id", "laser_fill").maybeSingle(); LFILL = (data && data.data && data.data.list) || []; }
-  catch (e) { LFILL = []; }
+  try {
+    const { data, error } = await sb.from("app_config").select("data").eq("id", "laser_fill").maybeSingle();
+    if (error) throw error;
+    LFILL = (data && data.data && data.data.list) || [];
+    return true;
+  }
+  catch (e) { LFILL = []; return false; }
 }
 async function lfillSave() {
   const { error } = await sb.from("app_config").upsert({ id: "laser_fill", data: { list: LFILL || [] }, updated_at: new Date().toISOString() });
@@ -57,13 +70,20 @@ async function openLaserFill() {
   </select>`;
 
   const isHandled = r => r.status === "заприходен" || r.status === "в цех";
-  // 🗑 Масовото изтриване е САМО за Данко (по негово искане, 14.12.2026).
+  // Действията по редовете са САМО за Данко (по негово искане, 17.12.2026):
+  // за всички останали записите са чисто информативни.
   const isDanko = ((typeof MY_ACCESS !== "undefined" && MY_ACCESS && MY_ACCESS.email) || "").toLowerCase() === "dankog@gmail.com";
+  // Има ли снимка от „🗑 Изтрий всички чакащи“ — за бутона „↩ Върни“.
+  let purgeBk = false;
+  if (isDanko) {
+    try { const r = await sb.from("app_config").select("data").eq("id", "laser_fill_backup").maybeSingle(); purgeBk = !!(r && r.data && r.data.data && (r.data.data.rows || []).length); }
+    catch (e) {}
+  }
   const pending = (LFILL || []).filter(r => !isHandled(r)).sort((a, b) => String(b.date || "").localeCompare(a.date || ""));
   const posted = (LFILL || []).filter(isHandled).sort((a, b) => String(b.postedAt || "").localeCompare(a.postedAt || "")).slice(0, 30);
 
   const pendRow = r => `<tr data-id="${r.id}">
-    <td>${isAdmin ? `<input type="checkbox" class="lf-sel" data-id="${r.id}" title="Избери реда — за обединяване на един и същ детайл или за масово изтриване" /> ` : ""}${lfillFmt(r.date)}</td>
+    <td>${isDanko ? `<input type="checkbox" class="lf-sel" data-id="${r.id}" title="Избери реда — за обединяване на един и същ детайл или за масово изтриване" /> ` : ""}${lfillFmt(r.date)}</td>
     <td>${escapeHtml(r.workshop || "Лазери")}</td>
     <td>${isAdmin ? `<input type="text" class="lf-client" data-id="${r.id}" value="${escapeAttr(r.client || "")}" list="lf-clients" style="width:105px" placeholder="клиент…" title="За кого е рязано — стеснява подсказките за кода" />` : escapeHtml(r.client || "")}</td>
     <td>${isAdmin ? `<input type="text" class="lf-code" data-id="${r.id}" value="${escapeAttr(r.code || "")}" list="lf-codes" style="width:110px" placeholder="код…" /><button type="button" class="btn btn-small lf-ai" data-id="${r.id}" title="🔍 Намери код с AI — по описание и/или снимка на детайла">🤖</button><div class="lf-sugg-slot" data-id="${r.id}"></div>` : `<b>${escapeHtml(r.code || "—")}</b>`}</td>
@@ -72,15 +92,14 @@ async function openLaserFill() {
     <td class="num"><b>${erpNum(r.qty)}</b></td>
     <td>${escapeHtml(r.worker || "")}</td>
     <td class="erp-row-actions">
-      ${isAdmin ? (function () {
+      ${isDanko ? (function () {
         const nx = lfillNextOps(r);
         if (nx && nx.remaining.length) {
-          const first = nx.remaining[0];
-          return `<button class="btn btn-small btn-primary" data-post="${r.id}" title="Детайлът има още ${nx.remaining.length} операции. Пуска се по веригата от „${escapeAttr(first.operation || "")}" (цех ${escapeAttr(first.workshop || "")}); нарязването се отчита като готово.">🏭 Пусни в цеха (${nx.remaining.length} оп.)</button>`;
+          return `<span class="erp-muted" title="Детайлът има още ${nx.remaining.length} ${nx.remaining.length === 1 ? "операция" : "операции"} след рязането — отчита се в Цеховете по заявката/поръчката, НЕ от Пълнежа. Редът тук е само запис.">⛔ още ${nx.remaining.length} оп.</span>`;
         }
         return `<button class="btn btn-small btn-primary" data-post="${r.id}" title="Последна операция — заприходява като готов детайл в Склад Детайли и изписва ламарината по рецептата">📥 Заприходи</button>`;
-      })() : '<span class="erp-muted">чака код</span>'}
-      ${isAdmin ? `<button class="btn btn-small btn-danger" data-del="${r.id}">×</button>` : ""}
+      })() : '<span class="erp-muted" title="Записът е само информативен — не влиза в склада и не пуска производство">ℹ запис</span>'}
+      ${isDanko ? `<button class="btn btn-small btn-danger" data-del="${r.id}">×</button>` : ""}
     </td></tr>`;
 
   const newRow = i => `<tr class="lf-new">
@@ -96,14 +115,13 @@ async function openLaserFill() {
   const { wrap, close } = erpDialog(`
     <h3>🔥 ПЪЛНЕЖ — единични бройки от листовете (мостри / рязано за нас)</h3>
     <p class="hint" style="margin:0 0 8px">${isAdmin
-      ? "Сложи КОД на чакащия ред. Ако детайлът има още операции — бутонът пуска бройката ПО ВЕРИГАТА от следващия цех (нарязването се отчита като готово). Ако лазерът е последната му операция — заприходява направо в Склад Детайли. Ламарината се изписва и в двата случая."
-      : "Попълни каквото знаеш — кодът може да остане празен, офисът ще го сложи. Всяка бройка после се заприходява като готов детайл."}</p>
+      ? "Редовете тук са САМО ИНФОРМАТИВНИ — записът не влиза в склада и НЕ пуска производство. Детайл с още операции се отчита в Цеховете по заявката/поръчката. Кодът и клиентът могат да се слагат/поправят (пази се и помага на подсказките). Действия по редовете (📥 заприходяване — само детайл, който ПРИКЛЮЧВА на лазера/пресата; изтриване) има само админът."
+      : "Попълни каквото знаеш — кодът може да остане празен, офисът ще го сложи. Записът е САМО ЗА ИНФОРМАЦИЯ — бройките не влизат в склада оттук; детайлите по заявки се отчитат в Цеховете."}</p>
     <div class="lf-scroll">
-    ${pending.length > LFILL_ALARM_OVER ? `<div class="lf-warn">🚨 Натрупали са се <b>${pending.length}</b> реда за заприходяване (${erpNum(pending.reduce((a, r) => a + (Number(r.qty) || 0), 0))} бр.). Докато не се заприходят, тази стока я няма в Склад детайли.</div>` : ""}
-    <h4 class="erp-group-head">⏳ Чакащи заприходяване (${pending.length})${isAdmin && pending.length > 1 ? ` <button class="btn btn-small" id="lf-merge" title="Маркирай с отметките редовете, които са ЕДИН И СЪЩ детайл (напр. рязан в различни дни) — стават един ред със сборната бройка, който заприходяваш с един клик">🔗 Обедини избраните</button>` : ""}${isDanko && pending.length ? ` <button class="btn btn-small btn-danger" id="lf-del-sel" title="Маркирай с отметките редовете и ги изтрий НАВЕДНЪЖ — изчезват от списъка, БЕЗ да влизат в Склад детайли и без да се изписва материал">🗑 Изтрий избраните</button>` : ""}</h4>
+    <h4 class="erp-group-head">⏳ Записани редове (${pending.length})${isDanko && pending.length > 1 ? ` <button class="btn btn-small" id="lf-merge" title="Маркирай с отметките редовете, които са ЕДИН И СЪЩ детайл (напр. рязан в различни дни) — стават един ред със сборната бройка">🔗 Обедини избраните</button>` : ""}${isDanko && pending.length ? ` <button class="btn btn-small btn-danger" id="lf-del-sel" title="Маркирай с отметките редовете и ги изтрий НАВЕДНЪЖ — изчезват от списъка, БЕЗ да влизат в Склад детайли и без да се изписва материал">🗑 Изтрий избраните</button> <button class="btn btn-small btn-danger" id="lf-del-all" title="Изтрива ВСИЧКИ чакащи редове наведнъж. Преди изтриването се пази снимка — връща се с „↩ Върни изтритите“">🗑 Изтрий ВСИЧКИ чакащи</button>` : ""}${purgeBk ? ` <button class="btn btn-small" id="lf-undo-del" title="Връща редовете от последното „Изтрий ВСИЧКИ чакащи“ по снимката">↩ Върни изтритите</button>` : ""}</h4>
     ${pending.length ? `<table class="report-table erp-table"><thead><tr><th>Дата</th><th>Цех</th><th>Клиент</th><th>Код</th><th>Дебелина</th><th>Наименование</th><th class="num">Брой</th><th>Служител</th><th></th></tr></thead>
       <tbody id="lf-pending">${pending.map(pendRow).join("")}</tbody></table>`
-      : `<p class="hint">Няма чакащи редове. ${isAdmin ? "Когато лазерджиите запишат пълнеж, редовете излизат тук — слагаш код и заприходяваш." : "Попълни долу и натисни Запази."}</p>`}
+      : `<p class="hint">Няма записани редове. ${isAdmin ? "Когато лазерджиите запишат пълнеж, редовете излизат тук — информативно." : "Попълни долу и натисни Запази."}</p>`}
     <h4 class="erp-group-head">➕ Нови редове</h4>
     <table class="report-table erp-table"><thead><tr><th>Дата</th><th>Клиент</th><th>Код</th><th>Дебелина м-л</th><th>Наименование</th><th class="num">Брой</th><th>Служител</th><th></th></tr></thead>
       <tbody id="lf-new"></tbody></table>
@@ -197,7 +215,7 @@ async function openLaserFill() {
     if (!rows.length) { alert("Попълни поне един ред (наименование/код + брой)."); return; }
     await lfillLoad();
     rows.forEach(r => { r.id = lfillNextId(); LFILL.push(r); });
-    if (await lfillSave()) { close(); try { await lfillAlarmRefresh(true); } catch (e) {} alert(`✅ Записани ${rows.length} реда. Офисът ще ги заприходи.`); }
+    if (await lfillSave()) { close(); try { await lfillAlarmRefresh(true); } catch (e) {} alert(`✅ Записани ${rows.length} реда.`); }
   });
 
   if (!isAdmin) return;
@@ -251,6 +269,16 @@ async function openLaserFill() {
     const delIds = rowsSel.map(r => Number(r.id));
     LFILL = (LFILL || []).filter(r => !delIds.includes(Number(r.id)));
     if (await lfillSave()) { try { await lfillAlarmRefresh(true); } catch (e) {} close(); openLaserFill(); }
+  });
+  // 🗑 Изтриване на ВСИЧКИ чакащи (САМО Данко) — МАСОВ ЗАПИС: снимка
+  // laser_fill_backup ПРЕДИ изтриването + „↩ Върни изтритите“.
+  const delAllBtn = wrap.querySelector("#lf-del-all");
+  if (delAllBtn) delAllBtn.addEventListener("click", async () => {
+    if (await lfillPurgePending()) { close(); openLaserFill(); }
+  });
+  const undoDelBtn = wrap.querySelector("#lf-undo-del");
+  if (undoDelBtn) undoDelBtn.addEventListener("click", async () => {
+    if (await lfillPurgeUndo()) { close(); openLaserFill(); }
   });
   // Админ: код + заприходяване + изтриване.
   wrap.querySelectorAll(".lf-code").forEach(inp => inp.addEventListener("change", async () => {
@@ -383,8 +411,14 @@ async function lfillPost(r, done) {
   if (!(qty > 0)) { alert("Невалиден брой."); return; }
 
   const nx = lfillNextOps(r);
-  // Има ли още операции след тази на лазера/пресата?
-  if (nx && nx.remaining.length) { await lfillToFlow(r, p, qty, nx, done); return; }
+  // Детайл с ОЩЕ операции НЕ се пуска от Пълнежа (Данко, 17.12.2026) —
+  // отчита се в Цеховете по заявката/поръчката; записът тук е само информация.
+  if (nx && nx.remaining.length) {
+    alert(`⛔ „${p.code}“ има още ${nx.remaining.length} ${nx.remaining.length === 1 ? "операция" : "операции"} след рязането:\n`
+      + nx.remaining.map(st => `• ${st.operation || "?"} → ${st.workshop || "?"}`).join("\n")
+      + `\n\nОт Пълнежа НЕ се пуска производство — детайлът се отчита в Цеховете по заявката/поръчката.\nРедът тук е само запис; може само да се изтрие.`);
+    return;
+  }
 
   // Последна (или единствена) операция → готовият детайл влиза в склада.
   const needTxt = lfillNeedsText(p, qty);
@@ -410,91 +444,78 @@ async function lfillPost(r, done) {
   if (done) done();
 }
 
-/* ПЪЛНЕЖ → ВЕРИГАТА. Детайлът е само НАРЯЗАН — има още операции. Пуска се
-   производство за склад по рецептата му, а вече свършените стъпки (тази на
-   лазера/пресата и всичко преди нея) се отчитат веднага като готови. Така
-   детайлът тръгва от следващия цех, а в Склад детайли влиза чак когато
-   мине докрай — както всеки друг детайл. */
-async function lfillToFlow(r, p, qty, nx, done) {
-  const first = nx.remaining[0] || {};
-  const doneOps = nx.own.slice(0, nx.doneIdx + 1);
-  const needTxt = lfillNeedsText(p, qty);
-  const msg = `„${p.code} ${p.name}" — ${qty} бр. от ПЪЛНЕЖ (${lfillFmt(r.date)}, ${r.worker || ""}).\n\n`
-    + `Детайлът НЕ е готов — има още ${nx.remaining.length} ${nx.remaining.length === 1 ? "операция" : "операции"}:\n`
-    + nx.remaining.map(st => `• ${st.operation || "?"} → ${st.workshop || "?"}`).join("\n")
-    + `\n\nПускам го по веригата:\n`
-    + `✓ отчита се като ГОТОВО: ${doneOps.map(st => (st.operation || "?") + " (" + (st.workshop || "?") + ")").join(", ")}\n`
-    + `▶ тръгва от: ${first.operation || "?"} — цех ${first.workshop || "?"}\n`
-    + `📥 в Склад детайли влиза чак след последната операция\n`
-    + (needTxt ? `\n📦 От склад Материали се изписва:\n${needTxt}\n` : "")
-    + `\nПродължавам?`;
-  if (!confirm(msg)) return;
-
-  if (typeof erpProduceToStock !== "function") { alert("Модулът за производство не е зареден. Презареди страницата."); return; }
-  const res = await erpProduceToStock(p.id, qty, { clientName: "ПЪЛНЕЖ", orderNo: (p.code || "") + " · пълнеж " + lfillFmt(r.date) });
-  if (!res || res.error) return;                       // erpProduceToStock вече е казал защо
-  const sid = res.sampleId;
-
-  // Отбелязваме свършените стъпки като произведени (за да тръгне следващата).
-  let marked = 0;
-  try {
-    const { data } = await erpSelectAll("tasks", "id,data", "data->source->>flow", "true");
-    const mine = (data || []).filter(x => {
-      const src = ((x.data || {}).source) || {};
-      return (src.orderIds || []).map(String).includes(String(sid))
-        && String(src.code || "").trim() === String(p.code || "").trim()
-        && (Number(src.step) || 0) <= nx.doneIdx;
-    });
-    for (const row of mine) {
-      const d = row.data || {};
-      const q = Number(d.qty) || 0;
-      d.produced = q;
-      d.logs = (d.logs || []).concat([{ date: r.date || lfillToday(), worker: r.worker || "", qty: q, notes: "ПЪЛНЕЖ — нарязано преди пускането" }]);
-      const src = d.source || (d.source = {});
-      // Материалът се изписва тук (долу), не при отчитане — за да не излезе два пъти.
-      if ((Number(src.step) || 0) === 0) src.matConsumed = q;
-      await sb.from("tasks").update({ data: d, done: q > 0, updated_at: new Date().toISOString() }).eq("id", row.id);
-      marked++;
-    }
-  } catch (e) { alert("Веригата е пусната, но отчитането на нарязаното не мина: " + (e.message || e)); }
-
-  // Материалът за нарязаното — изписва се веднъж, тук.
-  const mat = await lfillConsumeMaterial(p, qty, r);
-  if (!mat.ok) alert("Веригата е пусната, но изписването на материала се провали: " + mat.error);
-
-  r.status = "в цех"; r.code = p.code; r.productId = p.id; r.chainId = sid;
-  r.postedAt = lfillToday();
-  r.postedBy = (typeof MY_ACCESS !== "undefined" && MY_ACCESS.email) || "";
-  await lfillSave();
-  lfillLearnName(r, p);   // 🧠 запомня „клиент + име → този код" за следващите подсказки
+/* ---------- 🗑 ИЗТРИВАНЕ НА ВСИЧКИ ЧАКАЩИ (Данко, 17.12.2026) ----------
+   Еднократно разчистване на натрупаните стари записи + занапред.
+   МАСОВ ЗАПИС = СНИМКА + „ВЪРНИ“: преди изтриването чакащите редове се
+   пазят в app_config id="laser_fill_backup" { saved, rows }, а
+   „↩ Върни изтритите“ (lfillPurgeUndo) ги връща в списъка.
+   Нищо НЕ се пипа по складовете — редовете са само информация. */
+async function lfillPurgePending() {
+  const pendingOf = () => (LFILL || []).filter(r => !(r.status === "заприходен" || r.status === "в цех"));
+  if (!(await lfillLoad())) { alert("Списъкът на Пълнежа не се зареди — нищо не е изтрито. Провери връзката и опитай пак."); return false; }
+  let rows = pendingOf();
+  if (!rows.length) { alert("Няма чакащи редове за изтриване."); return false; }
+  const total0 = rows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+  const listTxt = rows.slice(0, 15).map(r => `• ${lfillFmt(r.date)} · ${r.code || r.name || "—"} · ${erpNum(r.qty)} бр. (${r.worker || "?"})`).join("\n")
+    + (rows.length > 15 ? `\n… и още ${rows.length - 15} реда` : "");
+  if (!confirm(`🗑 ИЗТРИВАМ ВСИЧКИ ${rows.length} чакащи реда (общо ${erpNum(total0)} бр.):\n${listTxt}\n\nНищо НЕ влиза в Склад детайли и материал НЕ се изписва.\nПреди изтриването се пази снимка — връща се с „↩ Върни изтритите“.\nДа продължа ли?`)) return false;
+  // ПРЯСНО четене СЛЕД потвърждението — докато диалогът е стоял отворен,
+  // цехът може да е записал нови редове (иначе бихме ги загубили без снимка).
+  if (!(await lfillLoad())) { alert("Списъкът на Пълнежа не се зареди — нищо не е изтрито. Провери връзката и опитай пак."); return false; }
+  rows = pendingOf();
+  if (!rows.length) { alert("Няма вече чакащи редове — списъкът е бил опреснен междувременно."); return false; }
+  const total = rows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+  // 1) СНИМКАТА — преди каквото и да е писане.
+  const saved = new Date().toISOString();
+  const bk = await sb.from("app_config").upsert({ id: "laser_fill_backup", data: { saved, rows }, updated_at: saved });
+  if (bk.error) { alert("Снимката за връщане не се записа: " + bk.error.message + "\nНИЩО не е изтрито."); return false; }
+  // 2) Остават само обработените (заприходени / исторически „в цех“).
+  LFILL = (LFILL || []).filter(r => r.status === "заприходен" || r.status === "в цех");
+  if (!(await lfillSave())) return false;
   try { await lfillAlarmRefresh(true); } catch (e) {}
-  try { if (typeof erpLoadAll === "function") await erpLoadAll(); } catch (e) {}
-  alert(`✅ Пуснато по веригата: ${qty} бр. „${p.code}".\n`
-    + `• отчетени като готови: ${marked} ${marked === 1 ? "операция" : "операции"}\n`
-    + `• чака в цех ${first.workshop || "?"} — ${first.operation || "?"}\n`
-    + (mat.count ? `• материалът е изписан\n` : "")
-    + `\nВ Склад детайли ще влезе, щом мине последната операция.`);
-  if (done) done();
+  alert(`✅ Изтрити ${rows.length} реда (${erpNum(total)} бр.).\nАко нещо не е наред — „↩ Върни изтритите“.`);
+  return true;
 }
 
-/* ---------- 🚨 АЛАРМА: натрупани детайли за заприходяване ----------
-   Пълнежът е готова стока, която НЕ е в склада, докато някой не ѝ сложи кода
-   и не я заприходи. Натрупа ли се, наличностите лъжат. Затова при повече от
-   4 чакащи реда светва аларма (лента над списъка + мигащ брояч на бутона). */
-const LFILL_ALARM_OVER = 4;          // „повече от 4" → алармата пали на 5-ия
+/* „↩ Върни изтритите“ — връща редовете от последната снимка. Ид-та, които
+   междувременно са заети от нови редове, получават нови (чакащ ред никъде
+   не е сочен по id — безопасно е). */
+async function lfillPurgeUndo() {
+  const r = await sb.from("app_config").select("data").eq("id", "laser_fill_backup").maybeSingle();
+  const b = r && r.data && r.data.data;
+  if (!b || !b.rows || !b.rows.length) { alert("Няма запазено изтриване за връщане."); return false; }
+  if (!confirm(`↩ Връщам ${b.rows.length} изтрити реда (снимка от ${lfillFmt((b.saved || "").slice(0, 10))})?`)) return false;
+  // Без успешно зареден списък НЕ пишем — иначе бихме презаписали базата
+  // само с върнатите редове и бихме загубили обработените.
+  if (!(await lfillLoad())) { alert("Списъкът на Пълнежа не се зареди — нищо не е върнато. Провери връзката и опитай пак."); return false; }
+  let n = 0;
+  b.rows.forEach(row => {
+    const have = (LFILL || []).some(x => Number(x.id) === Number(row.id));
+    LFILL.push(have ? { ...row, id: lfillNextId() } : row);
+    n++;
+  });
+  if (!(await lfillSave())) return false;
+  try { await sb.from("app_config").upsert({ id: "laser_fill_backup", data: { saved: b.saved, undone: new Date().toISOString(), rows: [] }, updated_at: new Date().toISOString() }); } catch (e) {}
+  try { await lfillAlarmRefresh(true); } catch (e) {}
+  alert(`↩ Върнати ${n} реда.`);
+  return true;
+}
+
+/* ---------- Броячът на бутона „🔥 ПЪЛНЕЖ“ ----------
+   От 17.12.2026 записите са само информативни (не влизат в склада), затова
+   алармата „натрупано за заприходяване“ е МАХНАТА — остава тихият брояч
+   на записаните редове върху бутона. */
 let LFILL_ALARM_AT = 0;              // кога последно четохме (за да не удряме базата на всеки рендер)
 
-function lfillPendingRows() { return (LFILL || []).filter(r => r.status !== "заприходен"); }
+function lfillPendingRows() { return (LFILL || []).filter(r => r.status !== "заприходен" && r.status !== "в цех"); }
 
-/* Опреснява брояча на бутона и лентата-аларма. force = чете базата наново. */
+/* Опреснява брояча на бутона. force = чете базата наново. */
 async function lfillAlarmRefresh(force) {
   const now = Date.now();
   if (force || !LFILL || (now - LFILL_ALARM_AT) > 60000) {
     try { await lfillLoad(); LFILL_ALARM_AT = now; } catch (e) { return; }
   }
-  const rows = lfillPendingRows();
-  const n = rows.length;
-  const on = n > LFILL_ALARM_OVER;
+  const n = lfillPendingRows().length;
 
   const b = document.getElementById("btn-laser-fill");
   if (b) {
@@ -503,9 +524,9 @@ async function lfillAlarmRefresh(force) {
       if (!bd) { bd = document.createElement("span"); bd.className = "msg-badge lf-badge"; b.appendChild(bd); }
       bd.textContent = String(n);
       bd.hidden = false;
-      b.title = `${n} реда чакат заприходяване в ПЪЛНЕЖ`;
+      b.title = `${n} записани реда в ПЪЛНЕЖ (информативно)`;
     } else if (bd) { bd.hidden = true; }
-    b.classList.toggle("lf-alarm", on);
+    b.classList.remove("lf-alarm");
   }
 
   // Голямата червена лента е МАХНАТА (Данко, 14.12.2026): алармата е само

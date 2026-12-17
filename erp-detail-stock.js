@@ -1636,10 +1636,10 @@ function dsSemiOrderClosed(oid) {
   });
 }
 
-/* Намира висящите вериги. tasks = [{id, done, data}]. Връща компоненти:
-   [{ keys:[seriesKey…], tasks:[ред…], orderNos:[№…], pid, steps:[{...}] }].
-   onlyOrderId ограничава до вериги САМО на тази заявка (за след продажба). */
-function dsSemiFindHanging(tasks, onlyOrderId) {
+/* Групира серийните задачи в компоненти (вериги) по prevKey/gate.
+   tasks = [{id, done, data}]. ¦арх: редовете са изключени.
+   Връща [{ keys:[seriesKey…], tasks:[ред…] }]. */
+function dsSeriesComponents(tasks) {
   const byKey = {}, rows = [];
   (tasks || []).forEach(r => {
     const d = r.data || {}, src = d.source || {};
@@ -1670,7 +1670,17 @@ function dsSemiFindHanging(tasks, onlyOrderId) {
     const comp = new Set([k0]); const queue = [k0];
     while (queue.length) { const c = queue.pop(); [...(adj[c] || [])].forEach(n => { if (!comp.has(n)) { comp.add(n); queue.push(n); } }); }
     comp.forEach(c => seen.add(c));
-    const list = [...comp].map(c => byKey[c]);
+    out.push({ keys: [...comp], tasks: [...comp].map(c => byKey[c]) });
+  });
+  return out;
+}
+
+/* Намира висящите вериги. tasks = [{id, done, data}]. Връща компоненти:
+   [{ keys:[seriesKey…], tasks:[ред…], orderNos:[№…], pid, steps:[{...}] }].
+   onlyOrderId ограничава до вериги САМО на тази заявка (за след продажба). */
+function dsSemiFindHanging(tasks, onlyOrderId) {
+  const out = [];
+  dsSeriesComponents(tasks).forEach(({ keys, tasks: list }) => {
     // Складова верига или с НЕприключена заявка → не се пипа.
     if (list.some(r => (r.data.source || {}).stock)) return;
     const oids = new Set(); const nos = new Set();
@@ -1684,7 +1694,21 @@ function dsSemiFindHanging(tasks, onlyOrderId) {
       return (Number(d.produced) || 0) < q || !r.done;
     });
     if (!unfinished && list.every(r => r.done)) return;   // готова докрай — авто-архивът ще я вземе
-    out.push({ keys: [...comp], tasks: list, orderNos: [...nos], pid: (list.find(r => (r.data.source || {}).last) || list[0]).data.source.pid });
+    out.push({ keys, tasks: list, orderNos: [...nos], pid: (list.find(r => (r.data.source || {}).last) || list[0]).data.source.pid });
+  });
+  return out;
+}
+
+/* СКЛАДОВИТЕ партиди („пълнеж“ / „за склад“, src.stock): всички неархивирани.
+   Връща [{ keys, tasks, pid, no }] — no е партидата („100450 · пълнеж 09.10.2026“). */
+function dsStockFindChains(tasks) {
+  const out = [];
+  dsSeriesComponents(tasks).forEach(({ keys, tasks: list }) => {
+    if (!list.some(r => (r.data.source || {}).stock)) return;
+    const lastRow = list.find(r => (r.data.source || {}).last) || list[0];
+    const src0 = (lastRow.data || {}).source || {};
+    const no = ((src0.orders || [])[0] || {}).no || "";
+    out.push({ keys, tasks: list, pid: src0.pid, no });
   });
   return out;
 }
@@ -1818,6 +1842,72 @@ async function dsSemiUndo() {
   return true;
 }
 
+/* ---------- 📦 АРХИВ НА СКЛАДОВИТЕ ПАРТИДИ (Данко, 17.12.2026) ----------
+   Старите пускания „за склад“/„пълнеж“ висят вечно в Полу-готово, Цеховете
+   и Механизмите — вече не се доотчитат (Пълнежът е само информативен).
+   Архивирането е САМО преименуване: таг ¦арх:st<runId> на ключовете +
+   done:true. БЕЗ складови движения, БЕЗ промяна на produced/stocked/logs —
+   отчетеното остава както си е, само пада от списъците.
+   МАСОВ ЗАПИС: снимка stock_purge_backup ПРЕДИ записа + „↩ Върни“. */
+async function dsStockPurgeExecute(chains) {
+  const runId = Date.now().toString(36);
+  const tag = "¦арх:st" + runId;
+  const snapRows = [];
+  const jobs = [];
+  chains.forEach(ch => {
+    const renamed = new Set(ch.keys);
+    ch.tasks.forEach(row => {
+      const d = row.data, src = d.source;
+      snapRows.push({ id: row.id, done: !!row.done,
+        seriesKey: src.seriesKey, prevKey: src.prevKey || null, gate: src.gate || null });
+      src.seriesKey = src.seriesKey + tag;
+      if (src.prevKey && renamed.has(src.prevKey)) src.prevKey = src.prevKey + tag;
+      if (Array.isArray(src.gate)) src.gate = src.gate.map(g => (typeof g === "string")
+        ? (renamed.has(g) ? g + tag : g)
+        : (g && g.key && renamed.has(g.key) ? { ...g, key: g.key + tag } : g));
+      jobs.push(() => sb.from("tasks").update({ data: d, done: true, updated_at: new Date().toISOString() }).eq("id", row.id));
+    });
+  });
+  const saved = new Date().toISOString();
+  const bk = await sb.from("app_config").upsert({ id: "stock_purge_backup",
+    data: { saved, runId, tag, rows: snapRows }, updated_at: saved });
+  if (bk.error) throw new Error("Снимката за връщане не се записа: " + bk.error.message);
+  // sb връща {error}, не хвърля — броим провалите изрично.
+  let failN = 0;
+  for (let i = 0; i < jobs.length; i += 10) {
+    const rs = await Promise.all(jobs.slice(i, i + 10).map(f => f()));
+    rs.forEach(u => { if (u && u.error) failN++; });
+  }
+  if (failN) alert(`⚠ ${failN} от ${jobs.length} записа по задачите НЕ минаха.\nПровери връзката; „↩ Върни архива на партидите“ връща архивираното дотук, после опитай пак.`);
+  if (typeof PARTS_TASKS !== "undefined") PARTS_TASKS = null;   // Механизмите да видят новото
+  return { chains: chains.length, tasks: jobs.length, failed: failN };
+}
+
+/* „↩ Върни“ — връща последния архив на складовите партиди по снимката. */
+async function dsStockPurgeUndo() {
+  const r = await sb.from("app_config").select("data").eq("id", "stock_purge_backup").maybeSingle();
+  const b = r && r.data && r.data.data;
+  if (!b || !b.rows || !b.rows.length) { alert("Няма запазен архив на складови партиди за връщане."); return false; }
+  if (!confirm(`↩ Връщане на архивираните складови партиди от ${erpDMY((b.saved || "").slice(0, 10))} (${b.rows.length} задачи)?\nОтчетеното не е пипано — връщат се само ключовете и статусът.`)) return false;
+  const { data } = await erpSelectAll("tasks", "id,data,done", "data->source->>flow", "true");
+  const byId = new Map((data || []).map(x => [String(x.id), x]));
+  let okN = 0, missN = 0;
+  for (let i = 0; i < b.rows.length; i += 10) {
+    await Promise.all(b.rows.slice(i, i + 10).map(async s => {
+      const row = byId.get(String(s.id));
+      if (!row) { missN++; return; }
+      const d = row.data || {}; const src = d.source || {};
+      src.seriesKey = s.seriesKey; src.prevKey = s.prevKey; src.gate = s.gate;
+      const u = await sb.from("tasks").update({ data: d, done: s.done, updated_at: new Date().toISOString() }).eq("id", s.id);
+      if (!u.error) okN++;
+    }));
+  }
+  try { await sb.from("app_config").upsert({ id: "stock_purge_backup", data: { saved: b.saved, undone: new Date().toISOString(), rows: [] }, updated_at: new Date().toISOString() }); } catch (e) {}
+  if (typeof PARTS_TASKS !== "undefined") PARTS_TASKS = null;
+  alert(`↩ Върнати ${okN} задачи.` + (missN ? `\n⚠ ${missN} не бяха намерени (изтрити междувременно).` : ""));
+  return true;
+}
+
 /* Екранът на бутона „🧹 Разчисти“ — списък В РАЗДЕЛА (без изскачащи прозорци). */
 async function dsSemiCleanupView() {
   const v = erpView();
@@ -1837,6 +1927,10 @@ async function dsSemiCleanupView() {
   const chains = dsSemiFindHanging(data || []);
   const bkr = await sb.from("app_config").select("data").eq("id", "semi_cleanup_backup").maybeSingle();
   const hasBackup = !!(bkr && bkr.data && bkr.data.data && (bkr.data.data.rows || []).length);
+  // 📦 Складовите партиди (пълнеж / за склад) — за архивиране без движения.
+  const stockChains = dsStockFindChains(data || []);
+  const sbkr = await sb.from("app_config").select("data").eq("id", "stock_purge_backup").maybeSingle();
+  const hasStockBackup = !!(sbkr && sbkr.data && sbkr.data.data && (sbkr.data.data.rows || []).length);
   const chainHtml = ch => {
     const plan = dsSemiPlanChain(ch);
     const p0 = (ERP.prodById || {})[ch.pid] || {};
@@ -1849,12 +1943,26 @@ async function dsSemiCleanupView() {
       <td class="num" data-label="През склада">${stockAdd > 0 ? `+${erpNum(stockAdd)} / −${erpNum(stockAdd)}` : `<span class="erp-muted">само архив</span>`}</td>
     </tr>`;
   };
+  const stockRowHtml = ch => {
+    const p0 = (ERP.prodById || {})[ch.pid] || {};
+    const rows = ch.tasks.slice().sort((a, b) => (Number((a.data.source || {}).step) || 0) - (Number((b.data.source || {}).step) || 0));
+    const steps = rows.map(r => `${escapeHtml(r.data.operation || "?")} ${erpNum(Number(r.data.produced) || 0)}/${erpNum(Number(r.data.qty) || 0)}`).join(" → ");
+    const last = rows.find(r => (r.data.source || {}).last) || rows[rows.length - 1];
+    const rem = Math.max(0, (Number(last.data.qty) || 0) - (Number(last.data.produced) || 0));
+    return `<tr>
+      <td data-label="Детайл"><b>${escapeHtml(p0.code || last.data.code || "")}</b> ${escapeHtml(p0.name || "")}</td>
+      <td data-label="Партида">${escapeHtml(ch.no || "—")}</td>
+      <td data-label="Операции">${steps}</td>
+      <td class="num" data-label="Недовършени">${erpNum(rem)}</td>
+    </tr>`;
+  };
   v.innerHTML = `
     <div class="erp-toolbar">
       <button class="btn btn-small" id="dsc-back">← Назад</button>
       <span class="erp-count">🧹 Разчистване на полу-готовото</span>
       <span class="spacer"></span>
       ${hasBackup ? `<button class="btn btn-small" id="dsc-undo" title="Връща последното разчистване по снимката: броячи, ключове и складови движения">↩ Върни последното разчистване</button>` : ""}
+      ${hasStockBackup ? `<button class="btn btn-small" id="dsc-stock-undo" title="Връща последния архив на складовите партиди по снимката: ключове и статус (отчетеното не е пипано)">↩ Върни архива на партидите</button>` : ""}
     </div>
     <p class="hint">Това са недоотчетените вериги по <b>приключени или изцяло доставени</b> заявки. Разчистването ДООТЧИТА липсващото
       (бройките влизат в Склад детайли и веднага се изписват като продадени — наличността не мърда, но следата остава),
@@ -1867,7 +1975,19 @@ async function dsSemiCleanupView() {
     </table>
     <div class="erp-toolbar" style="margin-top:10px">
       <button class="btn btn-primary" id="dsc-go">✅ Разчисти (${chains.length} ${chains.length === 1 ? "верига" : "вериги"})</button>
-    </div>` : `<p class="report-empty">✅ Няма висящи вериги по приключени заявки — всичко е чисто.</p>`}`;
+    </div>` : `<p class="report-empty">✅ Няма висящи вериги по приключени заявки — всичко е чисто.</p>`}
+    <h4 class="erp-group-head" style="margin-top:18px">📦 Складови партиди („пълнеж“ / „за склад“) — ${stockChains.length}</h4>
+    <p class="hint">Стари пускания „за склад“ без заявка — вече не се доотчитат (Пълнежът е само информативен, по Данко 17.12.2026).
+      Архивирането ги маха от „Полу-готово“, Цеховете и „В производство“ в Механизмите — <b>БЕЗ складови движения</b>
+      и БЕЗ промяна на отчетеното. Преди записа се пази снимка — „↩ Върни архива на партидите“ връща всичко.</p>
+    ${stockChains.length ? `
+    <table class="report-table erp-table">
+      <thead><tr><th>Детайл</th><th>Партида</th><th>Операции (отчетено/пуснато)</th><th class="num">Недовършени</th></tr></thead>
+      <tbody>${stockChains.map(stockRowHtml).join("")}</tbody>
+    </table>
+    <div class="erp-toolbar" style="margin-top:10px">
+      <button class="btn btn-primary" id="dsc-stock-go">🗄 Архивирай складовите партиди (${stockChains.length})</button>
+    </div>` : `<p class="report-empty">Няма активни складови партиди.</p>`}`;
   v.querySelector("#dsc-back").addEventListener("click", () => erpRenderDetailStock());
   const ub = v.querySelector("#dsc-undo");
   if (ub) ub.addEventListener("click", async () => { if (await dsSemiUndo()) { await erpLoadAll(); dsSemiCleanupView(); } });
@@ -1885,6 +2005,26 @@ async function dsSemiCleanupView() {
       await erpLoadAll();
       if (!res.failed) alert(`✅ Разчистени ${res.chains} ${res.chains === 1 ? "верига" : "вериги"}.\nСкладови движения: ${res.moved}.\nАко нещо не е наред — „↩ Върни последното разчистване“.`);
     } catch (e) { alert("Грешка при разчистването: " + (e.message || e)); }
+    dsSemiCleanupView();
+  });
+  // 📦 Архив на складовите партиди.
+  const sub = v.querySelector("#dsc-stock-undo");
+  if (sub) sub.addEventListener("click", async () => { if (await dsStockPurgeUndo()) { await erpLoadAll(); dsSemiCleanupView(); } });
+  const sg = v.querySelector("#dsc-stock-go");
+  if (sg) sg.addEventListener("click", async () => {
+    const taskN = stockChains.reduce((s, c) => s + c.tasks.length, 0);
+    if (!confirm(`Архивирам ${stockChains.length} складови партиди (${taskN} задачи)?\nБЕЗ складови движения и БЕЗ промяна на отчетеното — партидите само падат от списъците.\nПреди записа се пази снимка — връща се с „↩ Върни архива на партидите“.`)) return;
+    sg.disabled = true; sg.textContent = "архивирам…";
+    try {
+      // ПРЯСНО четене точно преди записа — екранът може да е стоял отворен
+      // и междувременно да е пускано/отчитано.
+      const fr = await erpSelectAll("tasks", "id,done,data", "data->source->>flow", "true");
+      const freshC = dsStockFindChains((fr && fr.data) || []);
+      if (!freshC.length) { alert("Няма вече складови партиди за архивиране — опреснявам списъка."); dsSemiCleanupView(); return; }
+      const res = await dsStockPurgeExecute(freshC);
+      await erpLoadAll();
+      if (!res.failed) alert(`✅ Архивирани ${res.chains} партиди (${res.tasks} задачи).\nАко нещо не е наред — „↩ Върни архива на партидите“.`);
+    } catch (e) { alert("Грешка при архивирането: " + (e.message || e)); }
     dsSemiCleanupView();
   });
 }
