@@ -259,17 +259,9 @@ async function erpRenderDetailStockInner() {
       <button type="button" class="btn btn-small${DS_ONLY_NEG ? " btn-danger" : ""}" id="ds-neg" title="Показва само детайлите, чиято наличност е под нулата (изписано е повече, отколкото е заприходено)">⚠ Отрицателни наличности</button>
       <button type="button" class="btn btn-small" id="ds-acc" title="Наличностите на аксесоарите (спирачки, пружини, болтове, степенчати колела) — изписват се при продажбата, не при сглобяването">🔩 Аксесоари</button>
       <button type="button" class="btn btn-small" id="ds-nodemap" title="Цял екран: къде се включва изделието (нагоре) и кои ВЪЗЛИ влизат в него (надолу) — само кодовете на възлите, без дребните части">🌳 Структура (възли)</button>
+      <button type="button" class="btn btn-small" id="ds-semi-clean" title="Недоотчетените вериги по приключени/изцяло доставени заявки: доотчита ги през Склад детайли и ги архивира — „Полу-готово“ спира да ги брои. Пази се снимка с „↩ Върни“.">🧹 Разчисти полу-готовото</button>
       <span id="ds-count" class="erp-muted"></span>
-      <span class="spacer"></span>
-      <label class="btn btn-small" for="ds-draw-bulk" title="Избери много чертежи или архив (ZIP, RAR, 7z) — разпределят се по кода в началото на името">📎 Качи чертежи наведнъж</label>
-      <input type="file" id="ds-draw-bulk" accept="image/*,.pdf,application/pdf,.zip,.rar,.7z,.tar,.gz,.tgz,application/zip,application/x-zip-compressed,application/vnd.rar,application/x-rar-compressed,application/x-7z-compressed,.dwg,.dxf,.step,.stp,.igs,.iges" multiple hidden />
-      <button type="button" class="btn btn-small" id="ds-draw-check" title="Сверява записаните чертежи с реалните файлове в облака">🔎 Провери чертежите</button>
-      <button type="button" class="btn btn-small" id="ds-fixcls" title="Намира продукти, ползвани като части в рецепти, но маркирани като артикул — и ги оправя, за да влязат тук">🔧 Провери класификацията</button>
-      <button type="button" class="btn btn-small" id="ds-dedup" title="Открива продукти с еднакъв код, заведени два пъти (наличността на единия, рецептата на другия) — и ги обединява">🔗 Дублирани по код</button>
     </div>
-    <p class="hint">💡 За масово качване на чертежи: кръсти всеки файл да <b>започва с кода</b> на детайла, напр.
-      <code>100526_Нож-Николети_3мм.pdf</code>. Дебелината (напр. <code>3мм</code>) я слагай в името за твое удобство — системата разпознава детайла по кода отпред.
-      Може да качиш и <b>ZIP архив</b> — системата сама го разпакова и разпределя чертежите.</p>
     <table class="report-table erp-table">
       <thead><tr><th>Код</th><th>Детайл/възел</th><th class="num" title="Реално готово на рафта; отдолу — пазени за пуснати заявки и свободни">Наличност</th><th class="num" title="Между операциите в цеха: отчетени на първата, но не излезли от последната (напр. нарязани, неогънати)">Полу-готово</th><th class="num" title="Колко още трябва да излязат от цеховете за активните заявки (остатък по последната операция)">Трябват за заявките</th><th>Движение</th></tr></thead>
       <tbody id="ds-tbody"></tbody>
@@ -288,18 +280,14 @@ async function erpRenderDetailStockInner() {
   if (acc) acc.addEventListener("click", dsAccessoriesDialog);
   const exp = document.getElementById("ds-export");
   if (exp) exp.addEventListener("click", dsExportTemplate);
-  const db = document.getElementById("ds-draw-bulk");
-  if (db) db.addEventListener("change", e => { const fs = [...(e.target.files || [])]; e.target.value = ""; if (fs.length) dsBulkDrawings(fs); });
-  const dc = document.getElementById("ds-draw-check");
-  if (dc) dc.addEventListener("click", dsCheckDrawings);
-  const fc = document.getElementById("ds-fixcls");
-  if (fc) fc.addEventListener("click", dsFixClassification);
-  const dd = document.getElementById("ds-dedup");
-  if (dd) dd.addEventListener("click", dsFindDuplicates);
+  // Бутоните за чертежи/класификация/дубли са МАХНАТИ от тулбара (Данко,
+  // 17.12.2026) — функциите им (dsBulkDrawings и др.) остават в кода.
   const rs = document.getElementById("ds-reset");
   if (rs) rs.addEventListener("click", dsResetTestMovements);
   const nm = document.getElementById("ds-nodemap");
   if (nm) nm.addEventListener("click", () => dsNodeMapOpen(null));
+  const sc = document.getElementById("ds-semi-clean");
+  if (sc) sc.addEventListener("click", () => dsSemiCleanupView());
   dsFillRows();
   { const qEl = document.getElementById("ds-q"); if (qEl) qEl.focus(); }
   // Чертежите се дозареждат отзад — таблицата вече е на екрана и НЕ я чака.
@@ -1606,4 +1594,322 @@ async function dsHistory(pid) {
     </div>
     <div class="erp-dialog-actions"><button class="btn" id="ds-h-close">Затвори</button></div>`);
   wrap.querySelector("#ds-h-close").addEventListener("click", close);
+}
+
+/* ---------- 🧹 РАЗЧИСТВАНЕ НА ПОЛУ-ГОТОВОТО (Данко, 17.12.2026) ----------
+   Проблемът: продаваме/фактурираме заявки, по които цехът не е отчел
+   последните операции. Веригата виси „наполовина“ завинаги — авто-архивът
+   хваща само изцяло готови вериги — и „Полу-готово“ расте вечно.
+   Решението (одобрено от Данко):
+   • намираме висящите вериги по ПРИКЛЮЧЕНИ/изцяло доставени заявки;
+   • ДООТЧИТАМЕ липсващото до нивото на влязлото (по веригата напред),
+     последната операция ЗАПРИХОЖДАВА в Склад детайли и ВЕДНАГА се
+     ИЗПИСВА същото („продадени по №…“) — нетно 0, но с пълна следа;
+     при сглобяваща операция се изписват и вложените части;
+   • веригата се АРХИВИРА (¦арх: — пада от Полу-готово, Цехове, QR);
+   • МАСОВ ЗАПИС: снимка semi_cleanup_backup + „↩ Върни“ (връща броячи,
+     ключове и трие движенията по ref). Складовите вериги (за склад,
+     src.stock) НЕ се пипат — те нямат признак „приключено“.
+   Вика се от бутона в Склад детайли И след продажба, която доприключва
+   заявка (dsSemiAfterSale от erpMarkOrderDone). */
+
+// Отворените (незавършени) поръчки/мостри от таблица samples. Техните id-та
+// не са в erpCOList и без този списък биха минали за „приключени“ — а по
+// активна поръчка НЕ бива да се разчиства. null = списъкът не е зареден.
+let DS_SEMI_OPEN_SAMPLES = null;
+async function dsSemiLoadOpenSamples() {
+  const r = await sb.from("samples").select("id,completed");
+  if (!r || r.error || !r.data) return null;
+  return new Set(r.data.filter(s => s && !s.completed).map(s => String(s.id)));
+}
+
+// Заявката приключена ли е? Завършена, изтрита или ИЗЦЯЛО доставена.
+function dsSemiOrderClosed(oid) {
+  if (DS_SEMI_OPEN_SAMPLES && DS_SEMI_OPEN_SAMPLES.has(String(oid))) return false;   // активна поръчка/мостра
+  const o = ((typeof erpCOList !== "undefined" && erpCOList) || []).find(x => String(x.id) === String(oid));
+  if (!o) return true;   // няма я в списъка (изтрита/архив) → приключена
+  if (typeof erpCODoneish === "function" && erpCODoneish(o)) return true;
+  const lines = o.lines || [];
+  return lines.length > 0 && lines.every(l => {
+    const q = erpToNum(l && l.qty) || 0;
+    return q <= 0 || (Number(l.delivered) || 0) >= q - 1e-9;
+  });
+}
+
+/* Намира висящите вериги. tasks = [{id, done, data}]. Връща компоненти:
+   [{ keys:[seriesKey…], tasks:[ред…], orderNos:[№…], pid, steps:[{...}] }].
+   onlyOrderId ограничава до вериги САМО на тази заявка (за след продажба). */
+function dsSemiFindHanging(tasks, onlyOrderId) {
+  const byKey = {}, rows = [];
+  (tasks || []).forEach(r => {
+    const d = r.data || {}, src = d.source || {};
+    if (src.kind !== "series" || !src.seriesKey) return;
+    if (String(src.seriesKey).includes("¦арх:")) return;
+    byKey[src.seriesKey] = r;
+    rows.push(r);
+  });
+  const linkKeys = src => {
+    const out = [];
+    if (src.prevKey) out.push(src.prevKey);
+    if (Array.isArray(src.gate)) src.gate.forEach(g => { const k = (typeof g === "string") ? g : (g && g.key); if (k) out.push(k); });
+    return out;
+  };
+  const adj = {};
+  rows.forEach(r => {
+    const k = r.data.source.seriesKey;
+    linkKeys(r.data.source).forEach(pk => {
+      if (!byKey[pk]) return;
+      (adj[k] = adj[k] || new Set()).add(pk);
+      (adj[pk] = adj[pk] || new Set()).add(k);
+    });
+  });
+  const seen = new Set(), out = [];
+  rows.forEach(r0 => {
+    const k0 = r0.data.source.seriesKey;
+    if (seen.has(k0)) return;
+    const comp = new Set([k0]); const queue = [k0];
+    while (queue.length) { const c = queue.pop(); [...(adj[c] || [])].forEach(n => { if (!comp.has(n)) { comp.add(n); queue.push(n); } }); }
+    comp.forEach(c => seen.add(c));
+    const list = [...comp].map(c => byKey[c]);
+    // Складова верига или с НЕприключена заявка → не се пипа.
+    if (list.some(r => (r.data.source || {}).stock)) return;
+    const oids = new Set(); const nos = new Set();
+    list.forEach(r => ((r.data.source || {}).orders || []).forEach(o => { if (o && o.id != null) { oids.add(String(o.id)); if (o.no) nos.add(String(o.no)); } }));
+    if (!oids.size) return;                       // без заявка — не знаем чия е
+    if (onlyOrderId != null && !(oids.size === 1 && oids.has(String(onlyOrderId)))) return;
+    if (![...oids].every(dsSemiOrderClosed)) return;
+    // Има ли изобщо какво да се чисти? (неготова задача или полу-готово)
+    const unfinished = list.some(r => {
+      const d = r.data; const q = Number(d.qty) || 0;
+      return (Number(d.produced) || 0) < q || !r.done;
+    });
+    if (!unfinished && list.every(r => r.done)) return;   // готова докрай — авто-архивът ще я вземе
+    out.push({ keys: [...comp], tasks: list, orderNos: [...nos], pid: (list.find(r => (r.data.source || {}).last) || list[0]).data.source.pid });
+  });
+  return out;
+}
+
+/* Сметка какво ще се доотчете по една верига: по step напред, всяка операция
+   се изравнява с ВЛЯЗЛОТО в нея (prevKey/gate). Връща [{row, add, newP}]. */
+function dsSemiPlanChain(chain) {
+  const byKey = {}; chain.tasks.forEach(r => { byKey[r.data.source.seriesKey] = r; });
+  const newP = {};   // seriesKey → produced след доотчитането
+  // Подреждаме по ЗАВИСИМОСТИ (входовете преди операцията), не по step:
+  // при сглобки под-веригата може да е с равен/по-голям step и редът по step
+  // би сметнал вход с още неизчислено newP (т.е. 0) → пропуснато доотчитане.
+  const depsOf = r => {
+    const s = r.data.source, out = [];
+    if (s.prevKey && byKey[s.prevKey]) out.push(s.prevKey);
+    if (Array.isArray(s.gate)) s.gate.forEach(g => { const gk = (typeof g === "string") ? g : (g && g.key); if (gk && byKey[gk]) out.push(gk); });
+    return out;
+  };
+  const pending = new Set(Object.keys(byKey));
+  const sorted = [];
+  while (pending.size) {
+    const ready = [...pending].filter(k => depsOf(byKey[k]).every(dk => !pending.has(dk)));
+    const batch = ready.length ? ready : [...pending];   // цикъл в данните — да не увиснем
+    batch.sort((a, b) => (Number(byKey[a].data.source.step) || 0) - (Number(byKey[b].data.source.step) || 0));
+    batch.forEach(k => { sorted.push(byKey[k]); pending.delete(k); });
+  }
+  const plan = [];
+  sorted.forEach(r => {
+    const src = r.data.source, k = src.seriesKey;
+    const cur = Number(r.data.produced) || 0;
+    const ins = [];
+    if (src.prevKey && byKey[src.prevKey]) ins.push(newP[src.prevKey]);
+    if (Array.isArray(src.gate)) src.gate.forEach(g => { const gk = (typeof g === "string") ? g : (g && g.key); if (gk && byKey[gk]) ins.push(newP[gk]); });
+    const target = ins.length ? Math.min(...ins.map(x => Number(x) || 0)) : cur;   // коренът не се пипа
+    const np = Math.max(cur, target);
+    newP[k] = np;
+    plan.push({ row: r, add: Math.round((np - cur) * 100) / 100, newP: np });
+  });
+  return plan;
+}
+
+/* Изпълнява разчистването на подадените вериги. Връща {chains, moved, ref}. */
+async function dsSemiExecute(chains, originNote) {
+  const runId = Date.now().toString(36);
+  const ref = "semiclean:" + runId;
+  const tag = "¦арх:rz" + runId;
+  // 1) СНИМКАТА — преди каквото и да е писане (МАСОВ ЗАПИС = СНИМКА + ВЪРНИ).
+  const snapRows = [];
+  const jobs = [];   // update-и на задачи
+  const moves = [];  // складови движения
+  chains.forEach(ch => {
+    const nosTxt = ch.orderNos.map(n => "№" + n).join(", ") || "заявка";
+    const plan = dsSemiPlanChain(ch);
+    const renamed = new Set(ch.keys);
+    plan.forEach(({ row, add, newP }) => {
+      const d = row.data, src = d.source;
+      snapRows.push({ id: row.id, done: !!row.done, produced: Number(d.produced) || 0,
+        stocked: Number(src.stocked) || 0, logsLen: (d.logs || []).length,
+        seriesKey: src.seriesKey, prevKey: src.prevKey || null, gate: src.gate || null });
+      if (add > 0) {
+        d.produced = newP;
+        (d.logs = d.logs || []).push({ date: todayStr(), worker: "🧹 Разчистване", qty: add, note: "доотчетено при разчистване (" + nosTxt + ")" });
+        if (src.last && src.pid) {
+          // Бройките МИНАВАТ през Склад детайли: + заприходяване, − продадени.
+          moves.push({ product_id: Number(src.pid), kind: "заприходяване", quantity: add, ref, note: "Разчистване: доотчетено " + (d.code || "") + " (" + nosTxt + ")" });
+          moves.push({ product_id: Number(src.pid), kind: "изписване", quantity: -add, ref, note: "Разчистване: продадени по " + nosTxt });
+          src.stocked = newP;
+        }
+        // Сглобяваща операция: вложените части излизат от Склад детайли.
+        if (Array.isArray(src.consumes)) src.consumes.forEach(c => {
+          const pid = Number(c && c.pid) || 0, use = (Number(c && c.per) || 0) * add;
+          if (pid && use > 0) moves.push({ product_id: pid, kind: "изписване", quantity: -use, ref, note: "Разчистване: вложени в " + (d.code || d.product || "") });
+        });
+      }
+      // 2) АРХИВ: цялата верига изчезва от Полу-готово/Цехове/QR.
+      src.seriesKey = src.seriesKey + tag;
+      if (src.prevKey && renamed.has(src.prevKey)) src.prevKey = src.prevKey + tag;
+      if (Array.isArray(src.gate)) src.gate = src.gate.map(g => (typeof g === "string")
+        ? (renamed.has(g) ? g + tag : g)
+        : (g && g.key && renamed.has(g.key) ? { ...g, key: g.key + tag } : g));
+      jobs.push(() => sb.from("tasks").update({ data: d, done: true, updated_at: new Date().toISOString() }).eq("id", row.id));
+    });
+  });
+  const saved = new Date().toISOString();
+  const bk = await sb.from("app_config").upsert({ id: "semi_cleanup_backup",
+    data: { saved, runId, ref, tag, origin: originNote || "", rows: snapRows }, updated_at: saved });
+  if (bk.error) throw new Error("Снимката за връщане не се записа: " + bk.error.message);
+  // 3) Записите: задачите по 10 успоредно, после движенията наведнъж.
+  // sb връща {error}, не хвърля — броим провалите изрично.
+  let failN = 0;
+  for (let i = 0; i < jobs.length; i += 10) {
+    const rs = await Promise.all(jobs.slice(i, i + 10).map(f => f()));
+    rs.forEach(u => { if (u && u.error) failN++; });
+  }
+  if (failN) {
+    alert(`⚠ ${failN} от ${jobs.length} записа по задачите НЕ минаха.\nСкладови движения НЕ са правени. Провери връзката, при нужда ползвай „↩ Върни последното разчистване“ и опитай пак.`);
+  } else if (moves.length) {
+    const ins = await sb.from("product_movements").insert(moves);
+    if (ins.error) alert("⚠ Движенията по склада не се записаха: " + ins.error.message + "\nЗадачите са разчистени; при нужда ползвай „↩ Върни“.");
+  }
+  if (typeof PARTS_TASKS !== "undefined") PARTS_TASKS = null;   // Механизмите да видят новото
+  return { chains: chains.length, moved: failN ? 0 : moves.length, ref, failed: failN };
+}
+
+/* „↩ Върни“ — връща последното разчистване по снимката. */
+async function dsSemiUndo() {
+  const r = await sb.from("app_config").select("data").eq("id", "semi_cleanup_backup").maybeSingle();
+  const b = r && r.data && r.data.data;
+  if (!b || !b.rows || !b.rows.length) { alert("Няма запазено разчистване за връщане."); return false; }
+  if (!confirm(`↩ Връщане на разчистването от ${erpDMY((b.saved || "").slice(0, 10))} (${b.rows.length} задачи)?\nСкладовите движения по него ще бъдат изтрити.`)) return false;
+  const { data } = await erpSelectAll("tasks", "id,data,done", "data->source->>flow", "true");
+  const byId = new Map((data || []).map(x => [String(x.id), x]));
+  let okN = 0, missN = 0;
+  for (let i = 0; i < b.rows.length; i += 10) {
+    await Promise.all(b.rows.slice(i, i + 10).map(async s => {
+      const row = byId.get(String(s.id));
+      if (!row) { missN++; return; }
+      const d = row.data || {}; const src = d.source || {};
+      d.produced = s.produced;
+      if (d.logs && d.logs.length > s.logsLen) d.logs = d.logs.slice(0, s.logsLen);
+      src.seriesKey = s.seriesKey; src.prevKey = s.prevKey; src.gate = s.gate;
+      src.stocked = s.stocked;
+      const u = await sb.from("tasks").update({ data: d, done: s.done, updated_at: new Date().toISOString() }).eq("id", s.id);
+      if (!u.error) okN++;
+    }));
+  }
+  try { await sb.from("product_movements").delete().eq("ref", b.ref); } catch (e) {}
+  try { await sb.from("app_config").upsert({ id: "semi_cleanup_backup", data: { saved: b.saved, undone: new Date().toISOString(), rows: [] }, updated_at: new Date().toISOString() }); } catch (e) {}
+  if (typeof PARTS_TASKS !== "undefined") PARTS_TASKS = null;
+  alert(`↩ Върнати ${okN} задачи.` + (missN ? `\n⚠ ${missN} не бяха намерени (изтрити междувременно).` : "") + `\nСкладовите движения по разчистването са изтрити.`);
+  return true;
+}
+
+/* Екранът на бутона „🧹 Разчисти“ — списък В РАЗДЕЛА (без изскачащи прозорци). */
+async function dsSemiCleanupView() {
+  const v = erpView();
+  v.innerHTML = `<p class="erp-loading">Търся висящи вериги по приключени заявки…</p>`;
+  if (typeof erpCOList === "undefined" || !erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
+  DS_SEMI_OPEN_SAMPLES = await dsSemiLoadOpenSamples();
+  // Без списъка на заявките или на поръчките ВСИЧКО би минало за „приключено“
+  // и бихме предложили за разчистване живо производство — тогава спираме.
+  if (!(typeof erpCOList !== "undefined" && Array.isArray(erpCOList)) || !DS_SEMI_OPEN_SAMPLES) {
+    v.innerHTML = `<div class="erp-toolbar"><button class="btn btn-small" id="dsc-back">← Назад</button>
+      <span class="erp-count">🧹 Разчистване на полу-готовото</span></div>
+      <p class="report-empty">⚠ Списъкът със заявките/поръчките не се зареди — без него не може да се прецени кое е приключено. Провери връзката и опитай пак.</p>`;
+    v.querySelector("#dsc-back").addEventListener("click", () => erpRenderDetailStock());
+    return;
+  }
+  const { data } = await erpSelectAll("tasks", "id,done,data", "data->source->>flow", "true");
+  const chains = dsSemiFindHanging(data || []);
+  const bkr = await sb.from("app_config").select("data").eq("id", "semi_cleanup_backup").maybeSingle();
+  const hasBackup = !!(bkr && bkr.data && bkr.data.data && (bkr.data.data.rows || []).length);
+  const chainHtml = ch => {
+    const plan = dsSemiPlanChain(ch);
+    const p0 = (ERP.prodById || {})[ch.pid] || {};
+    const steps = plan.map(({ row, add }) => `${escapeHtml(row.data.operation || "?")} ${erpNum(Number(row.data.produced) || 0)}${add > 0 ? ` <b style="color:#b45309">+${erpNum(add)}</b>` : ""}`).join(" → ");
+    const stockAdd = plan.reduce((s, x) => s + ((x.row.data.source || {}).last && x.add > 0 ? x.add : 0), 0);
+    return `<tr>
+      <td data-label="Детайл"><b>${escapeHtml(p0.code || String((plan[0] || {}).row ? plan[0].row.data.code || "" : ""))}</b> ${escapeHtml(p0.name || "")}</td>
+      <td data-label="Заявки">${escapeHtml(ch.orderNos.map(n => "№" + n).join(", ") || "—")}</td>
+      <td data-label="Операции">${steps}</td>
+      <td class="num" data-label="През склада">${stockAdd > 0 ? `+${erpNum(stockAdd)} / −${erpNum(stockAdd)}` : `<span class="erp-muted">само архив</span>`}</td>
+    </tr>`;
+  };
+  v.innerHTML = `
+    <div class="erp-toolbar">
+      <button class="btn btn-small" id="dsc-back">← Назад</button>
+      <span class="erp-count">🧹 Разчистване на полу-готовото</span>
+      <span class="spacer"></span>
+      ${hasBackup ? `<button class="btn btn-small" id="dsc-undo" title="Връща последното разчистване по снимката: броячи, ключове и складови движения">↩ Върни последното разчистване</button>` : ""}
+    </div>
+    <p class="hint">Това са недоотчетените вериги по <b>приключени или изцяло доставени</b> заявки. Разчистването ДООТЧИТА липсващото
+      (бройките влизат в Склад детайли и веднага се изписват като продадени — наличността не мърда, но следата остава),
+      после архивира веригата: пада от „Полу-готово“, от Цеховете и от „В производство“ в Механизмите.
+      Преди записа се пази снимка — „↩ Върни“ връща всичко. Веригите „за склад“ не се пипат.</p>
+    ${chains.length ? `
+    <table class="report-table erp-table">
+      <thead><tr><th>Детайл</th><th>Заявки</th><th>Операции (отчетено ще се доотчете)</th><th class="num">През склада</th></tr></thead>
+      <tbody>${chains.map(chainHtml).join("")}</tbody>
+    </table>
+    <div class="erp-toolbar" style="margin-top:10px">
+      <button class="btn btn-primary" id="dsc-go">✅ Разчисти (${chains.length} ${chains.length === 1 ? "верига" : "вериги"})</button>
+    </div>` : `<p class="report-empty">✅ Няма висящи вериги по приключени заявки — всичко е чисто.</p>`}`;
+  v.querySelector("#dsc-back").addEventListener("click", () => erpRenderDetailStock());
+  const ub = v.querySelector("#dsc-undo");
+  if (ub) ub.addEventListener("click", async () => { if (await dsSemiUndo()) { await erpLoadAll(); dsSemiCleanupView(); } });
+  const go = v.querySelector("#dsc-go");
+  if (go) go.addEventListener("click", async () => {
+    if (!confirm(`Разчиствам ${chains.length} ${chains.length === 1 ? "верига" : "вериги"} по приключени заявки?\nПреди записа се пази снимка — връща се с „↩ Върни“.`)) return;
+    go.disabled = true; go.textContent = "разчиствам…";
+    try {
+      // ПРЯСНО четене точно преди записа — екранът може да е стоял отворен
+      // и цехът да е отчитал междувременно (иначе бихме презаписали отчети).
+      const fr = await erpSelectAll("tasks", "id,done,data", "data->source->>flow", "true");
+      const freshChains = dsSemiFindHanging((fr && fr.data) || []);
+      if (!freshChains.length) { alert("Няма вече висящи вериги — списъкът е бил остарял и го опреснявам."); dsSemiCleanupView(); return; }
+      const res = await dsSemiExecute(freshChains, "бутон 🧹 Разчисти");
+      await erpLoadAll();
+      if (!res.failed) alert(`✅ Разчистени ${res.chains} ${res.chains === 1 ? "верига" : "вериги"}.\nСкладови движения: ${res.moved}.\nАко нещо не е наред — „↩ Върни последното разчистване“.`);
+    } catch (e) { alert("Грешка при разчистването: " + (e.message || e)); }
+    dsSemiCleanupView();
+  });
+}
+
+/* След продажба, която ДОПРИКЛЮЧВА заявка (вика се от erpMarkOrderDone).
+   Пита и разчиства веригите САМО на тази заявка. Връща бележка за алерта. */
+async function dsSemiAfterSale(orderId, ourNo) {
+  try {
+    const { data } = await erpSelectAll("tasks", "id,done,data", "data->source->>flow", "true");
+    const chains = dsSemiFindHanging(data || [], orderId);
+    if (!chains.length) return "";
+    const lines = chains.map(ch => {
+      const plan = dsSemiPlanChain(ch);
+      const p0 = (ERP.prodById || {})[ch.pid] || {};
+      const miss = plan.filter(x => x.add > 0).map(x => `${x.row.data.operation || "?"} +${erpNum(x.add)}`).join(", ");
+      return `• ${p0.code || ""} ${p0.name || ""}: ${miss || "само архив"}`;
+    });
+    if (!confirm(`По №${ourNo || orderId} стоят недоотчетени операции в цеха:\n${lines.join("\n")}\n\nИзделията са продадени — да ги разчистя ли?\nБройките ще минат през Склад детайли (+ доотчетено, − продадени), после веригите се архивират.\nВръща се от Склад детайли → 🧹 Разчисти → „↩ Върни“.`)) return "";
+    // Прясно четене СЛЕД потвърждението — докато диалогът е стоял отворен,
+    // цехът може да е отчитал и старите данни биха презаписали отчета му.
+    const fr = await erpSelectAll("tasks", "id,done,data", "data->source->>flow", "true");
+    const fresh = dsSemiFindHanging((fr && fr.data) || [], orderId);
+    if (!fresh.length) return "";
+    const res = await dsSemiExecute(fresh, "след продажба №" + (ourNo || orderId));
+    if (res.failed) return "";
+    return `\n🧹 Разчистени ${res.chains} недоотчетени ${res.chains === 1 ? "верига" : "вериги"} по заявката (през Склад детайли).`;
+  } catch (e) { console.error("semi after sale", e); return ""; }
 }

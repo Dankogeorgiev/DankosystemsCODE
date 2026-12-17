@@ -830,8 +830,14 @@ async function erpMarkOrderDone(orderId, saleLines) {
       if (allDone) {
         let closedRows = 0;
         if (typeof erpCloseOrderTasks === "function") { try { closedRows = await erpCloseOrderTasks(orderId); } catch (e) {} }
+        // Недоотчетени операции по вече продадената заявка (Данко, 17.12.2026):
+        // питаме и разчистваме веднага — бройките минават през Склад детайли,
+        // веригите се архивират и „Полу-готово" не се трупа.
+        let semiNote = "";
+        if (typeof dsSemiAfterSale === "function") { try { semiNote = await dsSemiAfterSale(orderId, d.ourNo); } catch (e) { console.error("semi", e); } }
         return `\n\n✅ Заявка №${d.ourNo || ""} е доставена НАПЪЛНО и приключена.`
-          + (closedRows ? `\n🗄 Затворени ${closedRows} отворени реда в Цехове (отидоха в архива).` : "");
+          + (closedRows ? `\n🗄 Затворени ${closedRows} отворени реда в Цехове (отидоха в архива).` : "")
+          + semiNote;
       }
       const rem = lines.filter(l => (Number(l.delivered) || 0) < (erpToNum(l.qty) || 0))
         .map(l => `• ${l.code ? l.code + " " : ""}${l.ourName || l.name || ""}: остават ${erpNum((erpToNum(l.qty) || 0) - (Number(l.delivered) || 0))} бр.`);
