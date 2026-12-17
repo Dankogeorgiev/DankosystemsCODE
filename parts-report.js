@@ -62,13 +62,14 @@ async function erpPartsCompute(kind) {
   //    Пази се и РАЗБИВКА по заявки: за всеки детайл — кои заявки (№, клиент)
   //    го искат и по колко, за да се вижда ЗА КОГО се пуска.
   const need = {};
-  const by = {};   // pid → Map(orderId → { no, client, qty })
-  const addNeed = (pid, qty, o) => {
+  const by = {};   // pid → Map(orderId → { no, client, qty, via:Set(изделия) })
+  const addNeed = (pid, qty, o, via) => {
     need[pid] = (need[pid] || 0) + qty;
     const m = by[pid] || (by[pid] = new Map());
     const k = String(o.id);
-    const cur = m.get(k) || { no: o.ourNo || "", client: o.clientName || "", qty: 0 };
+    const cur = m.get(k) || { no: o.ourNo || "", client: o.clientName || "", qty: 0, via: new Set() };
     cur.qty += qty;
+    if (via) cur.via.add(via);   // В КОЕ ИЗДЕЛИЕ влиза (Данко, 17.12.2026)
     m.set(k, cur);
   };
   current.forEach(o => (o.lines || []).forEach(l => {
@@ -77,13 +78,15 @@ async function erpPartsCompute(kind) {
     const pid0 = l.productId || pidByCode(String(l.code || "").trim());
     if (!pid0) return;
     if (isKind(pid0)) addNeed(pid0, lv, o);
+    // Името на поръчаното ИЗДЕЛИЕ — за „влиза в …" на детайлите от рецептата му.
+    const viaName = String(((ERP.prodById || {})[pid0] || {}).name || l.name || l.code || "").trim();
     (function walk(pid, mult, anc, depth) {
       if (depth > 6) return;
       ((ERP.linesByProduct || {})[pid] || []).forEach(ln => {
         const cid = ln.child_product_id;
         if (!cid || anc.has(cid)) return;
         const per = (Number(ln.quantity) || 1) * mult;
-        if (isKind(cid)) addNeed(cid, lv * per, o);
+        if (isKind(cid)) addNeed(cid, lv * per, o, viaName);
         walk(cid, per, new Set([...anc, cid]), depth + 1);
       });
     })(pid0, 1, new Set([pid0]), 0);
@@ -125,7 +128,7 @@ async function erpPartsCompute(kind) {
     const prod = Math.round(inProd[p.id] || 0);
     const toLaunch = Math.max(0, Math.ceil(n - have - prod));
     const orders = by[p.id]
-      ? [...by[p.id].values()].map(x => ({ ...x, qty: Math.round(x.qty * 100) / 100 }))
+      ? [...by[p.id].values()].map(x => ({ ...x, qty: Math.round(x.qty * 100) / 100, via: [...(x.via || [])] }))
           .sort((a, b) => b.qty - a.qty)
       : [];
     return { pid: p.id, code: String(p.code || ""), name: String(p.name || ""), need: n, have, prod, toLaunch, orders };
@@ -141,10 +144,12 @@ function erpPartsLaunchCell(r) {
   return `<span class="erp-muted">—</span>`;
 }
 
-/* Разбивката „по кои заявки и за кой клиент“ под числото ТРЯБВАТ. */
+/* Разбивката „по кои заявки и за кой клиент“ под числото ТРЯБВАТ.
+   След клиента — В КОИ ИЗДЕЛИЯ влиза детайлът (от рецептите на поръчаното),
+   компактно в сиво (Данко, 17.12.2026). Директно поръчан ред няма добавка. */
 function erpPartsOrdersHtml(r) {
   if (!r.orders || !r.orders.length) return "";
-  const line = x => `№${escapeHtml(String(x.no || "?"))} · ${escapeHtml(x.client || "—")} — ${erpNum(x.qty)} бр.`;
+  const line = x => `№${escapeHtml(String(x.no || "?"))} · ${escapeHtml(x.client || "—")} — ${erpNum(x.qty)} бр.${x.via && x.via.length ? ` <span class="parts-via" title="В кои изделия от заявката влиза този детайл (по рецептите)">⤷ ${escapeHtml(x.via.join(", "))}</span>` : ""}`;
   return `<div class="parts-orders">${r.orders.map(line).join("<br>")}</div>`;
 }
 
