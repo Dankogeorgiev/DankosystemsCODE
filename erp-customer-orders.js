@@ -1806,6 +1806,10 @@ async function erpCOSaveClick(o) {
           const r = await erpFlowFinishOrder(o.id);
           alert(`✓ Изчистени ${r.closed} задачи от Цеховете${r.shared ? `; ${r.shared} общи серии продължават за другите заявки` : ""}.`);
         }
+        // Завършена заявка не пази наличност: запазеното ѝ от склада се
+        // освобождава (при продажба го прави erp-sales; при РЪЧНО завършване
+        // — напр. отказан остатък — иначе висеше завинаги). No-op без запис.
+        if (typeof erpReleaseNetting === "function") { try { await erpReleaseNetting(o.id); } catch (e3) {} }
       } catch (e2) { alert("⚠ Задачите не се изчистиха: " + (e2.message || e2)); }
     }
     await erpLoadCustomerOrders();
