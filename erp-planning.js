@@ -1,8 +1,13 @@
-/* Данко Системс — „🗓 ПЛАНИРАНЕ“ (Данко, 16.12.2026): ПРОБЕН РЕЖИМ.
-   Отваря се от „Заявки от клиенти“ (бутонът до „⚙ Механизми“).
-   „💾 Запамети – Тест“ помни подредбата в app_config "planning_draft"
-   (Данко, 16.12.2026) — САМО запомня избора, нищо не тръгва към
-   производство/цеховете. „🖨 Принтирай“ работи.
+/* Данко Системс — „🗓 ПЛАНИРАНЕ“ (Данко, 16-17.12.2026).
+   Отваря се от началния екран (бутонът „🗓 Планиране“, бившият „🚚 План
+   за седмицата“) и от „Заявки от клиенти“. Замени стария План за
+   седмицата (loading-plan.js): колоната „План“ в Заявките чете ОТТУК
+   (plnOrderPlanInfo). Всяка заявка със СРОК се настанява САМА в
+   седмицата на срока си (жълто блокче „авто“ — PLN_AUTO), докато не се
+   пипне ръчно. „💾 Запамети“ пази подредбата в app_config
+   "planning_draft" (с котва-понеделник, та седмиците да са календарни;
+   предишната версия отива в planning_draft_backup) — нищо не тръгва
+   към производство/цеховете. „🖨 Принтирай“ работи.
    Устройство: тясна колона с клиентите и заявките им в папки + ЧЕТИРИ
    седмици (с номера на седмицата отгоре); стрелките ◀ ▶ местят кой
    прозорец от седмици се вижда (Данко, 16.12.2026 — края на годината).
@@ -18,11 +23,21 @@ let PLN_START = 0;            // първата ПОКАЗАНА седмица 
 const PLN_WEEKS = 4;          // по 4 седмици напред (Данко, 16.12.2026)
 const PLN_OPEN = new Set();   // отворените клиентски папки
 const PLN_PREVIEW = new Set(); // заявки с отворен преглед на продуктите
-let PLN_LOADED = false;       // запазеният пробен план е прочетен веднъж
+let PLN_LOADED = false;       // запазеният план е прочетен веднъж
 let PLN_SAVED_AT = null;      // кога е запазен за последно (ISO)
 let PLN_SEQ = {};             // седмица → [orderId, …]: ръчната подредба в колоната
 let PLN_DRAG_T = 0;           // влачене над ◀ ▶: кога прозорецът се мести за последно
 let PLN_WGROUP = false;       // екранът на седмицата: групирай заявките по клиент
+// АВТОМАТИЧНОТО НАСТАНЯВАНЕ (Данко, 17.12.2026): orderId → true значи
+// „настанена сама по срока“ (жълтеникаво блокче „авто“); false значи
+// „пипната/махната ръчно“ — не се настанява повторно. Пази се в черновата.
+let PLN_AUTO = {};
+// orderId → с колко седмици е изостанала: имаше планирани бройки в седмица,
+// която вече МИНА — при зареждане те се преместват в текущата, а тук се
+// помни изоставането (за „⚠ изостава“ в Заявки от клиенти).
+let PLN_LATE = {};
+// Авто-блокче, пипнато ръчно, спира да е „авто“ (цветът се маха).
+function plnTouch(id) { if (PLN_AUTO[String(id)]) PLN_AUTO[String(id)] = false; }
 
 // „Остатък“ (Данко, 16.12.2026) = блокче на заявка, която има част и в
 // ПО-РАННА седмица. Смята се от самия план — не се пази отделно и затова
@@ -108,16 +123,100 @@ function plnSeqSort(entries, week) {
   });
 }
 
-/* „💾 Запамети – Тест“ (Данко, 16.12.2026): помни подредбата на ЦЕЛИЯ
-   план в app_config "planning_draft", за да не се губи при затваряне.
-   САМО запомня избора — нищо не тръгва към производство/цеховете. */
-async function plnSaveDraft() {
+/* „💾 Запамети“ (Данко, 16-17.12.2026): помни подредбата на ЦЕЛИЯ план в
+   app_config "planning_draft", за да не се губи при затваряне. Пише се
+   с КОТВА (anchor = понеделникът на записа): седмиците в плана са
+   календарни и НЕ пълзят с датата — при четене офсетите се наместват.
+   Преди всеки запис предишната версия отива в planning_draft_backup. */
+function plnMondayISO(d) {
+  const m = plnMonday(d || new Date());
+  const p = n => String(n).padStart(2, "0");
+  return `${m.getFullYear()}-${p(m.getMonth() + 1)}-${p(m.getDate())}`;
+}
+async function plnSaveDraft(silent) {
   const saved = new Date().toISOString();
+  try {   // снимка на предишната версия — за връщане при нужда
+    const prev = await sb.from("app_config").select("data").eq("id", "planning_draft").maybeSingle();
+    if (prev && prev.data && prev.data.data)
+      await sb.from("app_config").upsert({ id: "planning_draft_backup", data: prev.data.data, updated_at: saved });
+  } catch (e) {}
   const { error } = await sb.from("app_config").upsert(
-    { id: "planning_draft", data: { saved, lines: PLN_LINES, seq: PLN_SEQ, wgroup: PLN_WGROUP }, updated_at: saved });
-  if (error) { alert("Грешка при записа на пробния план: " + error.message); return false; }
+    { id: "planning_draft", data: { saved, anchor: plnMondayISO(), lines: PLN_LINES, seq: PLN_SEQ, wgroup: PLN_WGROUP, auto: PLN_AUTO, late: PLN_LATE }, updated_at: saved });
+  if (error) {
+    if (!silent) alert("Грешка при записа на плана: " + error.message);
+    else console.warn("Планиране: тих запис не мина —", error.message);
+    return false;
+  }
   PLN_SAVED_AT = saved;
   return true;
+}
+
+/* Чете запазения план ВЕДНЪЖ (ползва се и от „Заявки от клиенти“ за
+   колоната „План“). Ако котвата е от минала седмица, всички офсети се
+   изместват към днешния понеделник; планирано в седмица, която е МИНАЛА,
+   отива в ТЕКУЩАТА (нищо не изпада), а заявката се бележи „изостава“. */
+async function plnEnsureDraft() {
+  if (PLN_LOADED) return;
+  PLN_LOADED = true;
+  try {
+    const r = await sb.from("app_config").select("data").eq("id", "planning_draft").maybeSingle();
+    const d = r && r.data && r.data.data;
+    if (!d || !d.lines || Object.keys(PLN_LINES).length) return;
+    PLN_LINES = d.lines; PLN_SEQ = d.seq || {}; PLN_WGROUP = !!d.wgroup;
+    PLN_AUTO = d.auto || {}; PLN_LATE = d.late || {}; PLN_SAVED_AT = d.saved || null;
+    // Наместване по котвата: офсет 1 при котва от миналата седмица = офсет 0 днес.
+    const anchor = d.anchor ? new Date(d.anchor + "T00:00:00") : null;
+    const shift = anchor && !isNaN(anchor.getTime())
+      ? Math.round((plnMonday(new Date()) - plnMonday(anchor)) / (7 * 864e5)) : 0;
+    if (shift > 0) {
+      const moved = {};
+      Object.keys(PLN_LINES).forEach(k => {
+        const v = PLN_LINES[k], id = k.split("¦")[0];
+        const fix = w => { const nw = Number(w) - shift; if (nw < 0) PLN_LATE[id] = Math.max(Number(PLN_LATE[id]) || 0, -nw); return Math.max(0, nw); };
+        if (typeof v === "number") moved[k] = fix(v);
+        else if (v) { const o = {}; Object.keys(v).forEach(w => { const nw = fix(w); o[nw] = (Number(o[nw]) || 0) + (Number(v[w]) || 0); }); moved[k] = o; }
+      });
+      PLN_LINES = moved;
+      Object.keys(PLN_LINES).forEach(k => {   // {седмица:бройка} с една част → число
+        const v = PLN_LINES[k];
+        if (v && typeof v === "object") { const ws = Object.keys(v); if (ws.length === 1) PLN_LINES[k] = Number(ws[0]); }
+      });
+      const seq2 = {};
+      Object.keys(PLN_SEQ).forEach(w => { const nw = Math.max(0, Number(w) - shift); seq2[nw] = (seq2[nw] || []).concat(PLN_SEQ[w] || []); });
+      PLN_SEQ = seq2;
+    }
+  } catch (e) {}
+}
+
+/* Справка за „Заявки от клиенти“ — колоната „План“ и подредбата „По плана“:
+   в коя седмица е заявката по Планирането + „изпратено X от Y“ по
+   доставените бройки на редовете. null = не е в плана. */
+function plnOrderPlanInfo(o) {
+  if (!o || o.id == null) return null;
+  const id = String(o.id);
+  let minOff = Infinity;
+  Object.keys(PLN_LINES).forEach(k => {
+    if (k.split("¦")[0] !== id) return;
+    const v = PLN_LINES[k];
+    if (typeof v === "number") minOff = Math.min(minOff, v);
+    else if (v) Object.keys(v).forEach(w => { if ((Number(v[w]) || 0) > 0) minOff = Math.min(minOff, Number(w)); });
+  });
+  if (minOff === Infinity) return null;
+  const from = plnMonday(new Date()); from.setDate(from.getDate() + 7 * minOff);
+  const to = new Date(from); to.setDate(to.getDate() + 6);
+  let tot = 0, del = 0;
+  (o.lines || []).forEach(l => { const q = erpToNum(l && l.qty) || 0; tot += q; del += Math.min(q, Number((l || {}).delivered) || 0); });
+  const weeks = Number(PLN_LATE[id]) || 0;
+  const p = n => String(n).padStart(2, "0");
+  return {
+    week: `${from.getFullYear()}-${p(from.getMonth() + 1)}-${p(from.getDate())}`,   // понеделник ISO (за подредбата)
+    weekNo: plnWeekNo(from), from: plnDM(from), to: plnDM(to),
+    plan: tot, sent: del, left: Math.max(0, tot - del),
+    pct: tot > 0 ? Math.round(del * 100 / tot) : 0,
+    done: tot > 0 && del >= tot,
+    late: weeks > 0 && del < tot, weeks,
+    auto: PLN_AUTO[id] === true,
+  };
 }
 function plnSavedLbl(iso) {
   const d = new Date(iso);
@@ -304,20 +403,14 @@ function plnSamacReport(oById) {
 async function erpPlanningView(v, onBack) {
   v = v || erpView();
   if (!erpCOList) { try { await erpLoadCustomerOrders(); } catch (e) {} }
-  // Запазеният пробен план се чете веднъж при отваряне.
-  if (!PLN_LOADED) {
-    PLN_LOADED = true;
-    try {
-      const r = await sb.from("app_config").select("data").eq("id", "planning_draft").maybeSingle();
-      const d = r && r.data && r.data.data;
-      if (d && d.lines && !Object.keys(PLN_LINES).length) { PLN_LINES = d.lines; PLN_SEQ = d.seq || {}; PLN_WGROUP = !!d.wgroup; PLN_SAVED_AT = d.saved || null; }
-    } catch (e) {}
-  }
+  // Запазеният план се чете веднъж при отваряне.
+  await plnEnsureDraft();
   const current = (erpCOList || []).filter(o => !erpCODoneish(o));
   const oById = {};
   current.forEach(o => { oById[String(o.id)] = o; });
   // Редове на изчезнали/завършени заявки отпадат тихо от черновата.
   Object.keys(PLN_LINES).forEach(k => { if (!oById[k.split("¦")[0]]) delete PLN_LINES[k]; });
+  [PLN_AUTO, PLN_LATE].forEach(m => Object.keys(m).forEach(id => { if (!oById[id]) delete m[id]; }));
   const byClient = new Map();
   current.forEach(o => {
     const c = o.clientName || "—";
@@ -349,6 +442,25 @@ async function erpPlanningView(v, onBack) {
   const placedOf = id => Object.keys(PLN_LINES).filter(k => k.split("¦")[0] === String(id));
   const inPlan = id => placedOf(id).length > 0;
 
+  // АВТОМАТИЧНО НАСТАНЯВАНЕ (Данко, 17.12.2026): заявка със СРОК, която не
+  // е в плана и не е пипана ръчно, се самонастанява в седмицата на срока си
+  // (минал срок → текущата седмица; почивната 53-та → следващата). Блокчето
+  // е жълтеникаво с етикет „авто“, докато Данко не го премести/пипне.
+  let autoPlaced = 0;
+  current.forEach(o => {
+    const id = String(o.id);
+    if (!o.deadline || inPlan(id) || PLN_AUTO[id] !== undefined) return;
+    const dl = new Date(String(o.deadline).slice(0, 10) + "T00:00:00");
+    if (isNaN(dl.getTime())) return;
+    let off = Math.round((plnMonday(dl) - mon0) / (7 * 864e5));
+    if (off < 0) off = 0;
+    while (plnSkip(off)) off++;
+    linesOf(o).forEach(x => { PLN_LINES[id + "¦" + x.i] = off; });
+    if (inPlan(id)) { PLN_AUTO[id] = true; plnSeqPlace(id, off); autoPlaced++; }
+    else PLN_AUTO[id] = false;   // заявка без редове — не опитвай повторно
+  });
+  if (autoPlaced) plnSaveDraft(true);   // тих запис — авто-настаненото да не се губи
+
   // Взетото от стария Производствен план: дестинацията на блокчето,
   // статусът като цветна лентичка, срокът с ЧЕРВЕНО при просрочие и
   // сборът на седмицата в заглавието ѝ. Само визия — нищо не се записва.
@@ -373,8 +485,9 @@ async function erpPlanningView(v, onBack) {
       return `<div class="pln-line"><span>${escapeHtml(String(l.name || l.code || "—"))} <b>× ${erpNum(it.q)}</b>${it.q < full ? ` <span class="erp-muted" title="Останалите са в друга седмица">(от ${erpNum(full)})</span>` : ""}</span>${w < LAST ? `<button type="button" class="pln-lx" data-lx="${escapeAttr(String(o.id) + "¦" + it.i + "¦" + w)}" title="Няма да се доставя тази седмица — отива като Остатък в следващата">✕</button>` : ""}</div>`;
     }).join("");
     const dest = plnDest(o);
-    return `<div class="pln-card${PLN_SEL === key ? " pln-sel" : ""}" data-card="${escapeAttr(key)}" draggable="true" title="Клик = избери, после клик в друга седмица я мести. Може и с влачене.">
-      ${isRem ? `<span class="pln-remtag" title="Остатък от заявката — останалото количество, пратено за тази седмица">Остатък</span>` : ""}<button type="button" class="pln-x" data-unplace="${escapeAttr(key)}" title="${isRem ? "Връща остатъка при основната част на заявката (нищо не се губи)" : "Махни от плана (връща се при клиента)"}">✕</button>
+    const isAuto = PLN_AUTO[String(o.id)] === true;
+    return `<div class="pln-card${PLN_SEL === key ? " pln-sel" : ""}${isAuto ? " pln-auto" : ""}" data-card="${escapeAttr(key)}" draggable="true" title="${isAuto ? "Настанена АВТОМАТИЧНО по срока на заявката. " : ""}Клик = избери, после клик в друга седмица я мести. Може и с влачене.">
+      ${isRem ? `<span class="pln-remtag" title="Остатък от заявката — останалото количество, пратено за тази седмица">Остатък</span>` : isAuto ? `<span class="pln-autotag" title="Настанена автоматично в седмицата на срока си — премести я, ако трябва другаде (цветът се маха при пипане)">авто</span>` : ""}<button type="button" class="pln-x" data-unplace="${escapeAttr(key)}" title="${isRem ? "Връща остатъка при основната част на заявката (нищо не се губи)" : "Махни от плана (връща се при клиента)"}">✕</button>
       <div class="pln-cl">№${escapeHtml(String(o.ourNo || "—"))} · ${escapeHtml(o.clientName || "—")}</div>
       ${dest || o.status ? `<div class="pln-sub">${dest ? `🗺 ${escapeHtml(dest)}` : ""}${o.status ? `<span class="pln-badge pln-st-${o.status === "в производство" ? "prod" : "new"}">${escapeHtml(o.status)}</span>` : ""}</div>` : ""}
       ${lis || `<div class="pln-line erp-muted">няма редове</div>`}
@@ -406,7 +519,7 @@ async function erpPlanningView(v, onBack) {
     <div class="erp-toolbar">
       <button class="btn btn-small" id="pln-back">← Назад</button>
       <span class="erp-count">🗓 Планиране</span>
-      <span class="erp-muted" style="font-size:12.5px">пробен режим — „Запамети – Тест“ помни подредбата, нищо не тръгва към производство${PLN_SAVED_AT ? ` · запазено ${plnSavedLbl(PLN_SAVED_AT)}` : ""}</span>
+      <span class="erp-muted" style="font-size:12.5px">нова заявка със срок се настанява сама (жълто блокче „авто“); „💾 Запамети“ пази подредбата${PLN_SAVED_AT ? ` · запазено ${plnSavedLbl(PLN_SAVED_AT)}` : ""}</span>
       <span class="spacer"></span>
       <button class="btn btn-small" id="pln-prev-w" ${PLN_START <= 0 ? "disabled" : ""} title="Към по-ранните седмици">◀</button>
       <span class="erp-count">седмици ${weeks[0].no}–${weeks[weeks.length - 1].no}</span>
@@ -445,7 +558,7 @@ async function erpPlanningView(v, onBack) {
         return `
       <div class="pln-week" data-week="${w.idx}">
         <div class="pln-wbtns">
-          <button type="button" class="btn btn-small" data-wsave="${w.idx}" title="Пробен режим: запомня подредбата на ЦЕЛИЯ план, за да не се губи. Нищо не тръгва към производство.">💾 Запамети – Тест</button>
+          <button type="button" class="btn btn-small" data-wsave="${w.idx}" title="Запомня подредбата на ЦЕЛИЯ план (предишната версия се пази отделно). Нищо не тръгва към производство.">💾 Запамети</button>
           <button type="button" class="btn btn-small" data-wprint="${w.idx}" title="Печат на седмицата: заявките с всички продукти и бройки">🖨 Принтирай</button>
         </div>
         <div class="pln-week-head" data-wopen="${w.idx}" title="Цъкни — цялата седмица на цял екран с всички поръчки">Седмица ${w.no}<span class="pln-wdate">${plnDM(w.from)} – ${plnDM(w.to)}</span>
@@ -461,6 +574,7 @@ async function erpPlanningView(v, onBack) {
   // вече има нейна част от същия ред — бройките се събират, нищо не се губи.
   const moveCard = (id, from, to) => {
     if (from === to) return;
+    plnTouch(id);
     placedOf(id).forEach(k => {
       const full = lineQty((oById[id].lines || [])[Number(k.split("¦")[1])]);
       plnShiftQty(k, full, from, to, Infinity);
@@ -536,6 +650,7 @@ async function erpPlanningView(v, onBack) {
     ev.stopPropagation();
     const [id, w] = el.dataset.unplace.split("¦");
     const wi = Number(w);
+    PLN_AUTO[String(id)] = false;   // махната ръчно — да не се самонастани пак
     if (plnIsRem(id, wi)) {
       // ✕ на Остатък: бройките се ВРЪЩАТ при най-ранната друга част на
       // реда — нищо не изпада от плана. Ред без друга част се връща цял
@@ -566,6 +681,7 @@ async function erpPlanningView(v, onBack) {
     if (Number(w) >= LAST) return;
     const nw = plnNextOff(Number(w));
     const full = lineQty((oById[id].lines || [])[Number(idx)]);
+    plnTouch(id);
     plnShiftQty(id + "¦" + idx, full, Number(w), nw, Infinity);
     rr();
   }));
@@ -743,6 +859,7 @@ async function erpPlanningWeekView(v, wIdx, onBack) {
     const key = el.dataset.prm;
     const [id, idx] = key.split("¦");
     const full = lineQty((oById[id].lines || [])[Number(idx)]);
+    plnTouch(id);
     plnShiftQty(key, full, wIdx, nextOff, Infinity);
     rr();
   }));
@@ -752,6 +869,7 @@ async function erpPlanningWeekView(v, wIdx, onBack) {
     const key = el.dataset.pq;
     const [id, idx] = key.split("¦");
     const full = lineQty((oById[id].lines || [])[Number(idx)]);
+    plnTouch(id);
     const parts = plnPartsOf(key, full);
     const here = parts.find(p => p[0] === wIdx);
     if (!here) { rr(); return; }
@@ -772,3 +890,22 @@ async function erpPlanningWeekView(v, wIdx, onBack) {
     rr();
   }));
 }
+
+/* 🗓 Планиране от НАЧАЛНИЯ екран (Данко, 17.12.2026): бутонът, който беше
+   „🚚 План за седмицата“, отваря Планирането на цял екран (в ЕРП, раздел
+   „Заявки от клиенти“). Правата са същите (weekPlanAllowed в app.js). */
+document.addEventListener("DOMContentLoaded", () => {
+  const btn = document.getElementById("btn-loading");
+  if (!btn || btn._plnWired) return;
+  btn._plnWired = true;
+  btn.addEventListener("click", async () => {
+    try {
+      ERP.officeMode = false;
+      ERP.tab = "customer";
+      openErp();
+      if (!erpCOList) await erpLoadCustomerOrders();
+      if (typeof ERP_CO_EPOCH !== "undefined") ERP_CO_EPOCH++;   // спира течащия рендер на списъка, за да не премаже Планирането
+      erpPlanningView(erpView(), () => erpRenderCustomerOrders());
+    } catch (e) { alert("Планирането не се отвори: " + (e.message || e)); }
+  });
+});

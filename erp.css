@@ -1140,6 +1140,11 @@ button.co-mob-card:active { background: #eff6ff; }
    седмицата (бройки и ✕ по продукт в екрана на седмицата) */
 .pln-remtag { position: absolute; top: 4px; right: 24px; background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; border-radius: 6px; font-size: 10.5px; font-weight: 800; padding: 0 6px; }
 .corep-table .pln-remtag { position: static; font-size: 11px; padding: 1px 7px; margin-left: 4px; }
+/* АВТО-блокче (Данко, 17.12.2026): настанено само̀ по срока на заявката —
+   жълтеникав фон + етикет „авто“, докато не се пипне ръчно. */
+.pln-card.pln-auto { background: #fefce8; border-color: #fde047; }
+.pln-card.pln-auto:hover { border-color: #eab308; }
+.pln-autotag { position: absolute; top: 4px; right: 24px; background: #fef9c3; color: #854d0e; border: 1px solid #fde047; font-size: 10.5px; font-weight: 800; padding: 0 6px; }
 .plw-qcell { white-space: nowrap; }
 .plw-q { width: 76px; font-size: 16px; padding: 3px 6px; text-align: right; border: 1px solid #cbd5e1; border-radius: 8px; }
 .plw-qcell .pln-lx { margin-left: 4px; font-size: 14px; }

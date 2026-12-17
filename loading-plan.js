@@ -1289,8 +1289,9 @@ async function mpDelete(id) {
 
 /* ---------- Инициализация ---------- */
 function lpInit() {
-  const btn = document.getElementById("btn-loading");
-  if (btn && !btn._lpWired) { btn._lpWired = true; btn.addEventListener("click", openLoadingPlan); }
+  // btn-loading вече отваря НОВОТО Планиране (erp-planning.js) —
+  // старият „🚚 План за седмицата“ не се закача (Данко, 17.12.2026).
+  // Данните в app_config loading_plan остават за история.
   const cl = document.getElementById("loading-close");
   if (cl && !cl._lpWired) { cl._lpWired = true; cl.addEventListener("click", closeLoadingPlan); }
   const mb = document.getElementById("btn-materials");

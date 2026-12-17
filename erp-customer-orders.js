@@ -277,13 +277,14 @@ function erpCOStatusCell(o) {
     <div class="co-progress" title="доставени ${erpNum(p.del)} от ${erpNum(p.tot)} бр."><div class="co-progress-fill" style="width:${p.pct}%"></div></div>`;
 }
 
-/* ---------- „В плана за седмицата ли е?" ----------
-   Показва се до статуса. Данните идват от loading-plan.js (app_config
-   „loading_plan"); ако модулът още не е зареден — клетката стои празна и
-   се попълва, щом дойде (erpCOPlanFill). */
-/* Седмицата на товарене (понеделник ISO) — за подредбата „по План". */
+/* ---------- „В плана ли е?" ----------
+   Показва се до статуса. От 17.12.2026 данните идват от 🗓 ПЛАНИРАНЕТО
+   (erp-planning.js, app_config „planning_draft") — старият План за
+   седмицата е заменен. Ако планът още не е зареден — клетката стои
+   празна и се попълва, щом дойде (erpCOPlanFill). */
+/* Седмицата по плана (понеделник ISO) — за подредбата „по План". */
 function erpCOPlanWeek(o) {
-  try { const inf = (typeof lpOrderPlanInfo === "function") ? lpOrderPlanInfo(o) : null; return (inf && inf.week) || ""; }
+  try { const inf = (typeof plnOrderPlanInfo === "function") ? plnOrderPlanInfo(o) : null; return (inf && inf.week) || ""; }
   catch (e) { return ""; }
 }
 /* Понеделникът на текущата седмица + w седмици (ISO, „YYYY-MM-DD"). */
@@ -323,25 +324,26 @@ function erpCOPlanGroupsHtml(rows) {
   return out;
 }
 function erpCOPlanCell(o) {
-  const inf = (typeof lpOrderPlanInfo === "function") ? lpOrderPlanInfo(o) : null;
-  if (!inf) return `<span class="erp-muted co-plan-no" title="Заявката не е включена в план за седмица">—</span>`;
+  const inf = (typeof plnOrderPlanInfo === "function") ? plnOrderPlanInfo(o) : null;
+  if (!inf) return `<span class="erp-muted co-plan-no" title="Заявката не е в 🗓 Планирането (слага се сама, щом има срок)">—</span>`;
   const wk = `седм. ${inf.weekNo}`;
-  const more = inf.more ? ` <span class="erp-muted">+${inf.more}</span>` : "";
+  const au = inf.auto ? ` <span class="erp-muted" title="Настанена автоматично по срока">авто</span>` : "";
   const per = `${inf.from}–${inf.to}`;
-  if (inf.done) return `<span class="co-plan ok" title="Планирана за ${per} и вече е излязла напълно">🚚 ${wk} ✅</span>${more}`;
-  if (inf.late) return `<span class="co-plan late" title="Изостава с ${inf.weeks === 1 ? "1 седмица" : inf.weeks + " седмици"} — първо планирана за седмицата от ${erpDMY(inf.orig)}. Сега е в ${per}.">🚚 ${wk} ⚠</span>${more}`;
-  if (inf.sent > 0) return `<span class="co-plan part" title="Планирана за ${per}: излезли ${erpNum(inf.sent)} от ${erpNum(inf.plan)} бр.">🚚 ${wk} · ${inf.pct}%</span>${more}`;
-  return `<span class="co-plan" title="Планирана за ${per} — ${erpNum(inf.plan)} бр.">🚚 ${wk}</span>${more}`;
+  if (inf.done) return `<span class="co-plan ok" title="Планирана за ${per}; изпратено всичко — ${erpNum(inf.sent)} от ${erpNum(inf.plan)} бр.">🚚 ${wk} ✅</span>`;
+  if (inf.late) return `<span class="co-plan late" title="Изостава с ${inf.weeks === 1 ? "1 седмица" : inf.weeks + " седмици"} — беше планирана по-рано, неизпратеното се премести. Сега е в ${per}; изпратено ${erpNum(inf.sent)} от ${erpNum(inf.plan)} бр.">🚚 ${wk} ⚠</span>${au}`;
+  if (inf.sent > 0) return `<span class="co-plan part" title="Планирана за ${per}: изпратено ${erpNum(inf.sent)} от ${erpNum(inf.plan)} бр.">🚚 ${wk} · ${inf.pct}%</span>${au}`;
+  return `<span class="co-plan" title="Планирана за ${per} — ${erpNum(inf.plan)} бр.">🚚 ${wk}</span>${au}`;
 }
 /* Същото, но с думи — за формата на заявката (под падащия статус). */
 function erpCOPlanLine(o) {
-  const inf = (typeof lpOrderPlanInfo === "function") ? lpOrderPlanInfo(o) : null;
-  if (!inf) return `<span class="erp-muted co-plan-no">🚚 не е в план за седмица</span>`;
+  const inf = (typeof plnOrderPlanInfo === "function") ? plnOrderPlanInfo(o) : null;
+  if (!inf) return `<span class="erp-muted co-plan-no">🗓 не е в Планирането (слага се сама, щом има срок)</span>`;
   const per = `седмица ${inf.weekNo} (${inf.from}–${inf.to})`;
-  if (inf.done) return `<span class="co-plan ok">🚚 ${per} — излязла напълно ✅</span>`;
-  if (inf.late) return `<span class="co-plan late">🚚 ${per} — ⚠ изостава с ${inf.weeks === 1 ? "1 седмица" : inf.weeks + " седмици"} (първо планирана за ${erpDMY(inf.orig)})</span>`;
-  if (inf.sent > 0) return `<span class="co-plan part">🚚 ${per} — излезли ${erpNum(inf.sent)} от ${erpNum(inf.plan)} бр. (${inf.pct}%)</span>`;
-  return `<span class="co-plan">🚚 ${per} — планирани ${erpNum(inf.plan)} бр.</span>`;
+  const au = inf.auto ? " · настанена автоматично по срока" : "";
+  if (inf.done) return `<span class="co-plan ok">🗓 ${per} — изпратено всичко: ${erpNum(inf.sent)} от ${erpNum(inf.plan)} бр. ✅</span>`;
+  if (inf.late) return `<span class="co-plan late">🗓 ${per} — ⚠ изостава с ${inf.weeks === 1 ? "1 седмица" : inf.weeks + " седмици"}; изпратено ${erpNum(inf.sent)} от ${erpNum(inf.plan)} бр.</span>`;
+  if (inf.sent > 0) return `<span class="co-plan part">🗓 ${per} — изпратено ${erpNum(inf.sent)} от ${erpNum(inf.plan)} бр. (${inf.pct}%)${au}</span>`;
+  return `<span class="co-plan">🗓 ${per} — планирани ${erpNum(inf.plan)} бр.${au}</span>`;
 }
 /* ---------- Документи по заявката: продажба и фактура ----------
    Продажбата се свързва по fromOrderId, фактурата — през продажбата
@@ -822,7 +824,7 @@ async function erpRenderCustomerOrders() {
   // запитване и ЖЪЛТО, щом по заявката вече е организиран транспорт.
   try { if (typeof logiLoad === "function") await logiLoad(); } catch (e) {}
   // 🚚 Подредбата „по План": седмиците трябват ПРЕДИ чертането на таблицата.
-  if (erpCOSort === "plan") { try { if (typeof lpEnsureItems === "function") await lpEnsureItems(); } catch (e) {} }
+  if (erpCOSort === "plan") { try { if (typeof plnEnsureDraft === "function") await plnEnsureDraft(); } catch (e) {} }
   if (myEpoch !== ERP_CO_EPOCH) return;   // по-нов екран пое раздела, докато зареждахме
   // 📱 Телефон: папките Клиент → Заявки, без тежката таблица (Данко, 31.10).
   if (erpCOMobile()) { erpRenderCOMobileList(v); return; }
@@ -952,7 +954,7 @@ async function erpRenderCustomerOrders() {
       <label class="erp-inline">Подреди по
         <select id="erp-co-sort">${sortOpts.map(([k, l]) => `<option value="${k}" ${k === erpCOSort ? "selected" : ""}>${l}</option>`).join("")}</select>
       </label>
-      <button class="btn btn-small ${erpCOSort === "plan" ? "btn-primary" : ""}" id="erp-co-byplan" title="Подрежда заявките по Плана за товарене: ТАЗИ СЕДМИЦА, ДРУГАТА СЕДМИЦА, нататък — и накрая без план. Повторен клик връща по срок.">🚚 По плана</button>
+      <button class="btn btn-small ${erpCOSort === "plan" ? "btn-primary" : ""}" id="erp-co-byplan" title="Подрежда заявките по 🗓 Планирането: ТАЗИ СЕДМИЦА, ДРУГАТА СЕДМИЦА, нататък — и накрая без план. Повторен клик връща по срок.">🚚 По плана</button>
       <label class="erp-inline" title="Скрива завършените заявки, за да не пълнят списъка"><input type="checkbox" id="erp-co-hidedone" ${erpCOHideDone ? "checked" : ""} /> Скрий завършените${(function () { const n = erpCOList.filter(erpCODoneish).length; return n ? ` (${n})` : ""; })()}</label>
       ${(erpCOStatusFilter || erpCOClientFilter) ? `<button class="btn btn-small" id="erp-co-clearf">✕ Изчисти филтрите</button>` : ""}
       <span class="spacer"></span>
@@ -985,14 +987,14 @@ async function erpRenderCustomerOrders() {
   if (sortSel) sortSel.addEventListener("change", async e => {
     erpCOSort = e.target.value;
     erpCOSortRemember();
-    if (erpCOSort === "plan") { try { if (typeof lpEnsureItems === "function") await lpEnsureItems(); } catch (err) {} }
+    if (erpCOSort === "plan") { try { if (typeof plnEnsureDraft === "function") await plnEnsureDraft(); } catch (err) {} }
     erpRenderCustomerOrders();   // целият екран — бутонът „🚚 По плана" да свети вярно
   });
   const byPlan = document.getElementById("erp-co-byplan");
   if (byPlan) byPlan.addEventListener("click", async () => {
     erpCOSort = erpCOSort === "plan" ? "deadline" : "plan";
     erpCOSortRemember();
-    if (erpCOSort === "plan") { try { if (typeof lpEnsureItems === "function") await lpEnsureItems(); } catch (err) {} }
+    if (erpCOSort === "plan") { try { if (typeof plnEnsureDraft === "function") await plnEnsureDraft(); } catch (err) {} }
     erpRenderCustomerOrders();
   });
   const fStatus = document.getElementById("erp-co-fstatus");
@@ -1038,13 +1040,10 @@ async function erpRenderCustomerOrders() {
     if (erpCOOpenClients.has(c)) erpCOOpenClients.delete(c); else erpCOOpenClients.add(c);
     erpCORefreshTable();
   }));
-  // Планът за седмицата се чете фоново — клетките „План" се допълват след това.
-  if (typeof lpEnsureItems === "function") {
+  // 🗓 Планирането се чете фоново — клетките „План" се допълват след това.
+  if (typeof plnEnsureDraft === "function") {
     (async () => {
-      try {
-        await lpEnsureItems();
-        if (typeof lpLoadSales === "function" && !(typeof LP_SALES !== "undefined" && LP_SALES && LP_SALES.length)) await lpLoadSales();
-      } catch (e) {}
+      try { await plnEnsureDraft(); } catch (e) {}
       erpCOPlanFill();
     })();
   }
@@ -1108,9 +1107,26 @@ async function erpRenderArchive() {
   fill();
 }
 
+/* СРОКЪТ ПО ПОДРАЗБИРАНЕ (Данко, 17.12.2026): на която и дата да дойде
+   поръчката — 14 РАБОТНИ дни (пон–пет) за производство. */
+function erpCOPlus14Workdays(fromDate) {
+  const d = fromDate ? new Date(fromDate) : new Date();
+  let left = 14;
+  while (left > 0) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && d.getDay() !== 6) left--; }
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+/* ЗАДЪЛЖИТЕЛНИ СРОК И ДЕСТИНАЦИЯ (Данко, 17.12.2026): връща списък с
+   липсите — празен значи всичко е попълнено. */
+function erpCOMissingRequired(o) {
+  const out = [];
+  if (!String((o || {}).deadline || "").trim()) out.push("СРОК за производство (правилото: датата на идване + 14 работни дни)");
+  if (!String((((o || {}).consignee) || {}).city || "").trim()) out.push("ДЕСТИНАЦИЯ — градът на получателя (CONSIGNEE)");
+  return out;
+}
 function erpNewCO(nonstd) {
   const today = new Date().toISOString().slice(0, 10);
-  erpRenderCOForm({ ourNo: erpNextOrderNo(), clientNo: "", clientName: "", clientId: null, date: today, deadline: "", note: "", status: "нова", lines: [], nonstd: nonstd === true });
+  erpRenderCOForm({ ourNo: erpNextOrderNo(), clientNo: "", clientName: "", clientId: null, date: today, deadline: erpCOPlus14Workdays(), note: "", status: "нова", lines: [], nonstd: nonstd === true });
 }
 // Нестандартна поръчка: белязана при създаването или с поне едно бързо изделие.
 function erpCOIsNonstd(o) {
@@ -1358,13 +1374,10 @@ async function erpRenderCOForm(o) {
   document.getElementById("co-status").addEventListener("change", e => { o.status = e.target.value; });
   const cliInfo = document.getElementById("co-cli-info");
   if (cliInfo) cliInfo.addEventListener("click", () => { if (typeof cliQuickView === "function") cliQuickView(o.clientName); });
-  // Редът „в плана за седмицата" се допълва, щом планът дойде фоново.
-  if (o.id && typeof lpEnsureItems === "function") {
+  // Редът „в плана" се допълва, щом 🗓 Планирането дойде фоново.
+  if (o.id && typeof plnEnsureDraft === "function") {
     (async () => {
-      try {
-        await lpEnsureItems();
-        if (typeof lpLoadSales === "function" && !(typeof LP_SALES !== "undefined" && LP_SALES && LP_SALES.length)) await lpLoadSales();
-      } catch (e) {}
+      try { await plnEnsureDraft(); } catch (e) {}
       const el = document.getElementById("co-plan-line");
       if (el) el.innerHTML = erpCOPlanLine(o);
     })();
@@ -1761,6 +1774,19 @@ async function erpCODelete(o) {
 }
 
 async function erpCOSaveClick(o) {
+  // ЗАДЪЛЖИТЕЛНИ СРОК И ДЕСТИНАЦИЯ (Данко, 17.12.2026): НОВА заявка не се
+  // записва без тях — Планирането я настанява само̀ по срока. При редакция
+  // на стара заявка липсата само предупреждава (старите нямат тези полета).
+  const missing = erpCOMissingRequired(o);
+  if (missing.length) {
+    if (!o.id) {
+      alert("⚠ Заявката НЕ Е записана. Попълни:\n\n" + missing.map(m => "• " + m).join("\n") + "\n\nТака всяка нова поръчка се настанява сама в 🗓 Планирането.");
+      const el = document.getElementById(String(o.deadline || "").trim() ? "co-cs-city" : "co-deadline");
+      if (el) el.focus();
+      return;
+    }
+    if (!confirm("⚠ Заявката е без:\n\n" + missing.map(m => "• " + m).join("\n") + "\n\nБез срок тя няма да се настани сама в 🗓 Планирането. Да я запиша ли все пак?")) return;
+  }
   const btn = document.getElementById("co-save");
   if (btn) { btn.disabled = true; btn.textContent = "Записва…"; }
   try {
