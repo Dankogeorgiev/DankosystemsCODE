@@ -1908,20 +1908,20 @@ async function dsStockPurgeUndo() {
   return true;
 }
 
-/* ---------- ➖ НУЛИРАНЕ НА ОТРИЦАТЕЛНИТЕ ВЪЗЛИ (Данко, 17.12.2026) ----------
-   Междинните възли се правят и влагат в движение, без да се отчитат като
-   произведени — затова изписванията („вложен в …“) ги завличат в минус.
-   Минусът е счетоводен, не физически. Еднократната корекция вдига всеки
-   ОТРИЦАТЕЛЕН възел (is_semifinished) до нула с движение „корекция“
-   (ref zeroneg:<runId>). Детайли, които не са възли, НЕ се пипат.
+/* ---------- ➖ НУЛИРАНЕ НА ОТРИЦАТЕЛНИТЕ НАЛИЧНОСТИ (Данко, 17.12.2026) ----
+   Минусите са счетоводни, не физически: изделието е изписано (вложено в
+   комплект или продадено), без производството му да е било отчетено.
+   Еднократната корекция вдига ВСЯКА отрицателна позиция (възли И артикули —
+   разширено по Данко на 17.12.2026) до нула с движение „корекция“
+   (ref zeroneg:<runId>). Историята на движенията остава.
    МАСОВ ЗАПИС: снимка neg_nodes_backup ПРЕДИ записа + „↩ Върни“
    (трие корекциите по ref — старите движения остават непокътнати). */
 function dsNegNodes() {
-  return (ERP.products || []).filter(p => p && p.is_semifinished && (Number(p.stock) || 0) < 0)
+  return (ERP.products || []).filter(p => p && (Number(p.stock) || 0) < 0)
     .sort((a, b) => (Number(a.stock) || 0) - (Number(b.stock) || 0));
 }
 
-/* ПРЕСЕН списък на отрицателните възли — чете наличностите НАПРАВО от
+/* ПРЕСЕН списък на отрицателните наличности — чете ги НАПРАВО от
    v_product_stock (не от кеша), за да не се запише корекция по стара
    стойност. Връща null при грешка — тогава нулирането СПИРА. */
 async function dsNegFreshList() {
@@ -1938,7 +1938,7 @@ async function dsNegFreshList() {
   const list = [];
   neg.forEach(x => {
     const p = byId[x.id];
-    if (p && p.is_semifinished) list.push({ id: p.id, code: p.code || "", name: p.name || "", is_semifinished: true, stock: Number(x.stock) || 0 });
+    if (p) list.push({ id: p.id, code: p.code || "", name: p.name || "", is_semifinished: !!p.is_semifinished, stock: Number(x.stock) || 0 });
   });
   list.sort((a, b) => a.stock - b.stock);
   return list;
@@ -1953,9 +1953,9 @@ async function dsNegZeroExecute(list) {
   const bk = await sb.from("app_config").upsert({ id: "neg_nodes_backup",
     data: { saved, runId, ref, rows: snapRows }, updated_at: saved });
   if (bk.error) throw new Error("Снимката за връщане не се записа: " + bk.error.message);
-  // 2) Корекциите: +|минусът| за всеки възел → наличност 0.
+  // 2) Корекциите: +|минусът| за всяка позиция → наличност 0.
   const moves = list.map(p => ({ product_id: Number(p.id), kind: "корекция",
-    quantity: -(Number(p.stock) || 0), ref, note: "Нулиране на отрицателен възел (еднократна корекция)" }));
+    quantity: -(Number(p.stock) || 0), ref, note: "Нулиране на отрицателна наличност (еднократна корекция)" }));
   const ins = await sb.from("product_movements").insert(moves);
   if (ins.error) throw new Error("Корекциите не се записаха: " + ins.error.message);
   return { n: moves.length, total: moves.reduce((s, m) => s + (Number(m.quantity) || 0), 0), ref };
@@ -1966,11 +1966,11 @@ async function dsNegZeroUndo() {
   const r = await sb.from("app_config").select("data").eq("id", "neg_nodes_backup").maybeSingle();
   const b = r && r.data && r.data.data;
   if (!b || !b.rows || !b.rows.length || !b.ref) { alert("Няма запазено нулиране за връщане."); return false; }
-  if (!confirm(`↩ Връщане на нулирането от ${erpDMY((b.saved || "").slice(0, 10))} (${b.rows.length} възела)?\nКорекциите се изтриват — наличностите се връщат към минусите (плюс каквото е движено след това).`)) return false;
+  if (!confirm(`↩ Връщане на нулирането от ${erpDMY((b.saved || "").slice(0, 10))} (${b.rows.length} позиции)?\nКорекциите се изтриват — наличностите се връщат към минусите (плюс каквото е движено след това).`)) return false;
   const del = await sb.from("product_movements").delete().eq("ref", b.ref);
   if (del && del.error) { alert("Корекциите не се изтриха: " + del.error.message); return false; }
   try { await sb.from("app_config").upsert({ id: "neg_nodes_backup", data: { saved: b.saved, undone: new Date().toISOString(), rows: [] }, updated_at: new Date().toISOString() }); } catch (e) {}
-  alert(`↩ Изтрити са корекциите по ${b.rows.length} възела.`);
+  alert(`↩ Изтрити са корекциите по ${b.rows.length} позиции.`);
   return true;
 }
 
@@ -1997,10 +1997,9 @@ async function dsSemiCleanupView() {
   const stockChains = dsStockFindChains(data || []);
   const sbkr = await sb.from("app_config").select("data").eq("id", "stock_purge_backup").maybeSingle();
   const hasStockBackup = !!(sbkr && sbkr.data && sbkr.data.data && (sbkr.data.data.rows || []).length);
-  // ➖ Отрицателните възли — за еднократното нулиране.
+  // ➖ Отрицателните наличности — за еднократното нулиране.
   if (typeof dsRefreshStock === "function") { try { await dsRefreshStock(true); } catch (e) {} }
   const negNodes = dsNegNodes();
-  const negOther = (ERP.products || []).filter(p => p && !p.is_semifinished && (Number(p.stock) || 0) < 0).length;
   const nbkr = await sb.from("app_config").select("data").eq("id", "neg_nodes_backup").maybeSingle();
   const hasNegBackup = !!(nbkr && nbkr.data && nbkr.data.data && (nbkr.data.data.rows || []).length);
   const chainHtml = ch => {
@@ -2035,7 +2034,7 @@ async function dsSemiCleanupView() {
       <span class="spacer"></span>
       ${hasBackup ? `<button class="btn btn-small" id="dsc-undo" title="Връща последното разчистване по снимката: броячи, ключове и складови движения">↩ Върни последното разчистване</button>` : ""}
       ${hasStockBackup ? `<button class="btn btn-small" id="dsc-stock-undo" title="Връща последния архив на складовите партиди по снимката: ключове и статус (отчетеното не е пипано)">↩ Върни архива на партидите</button>` : ""}
-      ${hasNegBackup ? `<button class="btn btn-small" id="dsc-neg-undo" title="Трие корекциите от последното нулиране на отрицателните възли — наличностите се връщат към минусите">↩ Върни нулирането на възлите</button>` : ""}
+      ${hasNegBackup ? `<button class="btn btn-small" id="dsc-neg-undo" title="Трие корекциите от последното нулиране на отрицателните наличности — връщат се минусите">↩ Върни последното нулиране</button>` : ""}
     </div>
     <p class="hint">Това са недоотчетените вериги по <b>приключени или изцяло доставени</b> заявки. Разчистването ДООТЧИТА липсващото
       (бройките влизат в Склад детайли и веднага се изписват като продадени — наличността не мърда, но следата остава),
@@ -2061,23 +2060,22 @@ async function dsSemiCleanupView() {
     <div class="erp-toolbar" style="margin-top:10px">
       <button class="btn btn-primary" id="dsc-stock-go">🗄 Архивирай складовите партиди (${stockChains.length})</button>
     </div>` : `<p class="report-empty">Няма активни складови партиди.</p>`}
-    <h4 class="erp-group-head" style="margin-top:18px">➖ Отрицателни възли — ${negNodes.length}</h4>
-    <p class="hint">Междинните възли се правят и влагат в движение, без цехът да ги отчита като произведени — изписванията („вложен в …“) ги завличат в минус. Минусът е счетоводен, не физически.
-      Нулирането прави за всеки възел движение „корекция“ до нула; историята на движенията остава. Преди записа се пази снимка — „↩ Върни нулирането на възлите“ трие корекциите.
-      ${negOther ? `<br>ℹ Още <b>${negOther}</b> отрицателни позиции НЕ са възли — тях не ги пипам.` : ""}</p>
+    <h4 class="erp-group-head" style="margin-top:18px">➖ Отрицателни наличности — ${negNodes.length}</h4>
+    <p class="hint">Минусът е счетоводен, не физически: изделието е изписано (вложено в комплект или продадено), без производството му да е било отчетено.
+      Нулирането прави за всяка позиция движение „корекция“ до нула; историята на движенията остава. Преди записа се пази снимка — „↩ Върни последното нулиране“ трие корекциите.</p>
     ${negNodes.length ? `
     <table class="report-table erp-table">
-      <thead><tr><th>Код</th><th>Възел</th><th class="num">Наличност</th><th class="num">Корекция</th></tr></thead>
+      <thead><tr><th>Код</th><th>Детайл/артикул</th><th class="num">Наличност</th><th class="num">Корекция</th></tr></thead>
       <tbody>${negNodes.map(p => `<tr>
         <td data-label="Код"><b>${escapeHtml(p.code || "")}</b></td>
-        <td data-label="Възел">${escapeHtml(p.name || "")} <span class="erp-muted">#${p.id}</span></td>
+        <td data-label="Детайл/артикул">${escapeHtml(p.name || "")} <span class="erp-muted">#${p.id}${p.is_semifinished ? " възел" : ""}</span></td>
         <td class="num erp-warn" data-label="Наличност">${erpNum(Number(p.stock) || 0)}</td>
         <td class="num" data-label="Корекция">+${erpNum(-(Number(p.stock) || 0))}</td>
       </tr>`).join("")}</tbody>
     </table>
     <div class="erp-toolbar" style="margin-top:10px">
-      <button class="btn btn-primary" id="dsc-neg-go">➖ Нулирай отрицателните възли (${negNodes.length})</button>
-    </div>` : `<p class="report-empty">✅ Няма възли с отрицателна наличност.</p>`}`;
+      <button class="btn btn-primary" id="dsc-neg-go">➖ Нулирай отрицателните наличности (${negNodes.length})</button>
+    </div>` : `<p class="report-empty">✅ Няма позиции с отрицателна наличност.</p>`}`;
   v.querySelector("#dsc-back").addEventListener("click", () => erpRenderDetailStock());
   const ub = v.querySelector("#dsc-undo");
   if (ub) ub.addEventListener("click", async () => { if (await dsSemiUndo()) { await erpLoadAll(); dsSemiCleanupView(); } });
@@ -2117,7 +2115,7 @@ async function dsSemiCleanupView() {
     } catch (e) { alert("Грешка при архивирането: " + (e.message || e)); }
     dsSemiCleanupView();
   });
-  // ➖ Нулиране на отрицателните възли.
+  // ➖ Нулиране на отрицателните наличности.
   const nub = v.querySelector("#dsc-neg-undo");
   if (nub) nub.addEventListener("click", async () => { if (await dsNegZeroUndo()) { await erpLoadAll(); dsSemiCleanupView(); } });
   const ng = v.querySelector("#dsc-neg-go");
@@ -2128,16 +2126,16 @@ async function dsSemiCleanupView() {
     let fresh = null;
     try { fresh = await dsNegFreshList(); } catch (e) { fresh = null; }
     if (!fresh) { alert("Наличностите не се заредиха — нулирането е СПРЯНО, нищо не е записано.\nПровери връзката и опитай пак."); dsSemiCleanupView(); return; }
-    if (!fresh.length) { alert("Няма вече възли с отрицателна наличност — опреснявам списъка."); dsSemiCleanupView(); return; }
+    if (!fresh.length) { alert("Няма вече позиции с отрицателна наличност — опреснявам списъка."); dsSemiCleanupView(); return; }
     const totalUp = fresh.reduce((s, p) => s - (Number(p.stock) || 0), 0);
     const listTxt = fresh.slice(0, 15).map(p => `• ${p.code || ""} ${p.name || ""}: ${erpNum(Number(p.stock) || 0)} → 0`).join("\n")
-      + (fresh.length > 15 ? `\n… и още ${fresh.length - 15} възела` : "");
-    if (!confirm(`➖ НУЛИРАМ ${fresh.length} отрицателни възела (корекции общо +${erpNum(totalUp)} бр.):\n${listTxt}\n\nИсторията на движенията остава; записва се само по една корекция на възел.\nПреди записа се пази снимка — връща се с „↩ Върни нулирането на възлите“.\nДа продължа ли?`)) { dsSemiCleanupView(); return; }
+      + (fresh.length > 15 ? `\n… и още ${fresh.length - 15} позиции` : "");
+    if (!confirm(`➖ НУЛИРАМ ${fresh.length} отрицателни позиции (корекции общо +${erpNum(totalUp)} бр.):\n${listTxt}\n\nИсторията на движенията остава; записва се само по една корекция на позиция.\nПреди записа се пази снимка — връща се с „↩ Върни последното нулиране“.\nДа продължа ли?`)) { dsSemiCleanupView(); return; }
     ng.textContent = "нулирам…";
     try {
       const res = await dsNegZeroExecute(fresh);
       await erpLoadAll();
-      alert(`✅ Нулирани ${res.n} възела (корекции общо +${erpNum(res.total)} бр.).\nАко нещо не е наред — „↩ Върни нулирането на възлите“.`);
+      alert(`✅ Нулирани ${res.n} позиции (корекции общо +${erpNum(res.total)} бр.).\nАко нещо не е наред — „↩ Върни последното нулиране“.`);
     } catch (e) { alert("Грешка при нулирането: " + (e.message || e)); }
     dsSemiCleanupView();
   });
