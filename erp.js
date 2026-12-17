@@ -530,6 +530,7 @@ function erpDispatchTab(tab) {
     case "requirements": erpRenderRequirements(); break;
     case "operations":   erpRenderOperations(); break;
     case "customer":     erpRenderCustomerOrders(); break;
+    case "planning":     if (typeof erpPlanningView === "function") erpPlanningView(erpView(), () => erpSetTab("customer")); else erpView().innerHTML = `<p class="erp-warn">Модулът Планиране не е зареден.</p>`; break;
     case "archive":      erpRenderArchive(); break;
     case "pricelists":   erpRenderPriceLists(); break;
     case "plan":         erpRenderPlan(); break;

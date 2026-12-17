@@ -892,20 +892,18 @@ async function erpPlanningWeekView(v, wIdx, onBack) {
 }
 
 /* 🗓 Планиране от НАЧАЛНИЯ екран (Данко, 17.12.2026): бутонът, който беше
-   „🚚 План за седмицата“, отваря Планирането на цял екран (в ЕРП, раздел
-   „Заявки от клиенти“). Правата са същите (weekPlanAllowed в app.js). */
+   „🚚 План за седмицата“, отваря Планирането — вече СОБСТВЕН раздел в ЕРП
+   лентата (data-tab="planning", до Опаковки). Правата са същите
+   (weekPlanAllowed в app.js). */
 document.addEventListener("DOMContentLoaded", () => {
   const btn = document.getElementById("btn-loading");
   if (!btn || btn._plnWired) return;
   btn._plnWired = true;
-  btn.addEventListener("click", async () => {
+  btn.addEventListener("click", () => {
     try {
       ERP.officeMode = false;
-      ERP.tab = "customer";
+      ERP.tab = "planning";
       openErp();
-      if (!erpCOList) await erpLoadCustomerOrders();
-      if (typeof ERP_CO_EPOCH !== "undefined") ERP_CO_EPOCH++;   // спира течащия рендер на списъка, за да не премаже Планирането
-      erpPlanningView(erpView(), () => erpRenderCustomerOrders());
     } catch (e) { alert("Планирането не се отвори: " + (e.message || e)); }
   });
 });

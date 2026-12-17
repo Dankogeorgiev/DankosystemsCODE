@@ -964,7 +964,7 @@ async function erpRenderCustomerOrders() {
       ${typeof erpAIStart === "function" ? '<button class="btn btn-small" id="erp-co-ai" title="Качи сканирана заявка (PDF/снимка) — Claude я разчита, ти потвърждаваш">🤖 Разчети заявка (AI)</button>' : ""}
       ${typeof erpCutlistOpen === "function" ? '<button class="btn btn-small" id="erp-co-cutlist" title="Разкроят на Григор: избираш заявки → списък за рязане на тръби за Бинков (вид, размер, бройка — от рецептите × бройките)">🪚 Подготовка за производство</button>' : ""}
       <button class="btn btn-small btn-primary" id="erp-co-new">+ Нова заявка</button>
-      ${typeof erpPlanningView === "function" ? '<button class="btn btn-small" id="erp-co-planning" style="margin-left:auto" title="Чернова: клиентите със заявките им в папки + 3 колони-седмици, в които заявките се нареждат като квадратчета. Още нищо не се записва.">🗓 Планиране</button>' : ""}
+      ${typeof erpPlanningView === "function" ? '<button class="btn btn-small" id="erp-co-planning" style="margin-left:auto" title="Подреждане на заявките по седмици — отваря раздела 🗓 Планиране">🗓 Планиране</button>' : ""}
       ${typeof erpMechTab === "function" ? '<button class="btn btn-small" id="erp-co-mech" title="Механизмите: какво да се пуска от Прозорец, Планка за колело, Винкел Италия, Винкел потапящ и спирачките + поръчаните механизми по заявки">⚙ Механизми</button>' : ""}
       <button class="btn btn-small" id="erp-co-repeat" ${typeof erpMechTab === "function" ? "" : 'style="margin-left:auto" '}title="Едни и същи (или подобни) продукти, поръчани в няколко различни заявки — от един и същ клиент или от различни">🔁 Повтарящи се продукти</button>
     </div>
@@ -1010,7 +1010,9 @@ async function erpRenderCustomerOrders() {
   const mechBtn = document.getElementById("erp-co-mech");
   if (mechBtn) mechBtn.addEventListener("click", () => erpMechTab(false, () => erpRenderCustomerOrders()));
   const plnBtn = document.getElementById("erp-co-planning");
-  if (plnBtn) plnBtn.addEventListener("click", () => erpPlanningView(erpView(), () => erpRenderCustomerOrders()));
+  // Планирането е вече СОБСТВЕН раздел (Данко, 17.12.2026) — бутонът тук
+  // само превключва към него (с опресняване, за да хване новите заявки).
+  if (plnBtn) plnBtn.addEventListener("click", () => erpSetTab("planning", true));
   // „⚙ Механизми" (и Прозорец/Планка/Винкелите) живее в parts-report.js
   // (erpMechTab) — отваря се от бутона „⚙ Механизми" в тулбара тук.
   const cutBtn = document.getElementById("erp-co-cutlist");
