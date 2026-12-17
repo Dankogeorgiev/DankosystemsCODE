@@ -550,6 +550,7 @@ async function erpPlanningView(v, onBack) {
       <button class="btn btn-small" id="pln-next-w" title="Към по-късните седмици">▶</button>
       <span class="erp-count" style="margin-left:14px"><b>${planOrders.size}</b> заявки в плана${offView ? ` <span class="erp-muted">(част са извън показаните седмици)</span>` : ""}</span>
       <button class="btn btn-small" id="pln-samac" title="Репорт на английски за SAMAC: какво е планирано за доставка, за коя седмица и за коя дестинация">🇬🇧 Report SAMAC</button>
+      <button class="btn btn-small" id="pln-plan" title="Очаквани заявки (по ритъма на клиентите) + натоварване на цеховете срещу реалния им капацитет">📅 План</button>
     </div>
     <p class="hint" style="margin:4px 0 8px">Цъкни папка на клиент → излизат заявките му. ЕДИН клик на заявка → показва какво е поръчано; ДВОЕН клик → квадратче в първата седмица с всичките ѝ продукти. Цъкни „Седмица N“ → цялата седмица на цял екран: там групираш по клиент, махаш продукти и сменяш бройки — останалото става „Остатък“ за следващата седмица. Клик на квадратче го избира, клик в друга седмица го мести (може и с влачене); ✕ горе го връща при клиента, а ✕ до ОТДЕЛЕН продукт го праща за СЛЕДВАЩАТА седмица. Влачиш квадратче ВЪРХУ друго → застава пред него.</p>
     <div class="pln-grid">
@@ -616,6 +617,12 @@ async function erpPlanningView(v, onBack) {
   });
   v.querySelector("#pln-next-w").addEventListener("click", () => { PLN_START = plnNextOff(PLN_START); rr(); });
   v.querySelector("#pln-samac").addEventListener("click", () => plnSamacReport(oById));
+  // 📅 Планът за производство (прогноза + капацитет) — преместен тук от
+  // лентата с табовете (Данко, 17.12.2026); „← Назад" връща Планирането.
+  v.querySelector("#pln-plan").addEventListener("click", () => {
+    if (typeof erpRenderPlan === "function") erpRenderPlan(() => erpPlanningView(v, onBack));
+    else alert("Модулът План не е зареден.");
+  });
   v.querySelectorAll("[data-folder]").forEach(el => el.addEventListener("click", () => {
     const c = el.dataset.folder;
     if (PLN_OPEN.has(c)) PLN_OPEN.delete(c); else PLN_OPEN.add(c);

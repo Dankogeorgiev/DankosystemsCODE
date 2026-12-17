@@ -11,6 +11,7 @@
 
 let erpPlanQ = "";
 let erpPlanCache = null;   // данните се теглят веднъж; „⟳ Преизчисли" ги обновява
+let erpPlanBack = null;    // „← Назад" към Планирането (отваря се оттам, Данко 17.12.2026)
 
 async function erpPlanData() {
   try { if ((typeof erpCOList === "undefined" || !erpCOList) && typeof erpLoadCustomerOrders === "function") await erpLoadCustomerOrders(); } catch (e) {}
@@ -104,7 +105,8 @@ function erpPlanWeekLabel(dstr) {
   return `Седмица ${f(mon)} – ${f(sun)}`;
 }
 
-async function erpRenderPlan() {
+async function erpRenderPlan(onBack) {
+  if (typeof onBack === "function") erpPlanBack = onBack;
   const v = erpView();
   v.innerHTML = `<p class="erp-loading">Смятам плана… (заявки · времена · задачи · отчети)</p>`;
   try { await erpEnsureLoaded(); } catch (e) {}
@@ -179,6 +181,7 @@ async function erpRenderPlan() {
 
   v.innerHTML = `
     <div class="erp-toolbar">
+      ${erpPlanBack ? `<button class="btn btn-small" id="plan-back">← Назад към Планирането</button>` : ""}
       <h3 class="erp-h" style="margin:0">📅 План за производство</h3>
       <span class="spacer"></span>
       <input type="search" id="plan-q" placeholder="🔎 клиент / код… (Enter)" value="${escapeAttr(erpPlanQ)}" style="min-width:200px" />
@@ -217,6 +220,8 @@ async function erpRenderPlan() {
     </table>
     <p class="hint">Ритъмът е медианата на интервалите между заявките на клиента за този код; количеството — медианата на количествата. Закъснялата очаквана заявка е сигнал да подсетиш клиента или да заредиш склада предварително (Производство за склад).</p>`;
 
+  const bk = v.querySelector("#plan-back");
+  if (bk) bk.addEventListener("click", () => { const f = erpPlanBack; if (typeof f === "function") f(); });
   uiSearchEnter(v.querySelector("#plan-q"), val => { erpPlanQ = val; erpRenderPlan(); setTimeout(() => { const el = document.getElementById("plan-q"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 0); });
   const rf = v.querySelector("#plan-refresh");
   if (rf) rf.addEventListener("click", () => { erpPlanCache = null; erpRenderPlan(); });
