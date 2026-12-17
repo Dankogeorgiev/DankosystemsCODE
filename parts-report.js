@@ -24,6 +24,8 @@ const PARTS_KINDS = [
   { key: "vinkelit", label: "📐 Винкел Италия", rx: /^винкел\s*италия/i },
   // Само най-честият винкел — код 100461 (Данко, 15.12.2026).
   { key: "vinkelpot", label: "📐 Винкел потапящ", code: "100461" },
+  // Трите 45-градусови механизма (Данко, 17.12.2026).
+  { key: "meh45", label: "⚙ Механизъм 45 градуса", codes: ["101100", "101102", "101104"] },
   { key: "edinichka", label: "🔩 Единичка", code: "100493" },
   { key: "dvoika", label: "🔩 Двойка", code: "100475" },
   { key: "troika", label: "🔩 Тройка", code: "100652" },
@@ -36,6 +38,7 @@ const PARTS_KINDS = [
 /* Продуктът от вида ли е? По код (точно) или по име (регулярният израз). */
 function partsKindMatch(kind, p) {
   if (!p) return false;
+  if (Array.isArray(kind.codes)) return kind.codes.includes(String(p.code || "").trim());
   if (kind.code) return String(p.code || "").trim() === kind.code;
   return kind.rx.test(String(p.name || "").trim());
 }
