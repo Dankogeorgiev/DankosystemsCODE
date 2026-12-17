@@ -493,7 +493,11 @@ function erpCORowHtml(o) {
           <tr class="erp-clickable" data-id="${o.id}">
             <td data-label="Наш №">${erpCOIsNonstd(o) ? '<span title="Нестандартна поръчка — изделия по клиентски код" style="color:#f59e0b">📦</span> ' : ""}<b>${escapeHtml(o.ourNo || "—")}</b></td>
             <td data-label="Клиентски №">${escapeHtml(o.clientNo || "—")}</td>
-            <td data-label="Клиент">${escapeHtml(o.clientName || "")}</td>
+            <td data-label="Клиент">${escapeHtml(o.clientName || "")}${(() => {
+              // Дестинацията под клиента (Данко, 17.12.2026): Matera/Montebelluna и т.н.
+              const d = typeof plnDest === "function" ? plnDest(o) : "";
+              return d ? `<div class="co-dest" title="Дестинация на доставката (получателят от заявката)">🗺 ${escapeHtml(d)}</div>` : "";
+            })()}</td>
             <td data-label="Дата">${erpDMY(o.date)}</td>
             <td data-label="Срок">${erpDMY(o.deadline)}</td>
             <td class="num" data-label="Продукти">${(o.lines || []).length}</td>

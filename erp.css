@@ -1149,6 +1149,8 @@ button.co-mob-card:active { background: #eff6ff; }
 /* „✔ N дост." (Данко, 17.12.2026): вече доставеното по Продажбите —
    показва се дискретно, планира се само остатъкът. */
 .pln-dlv { color: #15803d; font-size: 11px; white-space: nowrap; }
+/* Дестинацията под клиента в списъка Заявки (Данко, 17.12.2026). */
+.co-dest { color: #4338ca; font-weight: 600; font-size: 11.5px; white-space: nowrap; }
 .plw-q { width: 76px; font-size: 16px; padding: 3px 6px; text-align: right; border: 1px solid #cbd5e1; border-radius: 8px; }
 .plw-qcell .pln-lx { margin-left: 4px; font-size: 14px; }
 .corep-table .plw-client td { background: #c7d2fe; font-weight: 800; font-size: 13.5px; border-top: 3px solid #818cf8; }
