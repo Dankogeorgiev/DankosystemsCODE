@@ -1160,3 +1160,10 @@ button.co-mob-card:active { background: #eff6ff; }
 .pln-nextdrop.pln-over, .pln-nextdrop:hover { background: #e0e7ff; border-color: #6366f1; }
 /* 💶 сума за фактуриране под заглавието на седмицата (само на екрана) */
 .pln-week-head .pln-wval { display: block; margin-top: 2px; font-size: 13px; font-weight: 800; color: #047857; }
+
+/* 🗄 Back up: табът мига, когато резервното копие е отпреди >7 дни. */
+.erp-tab.bk-nag { animation: bkNagBlink 1.4s ease-in-out infinite; }
+@keyframes bkNagBlink {
+  0%, 100% { }
+  50% { background: #fee2e2; color: #991b1b; box-shadow: 0 0 0 2px #ef4444 inset; }
+}

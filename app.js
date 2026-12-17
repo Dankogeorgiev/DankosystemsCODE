@@ -191,9 +191,12 @@ function applyAccess() {
     adminOnly.forEach(el => el.style.display = "");
     document.querySelector(".layout").style.display = "";
     // Производствен достъп: крием финансовите ЕРП табове (Финанси/Пулс вече са скрити чрез financeAllowed).
+    // „🗄 Back up" (data-tab="import") е само за пълните админи (Данко, 17.12.2026).
     const prod = !!MY_ACCESS.production;
-    document.querySelectorAll('.erp-tab[data-tab="sales"], .erp-tab[data-tab="pricelists"], .erp-tab[data-tab="purchases"]')
+    document.querySelectorAll('.erp-tab[data-tab="sales"], .erp-tab[data-tab="pricelists"], .erp-tab[data-tab="purchases"], .erp-tab[data-tab="import"]')
       .forEach(el => el.style.display = prod ? "none" : "");
+    // Мига „🗄 Back up", ако резервното копие е отпреди повече от 7 дни.
+    if (!prod && typeof erpBackupNag === "function") erpBackupNag();
     document.body.classList.toggle("hide-cost", prod);   // скрива себестойностите навсякъде
     document.body.classList.toggle("hide-sell", prod);   // скрива продажните цени (Заявки)
     return;

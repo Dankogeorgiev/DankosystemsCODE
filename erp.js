@@ -497,7 +497,7 @@ function erpSetTab(tab, force) {
   if (!tab) tab = "materials";
   // Производствен достъп: без финансовите модули.
   if (typeof MY_ACCESS !== "undefined" && MY_ACCESS && MY_ACCESS.production
-      && ["sales", "pricelists", "purchases", "supprofiles", "finance", "invoices", "payables", "receivables", "costsheet", "costrates"].includes(tab)) tab = "customer";
+      && ["sales", "pricelists", "purchases", "supprofiles", "finance", "invoices", "payables", "receivables", "costsheet", "costrates", "import"].includes(tab)) tab = "customer";
   const prevTab = ERP.tab;
   ERP.tab = tab;
   // „Отворени раздели" (като табове на документи) — добавяме отворения, ако още го няма.

@@ -297,33 +297,17 @@ async function erpApplyImport(staging, progress) {
 let erpImportFiles = [];   // [{name, rows:[...]}]
 let erpImportBusy = false;
 
+/* От 17.12.2026 (Данко) табът се казва „🗄 Back up" и показва САМО
+   резервното копие. Bizzio импортът (.xlsx) е махнат от екрана — кодът му
+   по-долу (erpOnFilesChosen/erpRunImport) стои, ако някога потрябва пак. */
 function erpRenderImport() {
   const v = erpView();
-  const totalRows = erpImportFiles.reduce((s, f) => s + f.rows.length, 0);
   v.innerHTML = `
     <div class="erp-import">
-      <p class="hint">Качи един или няколко Bizzio експорта (.xlsx). Импортът е идемпотентен —
-        повторно качване на същия файл не създава дубли.</p>
-      <div class="erp-toolbar">
-        <label class="btn btn-small btn-primary" for="erp-xlsx">⤓ Избери файлове (.xlsx)</label>
-        <input type="file" id="erp-xlsx" accept=".xlsx,.xls" multiple hidden />
-        <button class="btn btn-small" id="erp-import-clear" ${erpImportFiles.length ? "" : "disabled"}>Изчисти</button>
-        <span class="spacer"></span>
-        <button class="btn btn-primary" id="erp-import-run" ${erpImportFiles.length ? "" : "disabled"}>Стартирай импорт</button>
-      </div>
-      ${erpImportFiles.length ? `
-        <p class="erp-count">${erpImportFiles.length} файл(а), общо ${totalRows} реда:</p>
-        <ul class="erp-file-list">${erpImportFiles.map(f => `<li>📄 ${escapeHtml(f.name)} — ${f.rows.length} реда</li>`).join("")}</ul>
-        ${erpImportPreview(erpImportFiles[0].rows)}
-      ` : ""}
-      <div id="erp-import-report"></div>
-      ${typeof erpBackupSectionHtml === "function" ? erpBackupSectionHtml() : ""}
+      <div class="erp-head-row"><h3 class="erp-h">🗄 Back up — резервно копие на данните</h3></div>
+      ${typeof erpBackupSectionHtml === "function" ? erpBackupSectionHtml() : `<p class="erp-warn">Модулът за резервно копие не е зареден.</p>`}
     </div>`;
-
   if (typeof erpBackupWire === "function") erpBackupWire();
-  document.getElementById("erp-xlsx").addEventListener("change", erpOnFilesChosen);
-  document.getElementById("erp-import-clear").addEventListener("click", () => { erpImportFiles = []; erpRenderImport(); });
-  document.getElementById("erp-import-run").addEventListener("click", erpRunImport);
 }
 
 function erpImportPreview(rows) {

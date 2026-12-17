@@ -35,7 +35,22 @@ function bkDaysSince(iso) {
   return Math.floor((Date.now() - t) / 86400000);
 }
 
-/* Секцията в раздел „Импорт" — състояние + бутон. */
+/* Мига табът „🗄 Back up", когато копието е отпреди повече от 7 дни
+   (Данко, 17.12.2026: „да ми мига всяка седмица по един път"). Проверява се
+   при влизане; спира да мига веднага след ново копие. */
+async function erpBackupNag() {
+  const btn = document.querySelector('.erp-tab[data-tab="import"]');
+  if (!btn) return;
+  const info = await erpBackupLastInfo();
+  const d = info && info.at ? bkDaysSince(info.at) : null;
+  const old = (d == null || d > 7);
+  btn.classList.toggle("bk-nag", old);
+  if (old) btn.title = d == null
+    ? "⚠ Още няма правено резервно копие — направи едно!"
+    : `⚠ Последното резервно копие е отпреди ${d} дни — време е за ново!`;
+}
+
+/* Секцията в таба „🗄 Back up" — състояние + бутон. */
 function erpBackupSectionHtml() {
   return `
     <h4 class="erp-group-head">🗄 Резервно копие на данните</h4>
@@ -43,7 +58,7 @@ function erpBackupSectionHtml() {
       <button class="btn btn-small btn-primary" id="bk-run" title="Тегли всички таблици и сваля един файл на компютъра">🗄 Направи резервно копие</button>
       <span class="erp-muted" id="bk-last">…</span>
     </div>
-    <p class="hint">Файлът се сваля <b>на този компютър</b> — извън Supabase и извън GitHub. Пази последните няколко на външен диск или в Google Drive. Нощното копие на цялата база се прави автоматично от GitHub (Actions → „Резервно копие на Supabase").</p>`;
+    <p class="hint">Файлът се сваля <b>на този компютър</b> — извън Supabase и извън GitHub. Пази последните няколко на външен диск или в Google Drive. Нощното копие на цялата база се прави автоматично от GitHub (Actions → „Резервно копие на Supabase"). Мине ли повече от седмица без копие, табът „🗄 Back up" мига в червено, докато не направиш ново.</p>`;
 }
 async function erpBackupWire() {
   const btn = document.getElementById("bk-run");
@@ -132,4 +147,5 @@ async function erpBackupRun() {
   xb.disabled = false;
   const el = document.getElementById("bk-last");
   if (el) erpBackupWire();
+  try { erpBackupNag(); } catch (e) {}   // спира мигането на таба веднага
 }
