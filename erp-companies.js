@@ -196,15 +196,16 @@ function compTradeFor(p) {
    Доставчици/Всички водят към картоните на фирмите (новия изглед). */
 function compRenderDirectory(v) {
   const all = (typeof CONTACTS !== "undefined" && CONTACTS) || [];
-  const col = cat => (typeof catColor === "function") ? catColor(cat) : "#475569";
+  const col = cat => (typeof catColor === "function") ? catColor(cat) : "#e2e8f0";
+  const ink = cat => (typeof catInk === "function") ? catInk(cat) : "#334155";
   const grp = cat => (typeof catGroup === "function") ? catGroup(cat) : "Други";
   const cats = (typeof allCategories === "function") ? allCategories() : [...new Set(all.map(c => c.category).filter(Boolean))];
   const counts = {};
   all.forEach(c => { counts[c.category] = (counts[c.category] || 0) + 1; });
   const groups = { "Доставчици": [], "Клиенти": [], "Други": [] };
   cats.forEach(cat => (groups[grp(cat)] || groups["Други"]).push(cat));
-  const chip = cat => `<button class="cat-chip ${compDirCat === cat ? "active" : ""}" data-dircat="${escapeAttr(cat)}" style="background:${col(cat)}">${escapeHtml(cat)} (${counts[cat] || 0})</button>`;
-  let bar = `<div class="cat-allrow" style="margin-bottom:6px"><button class="cat-chip ${compDirCat === "" ? "active" : ""}" data-dircat="" style="background:#475569">Всички (${all.length})</button></div><div class="cat-groups">`;
+  const chip = cat => `<button class="cat-chip ${compDirCat === cat ? "active" : ""}" data-dircat="${escapeAttr(cat)}" style="background:${col(cat)};color:${ink(cat)}">${escapeHtml(cat)} (${counts[cat] || 0})</button>`;
+  let bar = `<div class="cat-allrow" style="margin-bottom:6px"><button class="cat-chip ${compDirCat === "" ? "active" : ""}" data-dircat="" style="background:#e2e8f0;color:#334155">Всички (${all.length})</button></div><div class="cat-groups">`;
   ["Доставчици", "Клиенти", "Други"].forEach(g => {
     if (!groups[g].length) return;
     const colsN = groups[g].length > 6 ? 3 : (groups[g].length > 3 ? 2 : 1);
@@ -238,10 +239,10 @@ function compRenderDirectory(v) {
       <button class="btn btn-small" id="comp-newc" title="Нов запис в указателя — фирма, лице, телефон, имейл, категория, бележка">+ Нов контакт</button>
       <button class="btn btn-small btn-primary" id="comp-add" title="Нова фирма с реквизити (за фактури/заявки)">+ Нов Клиент/Доставчик</button>
     </div>
-    <table class="report-table erp-table">
+    <table class="report-table erp-table comp-dir-table">
       <thead><tr><th>Категория</th><th>Фирма</th><th>Лице за контакт</th><th>Телефон</th><th>Имейл</th><th>Бележка</th><th></th></tr></thead>
       <tbody>${rows.map(c => `<tr class="erp-clickable" data-cdir="${c.id}" title="Клик = редакция на контакта">
-        <td><span class="cat-badge" style="background:${c.category ? col(c.category) : "#94a3b8"};color:#fff">${escapeHtml(c.category || "—")}</span></td>
+        <td><span class="cat-badge" style="background:${c.category ? col(c.category) : "#f1f5f9"};color:${c.category ? ink(c.category) : "#64748b"}">${escapeHtml(c.category || "—")}</span></td>
         <td><a href="#" class="comp-openc" data-cid="${c.id}" title="Отваря картона на фирмата — реквизити, паспорт на клиента/доставчика, хора, търгувано"><strong>${escapeHtml(c.company || "—")}</strong></a>${c.no_price_increase ? ' <span class="np-flag" title="Не пускаме увеличение">⚠</span>' : ""}${c.scope ? `<div class="c-scope">${escapeHtml(c.scope)}</div>` : ""}</td>
         <td>${escapeHtml(c.contact_person || "—")}</td>
         <td>${escapeHtml(c.phone || "—")}</td>

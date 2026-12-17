@@ -9,10 +9,14 @@ let contactCat = "";
 let inqCat = "";
 let inqSelected = new Set();
 
-// По-тъмна синя палитра (различни нюанси) — за да се чете белият текст.
+// Пастелна палитра (Данко, 17.12.2026): светъл фон + тъмен текст в същия
+// тон — спокойни цветове, текстът се чете. [фон, текст] по двойки.
 const CAT_PALETTE = [
-  "#1e3a8a", "#1e40af", "#1d4ed8", "#0c4a6e", "#075985", "#0e7490", "#155e75",
-  "#3730a3", "#4338ca", "#1e293b", "#334155", "#0f766e", "#115e59", "#312e81", "#164e63",
+  ["#dbeafe", "#1e40af"], ["#e0f2fe", "#075985"], ["#cffafe", "#155e75"],
+  ["#ccfbf1", "#115e59"], ["#d1fae5", "#065f46"], ["#ecfccb", "#3f6212"],
+  ["#fef9c3", "#854d0e"], ["#fef3c7", "#92400e"], ["#ffedd5", "#9a3412"],
+  ["#fee2e2", "#991b1b"], ["#fce7f3", "#9d174d"], ["#f3e8ff", "#6b21a8"],
+  ["#e0e7ff", "#3730a3"], ["#e2e8f0", "#334155"], ["#f1f5f9", "#475569"],
 ];
 
 const CONTACT_CATEGORIES = [
@@ -96,7 +100,7 @@ function allCategories() {
   return [...set];
 }
 let CAT_COLOR_MAP = null, CAT_COLOR_SRC = null;   // кеш до промяна на списъка
-function catColor(cat) {
+function catPair(cat) {
   if (!CAT_COLOR_MAP || CAT_COLOR_SRC !== CONTACTS) {
     CAT_COLOR_MAP = new Map(); CAT_COLOR_SRC = CONTACTS;
     allCategories().forEach((c, i) => CAT_COLOR_MAP.set(c, CAT_PALETTE[i % CAT_PALETTE.length]));
@@ -106,6 +110,8 @@ function catColor(cat) {
   const i = Math.abs([...String(cat)].reduce((a, ch) => a + ch.charCodeAt(0), 0));
   return CAT_PALETTE[i % CAT_PALETTE.length];
 }
+function catColor(cat) { return catPair(cat)[0]; }   // фонът (пастелен)
+function catInk(cat) { return catPair(cat)[1]; }     // текстът (тъмен в същия тон)
 function catGroup(cat) {
   if (/^Клиент/.test(cat)) return "Клиенти";
   if (/^Доставчик/.test(cat)) return "Доставчици";
@@ -118,9 +124,9 @@ function renderCatBar() {
   const groups = { "Доставчици": [], "Клиенти": [], "Други": [] };
   allCategories().forEach(cat => { (groups[catGroup(cat)] || groups["Други"]).push(cat); });
 
-  const chip = cat => `<button class="cat-chip ${contactCat === cat ? "active" : ""}" data-cat="${escapeAttr(cat)}" style="background:${catColor(cat)}">${escapeHtml(cat)} (${counts[cat] || 0})</button>`;
+  const chip = cat => `<button class="cat-chip ${contactCat === cat ? "active" : ""}" data-cat="${escapeAttr(cat)}" style="background:${catColor(cat)};color:${catInk(cat)}">${escapeHtml(cat)} (${counts[cat] || 0})</button>`;
 
-  let html = `<div class="cat-allrow"><button class="cat-chip ${contactCat === "" ? "active" : ""}" data-cat="" style="background:#475569">Всички (${CONTACTS.length})</button></div><div class="cat-groups">`;
+  let html = `<div class="cat-allrow"><button class="cat-chip ${contactCat === "" ? "active" : ""}" data-cat="" style="background:#e2e8f0;color:#334155">Всички (${CONTACTS.length})</button></div><div class="cat-groups">`;
   ["Доставчици", "Клиенти", "Други"].forEach(g => {
     if (!groups[g] || !groups[g].length) return;
     const cols = groups[g].length > 6 ? 3 : (groups[g].length > 3 ? 2 : 1);
@@ -165,7 +171,7 @@ function renderContacts() {
     const tr = document.createElement("tr");
     const flag = c.no_price_increase ? ` <span class="np-flag" title="Не пускаме увеличение">⚠</span>` : "";
     tr.innerHTML = `
-      <td><span class="cat-badge" style="background:${c.category ? catColor(c.category) : "#94a3b8"};color:#fff">${escapeHtml(c.category) || "—"}</span></td>
+      <td><span class="cat-badge" style="background:${c.category ? catColor(c.category) : "#f1f5f9"};color:${c.category ? catInk(c.category) : "#64748b"}">${escapeHtml(c.category) || "—"}</span></td>
       <td><strong>${escapeHtml(c.company) || "—"}</strong>${flag}${c.scope ? `<div class="c-scope">${escapeHtml(c.scope)}</div>` : ""}</td>
       <td>${escapeHtml(c.contact_person) || "—"}</td>
       <td>${escapeHtml(c.phone) || "—"}</td>
@@ -332,8 +338,8 @@ function renderInqCatBar() {
   const counts = {}; withEmail.forEach(c => { counts[c.category] = (counts[c.category] || 0) + 1; });
   // само категориите, които наистина имат контакти с имейл (без празните)
   const cats = Object.keys(counts).filter(c => c).sort((a, b) => a.localeCompare(b, "bg"));
-  const chip = cat => `<button class="cat-chip ${inqCat === cat ? "active" : ""}" data-cat="${escapeAttr(cat)}" style="background:${catColor(cat)}">${escapeHtml(cat)} (${counts[cat]})</button>`;
-  bar.innerHTML = `<button class="cat-chip ${inqCat === "" ? "active" : ""}" data-cat="" style="background:#475569">Всички (${withEmail.length})</button>` + cats.map(chip).join("");
+  const chip = cat => `<button class="cat-chip ${inqCat === cat ? "active" : ""}" data-cat="${escapeAttr(cat)}" style="background:${catColor(cat)};color:${catInk(cat)}">${escapeHtml(cat)} (${counts[cat]})</button>`;
+  bar.innerHTML = `<button class="cat-chip ${inqCat === "" ? "active" : ""}" data-cat="" style="background:#e2e8f0;color:#334155">Всички (${withEmail.length})</button>` + cats.map(chip).join("");
   bar.querySelectorAll(".cat-chip").forEach(b => b.addEventListener("click", () => {
     inqCat = b.dataset.cat; renderInqCatBar();
     renderInqSuppliers(document.getElementById("inq-filter").value);
@@ -349,7 +355,7 @@ function renderInqSuppliers(term) {
   cont.innerHTML = list.map(c =>
     `<div class="inq-sup">
       <label class="inq-pick"><input type="checkbox" data-id="${c.id}" ${inqSelected.has(c.id) ? "checked" : ""} />
-        <span class="cat-dot" style="background:${catColor(c.category)}"></span>
+        <span class="cat-dot" style="background:${catInk(c.category)}"></span>
         <strong>${escapeHtml(c.company)}</strong> <span class="muted inq-cat">${escapeHtml(c.category || "")}</span></label>
       <a href="mailto:${escapeAttr(c.email)}" class="inq-mail" title="Изпрати имейл">${escapeHtml(c.email)}</a>
     </div>`).join("")
