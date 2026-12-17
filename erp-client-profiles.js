@@ -272,6 +272,9 @@ function cliLbl(list, k) { const x = (list || []).find(i => i[0] === k); return 
    диалог (табът Паспорти клиенти), и ВГРАДЕН в картона Клиенти/Доставчици:
    cliFormPrep (данните) → cliFormHtml (тялото) → cliFormWire (кабелите). */
 async function cliFormPrep(name) {
+  // Паспортът се отваря и отвън (Ценови листи, картона) — профилите може
+  // още да не са заредени; без това качването на файл/Запази гърмят на null.
+  await cliLoad();
   const key = cliKey(name);
   const p = JSON.parse(JSON.stringify(cliProfile(name) || {}));
   p.contacts = p.contacts || CLI_ROLES.map(([role]) => ({ role, name: "", phone: "", email: "", note: "" }));
@@ -533,8 +536,9 @@ function cliFormWire(wrap, name, prep, close, opts) {
     CLI_PROFILES.byKey[key] = collect();
     if (await cliSave()) {
       close(); cliUpdateBadge();
-      // Вграден в картона (Клиенти/Доставчици) — не превключваме към таба Паспорти.
-      if (!embed) erpRenderClientProfiles();
+      // Списъкът се опреснява САМО ако е активен табът Паспорти — отворен
+      // от другаде (Ценови листи), прерисуването би затрило чуждия екран.
+      if (!embed && typeof ERP !== "undefined" && ERP.tab === "cliprofiles") erpRenderClientProfiles();
     }
   });
 }
