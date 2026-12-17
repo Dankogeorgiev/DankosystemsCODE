@@ -1291,6 +1291,12 @@ async function erpFlowDropSeries(rows) {
             if (pid && use > 0) back.push({ product_id: pid, kind: "изписване", quantity: -use, ref: "consume:" + r.id, note: "Вложен в " + (d.code || d.product || "") });
           });
           if (back.length) await sb.from("product_movements").insert(back);
+          // Върнатата разлика (used − keep) може да е била авто-заприходена —
+          // приспадаме наличните авто-отчети, за да няма фалшив плюс.
+          for (const c of src.consumes) {
+            const pid = Number(c && c.pid) || 0, ret = (Number(c && c.per) || 0) * (used - keep);
+            if (pid && ret > 0) { try { await erpAutoEat(pid, ret, "drop" + r.id, "Приспаднат авто-отчет — анулирана серия", "autoprod:" + r.id); } catch (e) {} }
+          }
         } catch (e) { console.error("drop consume", e); }
       }
     }
@@ -1417,6 +1423,89 @@ async function erpFlowFinishOrder(sampleId) {
   }
   for (let i = 0; i < jobs.length; i += 5) await Promise.all(jobs.slice(i, i + 5).map(f => f()));
   return { closed, shared };
+}
+
+/* ---------- ЧАСТИЧНА доставка → остатъкът в Цеховете (Данко, 17.12.2026) ----
+   След частична продажба цеховете трябва да виждат ОСТАТЪКА за доставка, не
+   първоначалните количества. За всеки ред на заявката: остатък за производство
+   = (поръчано − доставено) − запазеното за заявката в склада (нетването, вече
+   смалено пропорционално от erpScaleNetting). Делът на заявката във финалната
+   серия слиза до този остатък, а под-възлите по веригата (prevKey) —
+   пропорционално (закръглено нагоре, за да не подрежем възли). СПОДЕЛЕНА серия:
+   пипа се само делът на тази заявка. Нищо не се връща в склада и движенията
+   НЕ се пипат (като erpFlowFinishOrder). Дял, стигнал нулата, затваря реда само
+   ако никоя друга заявка няма дял в него. */
+async function erpFlowPartialDelivery(orderId, orderData) {
+  const sid = String(orderId);
+  const lines = (orderData && orderData.lines) || [];
+  if (!lines.length) return "";
+  let reserved = {};
+  try {
+    const { data } = await sb.from("app_config").select("data").eq("id", "flow_netting").maybeSingle();
+    reserved = (((data && data.data && data.data.byOrder) || {})[sid]) || {};
+  } catch (e) {}
+  const all = await erpSelectAll("tasks", "id,done,data", "data->source->>flow", "true");
+  const rows = (all && all.data) || [];
+  const byKey = {};
+  rows.forEach(r => { const s = ((r.data || {}).source) || {}; if (s.kind === "series" && s.seriesKey) byKey[s.seriesKey] = r; });
+  const stamp = new Date().toISOString();
+  const jobs = []; let touched = 0;
+  for (const line of lines) {
+    const pid = Number(line.productId) || 0;
+    if (!pid) continue;
+    const remain = Math.max(0, (erpToNum(line.qty) || 0) - (Number(line.delivered) || 0));
+    const keepProd = Math.max(0, remain - (Number(reserved[pid]) || 0));
+    const finals = rows.filter(r => {
+      const d = r.data || {}, s = d.source || {};
+      return s.kind === "series" && s.last && Number(s.pid) === pid && !d.closed && !r.done
+        && ((s.orders || []).some(o => String(o.id) === sid && (Number(o.qty) || 0) > 0));
+    });
+    if (!finals.length) continue;
+    let total = 0;
+    finals.forEach(r => { const o = (r.data.source.orders || []).find(x => String(x.id) === sid); total += Number(o && o.qty) || 0; });
+    let cut = Math.max(0, total - keepProd);
+    if (cut <= 0) continue;
+    for (const fr of finals) {
+      if (cut <= 0) break;
+      const fo = ((fr.data.source || {}).orders || []).find(x => String(x.id) === sid);
+      const oldShare = Number(fo && fo.qty) || 0;
+      if (!(oldShare > 0)) continue;
+      const take = Math.min(oldShare, cut); cut -= take;
+      const newShare = oldShare - take;
+      const ratio = newShare / oldShare;
+      // Веригата: финалната серия + назад по prevKey И по gate ключовете
+      // (възлите, които се влагат при сглобяването) — както dsSemiPlanChain.
+      // Готови (done) редове не се пипат: никога не съживяваме архивирани.
+      const queue = [fr]; const seen = new Set();
+      while (queue.length) {
+        const cur = queue.shift();
+        if (!cur || seen.has(cur.id)) continue;
+        seen.add(cur.id);
+        const d = cur.data || {}, s = d.source || {};
+        if (s.prevKey && byKey[s.prevKey]) queue.push(byKey[s.prevKey]);
+        if (Array.isArray(s.gate)) s.gate.forEach(g => {
+          const gk = (typeof g === "string") ? g : (g && g.key);
+          if (gk && byKey[gk]) queue.push(byKey[gk]);
+        });
+        if (cur.done) continue;
+        const o = (s.orders || []).find(x => String(x.id) === sid);
+        if (o) {
+          const os = Number(o.qty) || 0;
+          const ns = (cur === fr) ? newShare : Math.ceil(os * ratio);
+          if (ns < os) {
+            d.qty = Math.max(0, (Number(d.qty) || 0) - (os - ns));
+            o.qty = ns;
+            const q = Number(d.qty) || 0, p = Number(d.produced) || 0;
+            const dn = q > 0 ? p >= q : !(s.orders || []).some(x => (Number(x.qty) || 0) > 0);
+            touched++;
+            jobs.push(((row, dd, isDone) => () => sb.from("tasks").update({ data: dd, done: isDone, updated_at: stamp }).eq("id", row.id))(cur, d, dn));
+          }
+        }
+      }
+    }
+  }
+  for (let i = 0; i < jobs.length; i += 5) await Promise.all(jobs.slice(i, i + 5).map(f => f()));
+  return touched ? `\n🛠 Цеховете са сведени до остатъка за доставка (${touched} ${touched === 1 ? "ред" : "реда"}).` : "";
 }
 
 async function erpFlowRemoveOrder(sampleId) {
@@ -1588,6 +1677,84 @@ async function erpStockCredit(pid, qty, note, ref) {
   try {
     await sb.from("product_movements").insert({ product_id: Number(pid), kind: "заприходяване", quantity: qty, ref: ref || "", note: note || "" });
   } catch (e) { console.error("stock credit", e); }
+}
+
+/* ---------- СКЛАДЪТ НИКОГА НА МИНУС (Данко, 17.12.2026) ----------
+   Логиката на Данко: щом детайл се ВЛАГА или ПРОДАВА, значи е произведен —
+   дори цехът да не го е отчел. Затова:
+   1) erpAutoTopUp: преди запис на изписвания проверява ПРЕСНИТЕ наличности
+      (v_product_stock) и за всяка позиция, която би отишла под нулата, първо
+      заприходява липсващото („Авто-отчет при влагане“, ref autoprod:<ctx>).
+   2) erpAutoEat: когато цехът ПОСЛЕ отчете производството, наличните
+      авто-отчети се „изяждат“ с компенсираща корекция (ref autoeat:<ctx>),
+      за да не се удвоят бройките. Следата остава: по autoprod:/autoeat:
+      се вижда кой влага без отчет и колко.
+   При грешка при четене/запис НЕ блокираме операцията — тя минава както
+   досега (евентуалният минус се хваща после от „➖ Отрицателни наличности“). */
+async function erpAutoTopUp(rows, ctxNote, ctxId) {
+  const net = {};
+  (rows || []).forEach(r => {
+    if (!r || !r.product_id) return;
+    net[r.product_id] = (net[r.product_id] || 0) + (Number(r.quantity) || 0);
+  });
+  const ids = Object.keys(net).filter(id => net[id] < 0).map(Number);
+  if (!ids.length) return [];
+  const stock = {};
+  try {
+    const res = await sb.from("v_product_stock").select("id,stock").in("id", ids);
+    if (!res || res.error) return [];
+    (res.data || []).forEach(r => { stock[r.id] = Number(r.stock) || 0; });
+  } catch (e) { return []; }
+  const ups = [];
+  ids.forEach(pid => {
+    const short = -net[pid] - Math.max(0, Number(stock[pid]) || 0);
+    if (short > 0.000001) ups.push({
+      product_id: Number(pid), kind: "заприходяване", quantity: Math.round(short * 1000) / 1000,
+      ref: "autoprod:" + (ctxId || ""), note: "Авто-отчет при влагане — " + (ctxNote || "") });
+  });
+  if (!ups.length) return [];
+  try {
+    const ins = await sb.from("product_movements").insert(ups);
+    if (ins && ins.error) return [];
+  } catch (e) { return []; }
+  return ups;
+}
+
+// Приспада наличните авто-отчети на детайл при реален отчет/връщане на qty
+// бройки. Връща колко е приспаднато (0 при нищо/грешка). capRef (по избор):
+// таван — изяжда се най-много колкото е авто-заприходено ТОЧНО по този ref
+// (при корекция на отчет не бива да се ядат чужди авто-отчети).
+async function erpAutoEat(pid, qty, ctxId, note, capRef) {
+  if (!pid || !(qty > 0)) return 0;
+  if (capRef) {
+    try {
+      const c = await sb.from("product_movements").select("quantity").eq("product_id", Number(pid)).eq("ref", capRef);
+      if (!c || c.error) return 0;
+      let own = 0; (c.data || []).forEach(r => { own += Number(r.quantity) || 0; });
+      if (own <= 0) return 0;
+      qty = Math.min(qty, own);
+    } catch (err) { return 0; }
+  }
+  let avail = 0;
+  try {
+    const a = await sb.from("product_movements").select("quantity").eq("product_id", Number(pid)).like("ref", "autoprod:%");
+    if (!a || a.error) return 0;
+    let made = 0; (a.data || []).forEach(r => { made += Number(r.quantity) || 0; });
+    if (made <= 0) return 0;
+    const e = await sb.from("product_movements").select("quantity").eq("product_id", Number(pid)).like("ref", "autoeat:%");
+    if (!e || e.error) return 0;
+    let eaten = 0; (e.data || []).forEach(r => { eaten += Math.abs(Number(r.quantity) || 0); });
+    avail = made - eaten;
+  } catch (err) { return 0; }
+  const eat = Math.min(avail, qty);
+  if (!(eat > 0.000001)) return 0;
+  try {
+    const ins = await sb.from("product_movements").insert({
+      product_id: Number(pid), kind: "корекция", quantity: -Math.round(eat * 1000) / 1000,
+      ref: "autoeat:" + (ctxId || ""), note: note || "Приспаднат авто-отчет — цехът отчете производството" });
+    if (ins && ins.error) return 0;
+  } catch (err) { return 0; }
+  return eat;
 }
 
 // Дялове на заявките от бройките [from, to) на споделена серия — по реда на
@@ -1982,6 +2149,9 @@ async function erpFlowStockIn(t) {
   src.stocked = produced;   // локален синхрон (и при загубена заявка — чужд клиент я пое)
   if (delta <= 0) return;
   await erpStockCredit(src.pid, delta, "Производство · " + (t.code || t.product || ""), "prod:" + t.id);
+  // Цехът отчете: наличните авто-отчети за този детайл се приспадат, за да
+  // не се удвоят бройките (влагането/продажбата вече ги е самозаприходила).
+  try { await erpAutoEat(src.pid, delta, t.id); } catch (e) {}
   // Готовото изделие на ЗАЯВКА стои на рафта ПАЗЕНО за нея до продажбата —
   // дозаключваме заприходеното към резервацията ѝ (кръстосано нетване). Иначе
   // следваща заявка го вижда „свободно" в Склад детайли и го нетва повторно,
@@ -2012,7 +2182,11 @@ async function erpFlowConsume(t) {
     const use = (Number(c && c.per) || 0) * delta;
     if (pid && use > 0) rows.push({ product_id: pid, kind: "изписване", quantity: -use, ref: "consume:" + t.id, note: "Вложен в " + (t.code || t.product || "") });
   });
-  if (rows.length) { try { await sb.from("product_movements").insert(rows); } catch (e) { console.error("consume", e); } }
+  if (rows.length) {
+    // Складът никога на минус: недостигащите части се авто-заприходяват.
+    try { await erpAutoTopUp(rows, "вложени в " + (t.code || t.product || ""), t.id); } catch (e) {}
+    try { await sb.from("product_movements").insert(rows); } catch (e) { console.error("consume", e); }
+  }
 }
 
 // При отчитане на РЯЗАНЕТО (първата операция) — изписва материала от склад
@@ -2074,7 +2248,12 @@ async function erpFlowRollback(t) {
         const pid = Number(c && c.pid) || 0, use = (Number(c && c.per) || 0) * back;
         if (pid && use > 0) rows.push({ product_id: pid, kind: "заприходяване", quantity: use, ref: "consumefix:" + t.id, note: "Корекция на отчет · върнат от " + (t.code || t.product || "") });
       });
-      if (rows.length) { try { await sb.from("product_movements").insert(rows); out.parts = rows.length; } catch (e) { console.error("rollback consume", e); } }
+      if (rows.length) {
+        try { await sb.from("product_movements").insert(rows); out.parts = rows.length; } catch (e) { console.error("rollback consume", e); }
+        // Върнати вложени части: приспадаме само каквото СЪЩАТА задача е
+        // авто-заприходила (capRef) — чужди авто-отчети не се пипат.
+        for (const row of rows) { try { await erpAutoEat(row.product_id, row.quantity, "fix" + t.id, "Приспаднат авто-отчет — коригиран отчет", "autoprod:" + t.id); } catch (e) {} }
+      }
       src.consumedUnits = produced;
     }
   }

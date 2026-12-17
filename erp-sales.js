@@ -482,6 +482,9 @@ async function erpUnpostSale(o) {
   if (e1.error) { alert("Грешка при връщане на материалите: " + e1.error.message); return; }
   const e2 = await sb.from("product_movements").delete().eq("ref", ref);
   if (e2.error) { alert("Грешка при връщане на детайлите: " + e2.error.message); return; }
+  // Авто-отчетите, направени от тази продажба, също падат — иначе остава
+  // фалшив плюс (изписването е върнато, а самозаприходеното би останало).
+  try { await sb.from("product_movements").delete().eq("ref", "autoprod:sale" + (o.saleNo || "")); } catch (e) {}
   o.posted = false; o.postedAt = null;
   try { await erpSaveSale(o); } catch (e) { alert("⚠ Движенията са върнати, но статусът не се записа: " + (e.message || e)); }
   if (typeof erpRecvRemoveForSales === "function") { try { await erpRecvRemoveForSales([o.id]); } catch (e) {} }
@@ -762,15 +765,23 @@ async function erpPostSale(o) {
       if (ins.error) { alert("Грешка при движенията на материали: " + ins.error.message); return; }
     }
   }
+  const autoNotes = [];
   if (dids.length) {
+    // Продаденото се изписва ИЗЦЯЛО (Данко, 17.12.2026): щом го продаваме,
+    // значи сме го имали. Липсата по склад се покрива с авто-отчет
+    // (erpAutoTopUp) — складът не отива на минус и нищо не се прескача.
     const dMoves = [];
     dids.forEach(pid => {
-      const haveNow = Math.max(0, Number((ERP.prodById[pid] || {}).stock) || 0);   // след сглобяването
-      const wq = Math.min(Math.abs(detailNeed[pid]), haveNow);
-      if (wq > 0) dMoves.push({ product_id: Number(pid), kind: "изписване", quantity: -wq, ref, note: "Продажба" });
-      if (wq < detailNeed[pid]) { const p = ERP.prodById[pid] || {}; skippedNotes.push(`• ${p.code || ""} ${p.name || ""}: ${erpNum(detailNeed[pid] - wq)} бр. не са изписани (нямаше наличност)`); }
+      const need = Math.abs(detailNeed[pid]) || 0;
+      if (need > 0) dMoves.push({ product_id: Number(pid), kind: "изписване", quantity: -need, ref, note: "Продажба" });
     });
     if (dMoves.length) {
+      if (typeof erpAutoTopUp === "function") {
+        try {
+          const ups = await erpAutoTopUp(dMoves, "продажба №" + (o.saleNo || ""), "sale" + (o.saleNo || Date.now().toString(36)));
+          (ups || []).forEach(u => { const p = ERP.prodById[u.product_id] || {}; autoNotes.push(`• ${p.code || ""} ${p.name || ""}: авто-отчетени ${erpNum(u.quantity)} бр. (цехът не ги беше отчел)`); });
+        } catch (e) {}
+      }
       const dIns = await sb.from("product_movements").insert(dMoves);
       if (dIns.error) { alert("Грешка при движенията на детайли: " + dIns.error.message); return; }
     }
@@ -791,6 +802,7 @@ async function erpPostSale(o) {
     + (dids.length ? `\nИзписани ${dids.length} готови детайла от Склад детайли.` : "")
     + (asmNotes.length ? `\n` + asmNotes.join("\n") : "")
     + (mids.length ? `\nИзписани ${mids.length} материала от склад материали.` : "")
+    + (autoNotes.length ? `\n\n➕ Авто-отчетени детайли (изписани изцяло, липсата е самозаприходена):\n` + autoNotes.slice(0, 12).join("\n") + (autoNotes.length > 12 ? `\n…и още ${autoNotes.length - 12}` : "") : "")
     + (skippedNotes.length ? `\n\n⚠ БЕЗ складово движение (нямаше наличност — складът НЕ е на минус):\n` + skippedNotes.slice(0, 12).join("\n") + (skippedNotes.length > 12 ? `\n…и още ${skippedNotes.length - 12}` : "") : "")
     + closedNote);
   erpRenderSaleForm(o);
@@ -839,9 +851,16 @@ async function erpMarkOrderDone(orderId, saleLines) {
           + (closedRows ? `\n🗄 Затворени ${closedRows} отворени реда в Цехове (отидоха в архива).` : "")
           + semiNote;
       }
+      // Частична доставка → цеховете виждат ОСТАТЪКА, не първоначалното
+      // (Данко, 17.12.2026). Вика се СЛЕД erpScaleNetting — остатъкът за
+      // производство се смята с вече смаленото запазено в склада.
+      let taskNote = "";
+      if (typeof erpFlowPartialDelivery === "function") {
+        try { taskNote = await erpFlowPartialDelivery(orderId, d); } catch (e) { console.error("partial tasks", e); }
+      }
       const rem = lines.filter(l => (Number(l.delivered) || 0) < (erpToNum(l.qty) || 0))
         .map(l => `• ${l.code ? l.code + " " : ""}${l.ourName || l.name || ""}: остават ${erpNum((erpToNum(l.qty) || 0) - (Number(l.delivered) || 0))} бр.`);
-      return `\n\n📦 Заявка №${d.ourNo || ""} — частична доставка. Остава да се издължи:\n` + rem.join("\n");
+      return `\n\n📦 Заявка №${d.ourNo || ""} — частична доставка. Остава да се издължи:\n` + rem.join("\n") + taskNote;
     }
   } catch (e) {}
   try {

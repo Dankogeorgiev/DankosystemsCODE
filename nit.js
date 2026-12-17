@@ -1005,6 +1005,8 @@ async function nitCombineStock(extraPairs, worker) {
           if (xp) rows.push({ product_id: xp, kind: "изписване", quantity: -q * (Number(x.per) || 1), ref, note: note + " · влага " + x.code });
         }
       });
+      // Складът никога на минус: недостигащите половини се авто-заприходяват.
+      if (typeof erpAutoTopUp === "function") { try { await erpAutoTopUp(rows, "авто-сглобяване " + c.to, "nit" + Date.now().toString(36)); } catch (e) {} }
       await sb.from("product_movements").insert(rows);
       nitCombineStock.last.push({ op: `Авто-сглобяване Л+Д (${c.label})`, code: c.to, delta: q });
       if (matRows.length) { try { await sb.from("stock_movements").insert(matRows); } catch (e) { /* следващия отчет */ } }
@@ -1247,8 +1249,12 @@ async function nitSyncStock(rec) {
   nitSyncStock.last = applied.filter(a => a.delta).map(a => ({ op: a.op, code: a.code, delta: a.delta }));
   if (missing.length) alert("⚠ СКЛАДЪТ не бе обновен за: " + missing.join(", ") + "\n\nТези кодове не се намират в Продукти (или няма връзка с базата). Отчетът се записва нормално.");
   if (!moves.length && !matMoves.length) return true;
-  // Проверка ПРЕДИ движенията: какво отива на минус (обикновено значи, че
-  // предишната операция не е отчетена).
+  // Складът никога на минус (Данко, 17.12.2026): каквото би отишло под нулата,
+  // първо се авто-заприходява. nitNegativeWarn остава като предпазна мрежа —
+  // след авто-отчета нормално мълчи.
+  if (moves.length && typeof erpAutoTopUp === "function") {
+    try { await erpAutoTopUp(moves, "занитване · " + (rec.worker || ""), "nit" + Date.now().toString(36)); } catch (e) {}
+  }
   let negMsg = "";
   try { negMsg = await nitNegativeWarn(moves); } catch (e) { negMsg = ""; }
   if (moves.length) {

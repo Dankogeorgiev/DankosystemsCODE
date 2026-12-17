@@ -252,6 +252,48 @@
     } catch (e) { return 0; }
   }
 
+  // Складът никога на минус (Данко, 17.12.2026) — порт на erpAutoTopUp /
+  // erpAutoEat от erp-orders.js: 1) преди изписване недостигащото се
+  // авто-заприходява (ref autoprod:); 2) при реален отчет наличните
+  // авто-отчети се приспадат (ref autoeat:), за да не се удвоят бройките.
+  async function autoTopUp(c, rows, ctxNote, ctxId) {
+    const net = {};
+    (rows || []).forEach(r => { if (r && r.product_id) net[r.product_id] = (net[r.product_id] || 0) + n(r.quantity); });
+    const ids = Object.keys(net).filter(id => net[id] < 0).map(Number);
+    if (!ids.length) return;
+    const stock = {};
+    try {
+      const res = await c.from("v_product_stock").select("id,stock").in("id", ids);
+      if (!res || res.error) return;
+      (res.data || []).forEach(r => { stock[r.id] = n(r.stock); });
+    } catch (e) { return; }
+    const ups = [];
+    ids.forEach(pid => {
+      const short = -net[pid] - Math.max(0, n(stock[pid]));
+      if (short > 0.000001) ups.push({ product_id: Number(pid), kind: "заприходяване", quantity: Math.round(short * 1000) / 1000, ref: "autoprod:" + (ctxId || ""), note: "Авто-отчет при влагане — " + (ctxNote || "") });
+    });
+    if (ups.length) { try { await c.from("product_movements").insert(ups); } catch (e) {} }
+  }
+  async function autoEat(c, pid, qty, ctxId) {
+    if (!pid || !(qty > 0)) return;
+    let avail = 0;
+    try {
+      const a = await c.from("product_movements").select("quantity").eq("product_id", Number(pid)).like("ref", "autoprod:%");
+      if (!a || a.error) return;
+      let made = 0; (a.data || []).forEach(r => { made += n(r.quantity); });
+      if (made <= 0) return;
+      const e = await c.from("product_movements").select("quantity").eq("product_id", Number(pid)).like("ref", "autoeat:%");
+      if (!e || e.error) return;
+      let eaten = 0; (e.data || []).forEach(r => { eaten += Math.abs(n(r.quantity)); });
+      avail = made - eaten;
+    } catch (err) { return; }
+    const eat = Math.min(avail, qty);
+    if (!(eat > 0.000001)) return;
+    try {
+      await c.from("product_movements").insert({ product_id: Number(pid), kind: "корекция", quantity: -Math.round(eat * 1000) / 1000, ref: "autoeat:" + (ctxId || ""), note: "Приспаднат авто-отчет — цехът отчете производството" });
+    } catch (err) {}
+  }
+
   // Складовите движения по една задача. t = данните СЛЕД вдигането на produced
   // (същият обект, който току-що е записан). Броячите се заявяват атомарно
   // (claimCounter) — задачата не се презаписва повторно оттук.
@@ -269,6 +311,8 @@
       src.stocked = produced;
       if (delta > 0) {
         const { error } = await c.from("product_movements").insert({ product_id: Number(src.pid), kind: "заприходяване", quantity: delta, ref: "prod:" + rowId, note: "Производство · " + name });
+        // Цехът отчете: наличните авто-отчети за детайла се приспадат.
+        if (!error) { try { await autoEat(c, src.pid, delta, rowId); } catch (e) {} }
         // Готовото изделие на ЗАЯВКА се дозаключва към резервацията ѝ
         // (кръстосано нетване) — както erpFlowStockIn в главното табло.
         // „Производство за склад" (src.stock) не се пази — то е свободно.
@@ -288,7 +332,10 @@
           const pid = Number(cc && cc.pid) || 0; const use = n(cc && cc.per) * delta;
           if (pid && use > 0) rows.push({ product_id: pid, kind: "изписване", quantity: -use, ref: "consume:" + rowId, note: "Вложен в " + name });
         });
-        if (rows.length) { try { await c.from("product_movements").insert(rows); } catch (e) { console.warn("consume", e); } }
+        if (rows.length) {
+          try { await autoTopUp(c, rows, "вложени в " + name, rowId); } catch (e) {}
+          try { await c.from("product_movements").insert(rows); } catch (e) { console.warn("consume", e); }
+        }
       }
     }
     // 3) Първа операция (рязане) → изписва материала от Склад материали.

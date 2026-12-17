@@ -1806,6 +1806,9 @@ async function dsSemiExecute(chains, originNote) {
   if (failN) {
     alert(`⚠ ${failN} от ${jobs.length} записа по задачите НЕ минаха.\nСкладови движения НЕ са правени. Провери връзката, при нужда ползвай „↩ Върни последното разчистване“ и опитай пак.`);
   } else if (moves.length) {
+    // Складът никога на минус: вложените при разчистването части, които не
+    // стигат, се авто-заприходяват (ref autoprod:rz<runId> — пада с „↩ Върни“).
+    if (typeof erpAutoTopUp === "function") { try { await erpAutoTopUp(moves, "разчистване (" + (originNote || "") + ")", "rz" + runId); } catch (e) {} }
     const ins = await sb.from("product_movements").insert(moves);
     if (ins.error) alert("⚠ Движенията по склада не се записаха: " + ins.error.message + "\nЗадачите са разчистени; при нужда ползвай „↩ Върни“.");
   }
@@ -1836,6 +1839,8 @@ async function dsSemiUndo() {
     }));
   }
   try { await sb.from("product_movements").delete().eq("ref", b.ref); } catch (e) {}
+  // Падат и авто-отчетите, направени от това разчистване (erpAutoTopUp).
+  if (b.runId) { try { await sb.from("product_movements").delete().eq("ref", "autoprod:rz" + b.runId); } catch (e) {} }
   try { await sb.from("app_config").upsert({ id: "semi_cleanup_backup", data: { saved: b.saved, undone: new Date().toISOString(), rows: [] }, updated_at: new Date().toISOString() }); } catch (e) {}
   if (typeof PARTS_TASKS !== "undefined") PARTS_TASKS = null;
   alert(`↩ Върнати ${okN} задачи.` + (missN ? `\n⚠ ${missN} не бяха намерени (изтрити междувременно).` : "") + `\nСкладовите движения по разчистването са изтрити.`);
@@ -2142,26 +2147,17 @@ async function dsSemiCleanupView() {
 }
 
 /* След продажба, която ДОПРИКЛЮЧВА заявка (вика се от erpMarkOrderDone).
-   Пита и разчиства веригите САМО на тази заявка. Връща бележка за алерта. */
+   Разчиства веригите САМО на тази заявка АВТОМАТИЧНО, без питане (Данко,
+   17.12.2026: „продадена заявка → задачите по цеховете изчезват"). Пази се
+   снимка (semi_cleanup_backup) — връща се от Склад детайли → 🧹 Разчисти →
+   „↩ Върни последното разчистване“. Връща бележка за алерта. */
 async function dsSemiAfterSale(orderId, ourNo) {
   try {
     const { data } = await erpSelectAll("tasks", "id,done,data", "data->source->>flow", "true");
     const chains = dsSemiFindHanging(data || [], orderId);
     if (!chains.length) return "";
-    const lines = chains.map(ch => {
-      const plan = dsSemiPlanChain(ch);
-      const p0 = (ERP.prodById || {})[ch.pid] || {};
-      const miss = plan.filter(x => x.add > 0).map(x => `${x.row.data.operation || "?"} +${erpNum(x.add)}`).join(", ");
-      return `• ${p0.code || ""} ${p0.name || ""}: ${miss || "само архив"}`;
-    });
-    if (!confirm(`По №${ourNo || orderId} стоят недоотчетени операции в цеха:\n${lines.join("\n")}\n\nИзделията са продадени — да ги разчистя ли?\nБройките ще минат през Склад детайли (+ доотчетено, − продадени), после веригите се архивират.\nВръща се от Склад детайли → 🧹 Разчисти → „↩ Върни“.`)) return "";
-    // Прясно четене СЛЕД потвърждението — докато диалогът е стоял отворен,
-    // цехът може да е отчитал и старите данни биха презаписали отчета му.
-    const fr = await erpSelectAll("tasks", "id,done,data", "data->source->>flow", "true");
-    const fresh = dsSemiFindHanging((fr && fr.data) || [], orderId);
-    if (!fresh.length) return "";
-    const res = await dsSemiExecute(fresh, "след продажба №" + (ourNo || orderId));
+    const res = await dsSemiExecute(chains, "след продажба №" + (ourNo || orderId));
     if (res.failed) return "";
-    return `\n🧹 Разчистени ${res.chains} недоотчетени ${res.chains === 1 ? "верига" : "вериги"} по заявката (през Склад детайли).`;
+    return `\n🧹 Разчистени ${res.chains} недоотчетени ${res.chains === 1 ? "верига" : "вериги"} по заявката (бройките минаха през Склад детайли; връща се от 🧹 Разчисти → „↩ Върни“).`;
   } catch (e) { console.error("semi after sale", e); return ""; }
 }
