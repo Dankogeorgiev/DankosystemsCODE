@@ -9,15 +9,13 @@ let contactCat = "";
 let inqCat = "";
 let inqSelected = new Set();
 
-// Пастелна палитра (Данко, 17.12.2026): светъл фон + тъмен текст в същия
-// тон — спокойни цветове, текстът се чете. [фон, текст] по двойки.
-const CAT_PALETTE = [
-  ["#dbeafe", "#1e40af"], ["#e0f2fe", "#075985"], ["#cffafe", "#155e75"],
-  ["#ccfbf1", "#115e59"], ["#d1fae5", "#065f46"], ["#ecfccb", "#3f6212"],
-  ["#fef9c3", "#854d0e"], ["#fef3c7", "#92400e"], ["#ffedd5", "#9a3412"],
-  ["#fee2e2", "#991b1b"], ["#fce7f3", "#9d174d"], ["#f3e8ff", "#6b21a8"],
-  ["#e0e7ff", "#3730a3"], ["#e2e8f0", "#334155"], ["#f1f5f9", "#475569"],
-];
+// ЕДИН пастелен цвят на група (Данко, 17.12.2026): Клиентите — синьо,
+// Доставчиците — зелено, Другите — кехлибар. [светъл фон, тъмен текст].
+const CAT_GROUP_COLORS = {
+  "Клиенти": ["#dbeafe", "#1e40af"],
+  "Доставчици": ["#d1fae5", "#065f46"],
+  "Други": ["#fef3c7", "#92400e"],
+};
 
 const CONTACT_CATEGORIES = [
   "Контакти – Служители",
@@ -99,17 +97,7 @@ function allCategories() {
   CONTACTS.forEach(c => { if (c.category) set.add(c.category); });
   return [...set];
 }
-let CAT_COLOR_MAP = null, CAT_COLOR_SRC = null;   // кеш до промяна на списъка
-function catPair(cat) {
-  if (!CAT_COLOR_MAP || CAT_COLOR_SRC !== CONTACTS) {
-    CAT_COLOR_MAP = new Map(); CAT_COLOR_SRC = CONTACTS;
-    allCategories().forEach((c, i) => CAT_COLOR_MAP.set(c, CAT_PALETTE[i % CAT_PALETTE.length]));
-  }
-  const hit = CAT_COLOR_MAP.get(cat);
-  if (hit) return hit;
-  const i = Math.abs([...String(cat)].reduce((a, ch) => a + ch.charCodeAt(0), 0));
-  return CAT_PALETTE[i % CAT_PALETTE.length];
-}
+function catPair(cat) { return CAT_GROUP_COLORS[catGroup(cat)] || CAT_GROUP_COLORS["Други"]; }
 function catColor(cat) { return catPair(cat)[0]; }   // фонът (пастелен)
 function catInk(cat) { return catPair(cat)[1]; }     // текстът (тъмен в същия тон)
 function catGroup(cat) {
