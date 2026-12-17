@@ -40,6 +40,20 @@ function partsKindMatch(kind, p) {
   return kind.rx.test(String(p.name || "").trim());
 }
 
+/* ЕДНО теглене на поточните задачи за ВСИЧКИТЕ видове (Данко, 17.12.2026):
+   влизането в ⚙ Механизми смяташе 8-те вида и теглеше задачите от базата
+   по веднъж НА ВИД — затова беше бавно. Сега задачите се теглят веднъж и
+   кешът живее 60 сек (колкото едно отваряне на екрана); чисти се веднага
+   след „✅ Отчети“, за да излязат новите числа. */
+let PARTS_TASKS = null, PARTS_TASKS_AT = 0;
+async function partsFlowTasks() {
+  if (PARTS_TASKS && Date.now() - PARTS_TASKS_AT < 60000) return PARTS_TASKS;
+  const { data } = await erpSelectAll("tasks", "id,data,done", "data->source->>flow", "true");
+  PARTS_TASKS = data || [];
+  PARTS_TASKS_AT = Date.now();
+  return PARTS_TASKS;
+}
+
 /* Сметката — връща редове за всички продукти от вида. */
 async function erpPartsCompute(kind) {
   if (typeof erpLoadCustomerOrders === "function" && (typeof erpCOList === "undefined" || !erpCOList)) {
@@ -103,7 +117,7 @@ async function erpPartsCompute(kind) {
   //    в производство и не се броят. Важи за ВСИЧКИ видове в Механизмите.
   const inProd = {};
   try {
-    const { data } = await erpSelectAll("tasks", "id,data,done", "data->source->>flow", "true");
+    const data = await partsFlowTasks();
     const bySeries = {};
     (data || []).forEach(r => {
       const d = r.data || {}, src = d.source || {};
@@ -351,6 +365,7 @@ function tasksPartsReport(pid, code) {
     catch (e) { alert("Грешка при отчитане: " + (e.message || e)); }
     if ((Number(t.produced) || 0) > before) {
       close();
+      PARTS_TASKS = null;   // кешът пада — панелът да смята с новите числа
       const p = document.getElementById("tasks-parts-panel");
       if (p && !p.hidden) tasksMechFill(p).catch(() => {});   // панелът с новите числа
     } else { b.disabled = false; b.textContent = "✅ ЗАПИШИ"; }
