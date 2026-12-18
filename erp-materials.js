@@ -126,6 +126,7 @@ function erpRenderMaterials() {
       <label class="erp-check"><input type="checkbox" id="erp-mat-below" ${erpMatOnlyBelow ? "checked" : ""} /> Само липсващите</label>
       <button class="btn btn-small${erpMatGrouped ? " btn-primary" : ""}" id="erp-mat-grouped" title="Показва материалите на секции по групи — клик на заглавието на група я разгъва/сгъва">📂 По групи</button>
       ${typeof isOwnerAdmin === "function" && isOwnerAdmin() ? `<button class="btn btn-small" id="erp-mat-gclean" title="Слива дублирани изписвания на групи („профили“ и „Профили“) — само етикетите, нищо по рецепти/наличности. Снимка + „↩ Върни“.">🧽 Обедини групи</button>` : ""}
+      <button class="btn btn-small" id="erp-mat-revision" title="Физическо преброяване срещу Системата: пишеш преброеното, Системата показва разликите и с потвърждение ги изравнява с по една корекция. Пази се снимка с „↩ Върни“ и дневник на ревизиите.">📋 Ревизия</button>
       <span class="spacer"></span>
       <span class="erp-count">${rows.length} материала${belowCount ? ` · <span class="erp-warn">${belowCount} под минимум</span>` : ""}</span>
       <button class="btn btn-small" id="erp-mat-needed" title="Какви материали трябва да купим за пуснатите в производство заявки">🛒 Необходими материали</button>
@@ -159,6 +160,8 @@ function erpRenderMaterials() {
   });
   const gcBtn = document.getElementById("erp-mat-gclean");
   if (gcBtn) gcBtn.addEventListener("click", () => erpMatGroupsCleanView());
+  const mrvBtn = document.getElementById("erp-mat-revision");
+  if (mrvBtn) mrvBtn.addEventListener("click", () => erpMatRevisionView());
   v.querySelectorAll("tr[data-ghead]").forEach(tr => tr.addEventListener("click", () => {
     const g = tr.dataset.ghead;
     if (erpMatOpenGroups.has(g)) erpMatOpenGroups.delete(g); else erpMatOpenGroups.add(g);
@@ -659,6 +662,253 @@ async function erpMatGroupsCleanView() {
       alert(`✅ Готово: ${n} материала смениха групата си.\nАко нещо не е наред — „↩ Върни последното обединяване“.`);
     } catch (e) { alert("Грешка при обединяването: " + (e.message || e)); }
     erpMatGroupsCleanView();
+  });
+}
+
+/* ---------- 📋 РЕВИЗИЯ НА СКЛАД МАТЕРИАЛИ (Данко, 18.12.2026) ----------
+   Огледална на Ревизията в Склад детайли: физическо преброяване срещу
+   Системата, едри полета за таблет (ползва стиловете ds-rev-*). Попълва се
+   „Преброено“ само на проверените материали (празно = пропуснат, нулата СЕ
+   пише). МАСОВ ЗАПИС: пресен прочит, потвърждение с изброяване, ПОВТОРЕН
+   пресен прочит след потвърждението (мръднал склад → ново потвърждение),
+   по една корекция в stock_movements (ref matrevision:<runId>), снимка
+   mat_revision_backup + „↩ Върни“, дневник mat_revision_log. */
+let MAT_REV_VALUES = {};   // въведените бройки; живеят до запис или презареждане
+
+/* ПРЕСНИ наличности НАПРАВО от v_material_stock (не от кеша) — null при
+   грешка, тогава записът СПИРА. Чете се НА СТРАНИЦИ (една заявка тихо реже
+   на 1000 реда — липсващият материал би минал за нула и корекцията би била
+   грешна); теглим само ненулевите, липсващ ред = 0. */
+async function erpMatRevFresh() {
+  const map = {};
+  for (let from = 0; ; from += 1000) {
+    const r = await sb.from("v_material_stock").select("id,stock")
+      .neq("stock", 0).order("id", { ascending: true }).range(from, from + 999);
+    if (!r || r.error) return null;
+    (r.data || []).forEach(x => { map[x.id] = Number(x.stock) || 0; });
+    if (!r.data || r.data.length < 1000) break;
+  }
+  return map;
+}
+
+async function erpMatRevExecute(rows) {
+  const runId = Date.now().toString(36);
+  const ref = "matrevision:" + runId;
+  const saved = new Date().toISOString();
+  const moves = rows.filter(p => (Number(p.diff) || 0) !== 0).map(p => ({
+    material_id: Number(p.id), kind: "корекция", quantity: Number(p.diff) || 0, ref,
+    note: `Ревизия ${erpDMY(saved.slice(0, 10))} — преброено ${erpNum(p.counted)} (по Системата ${erpNum(p.stock)})`,
+    created_by: (typeof MY_ACCESS !== "undefined" && MY_ACCESS && MY_ACCESS.email) || null }));
+  // Снимка и корекции САМО при разлики — ревизия без разлики не затрива
+  // снимката на предишната (пише се само в дневника).
+  if (moves.length) {
+    const snapRows = rows.map(p => ({ mid: Number(p.id), code: p.code || "", name: p.name || "",
+      stock: Number(p.stock) || 0, counted: Number(p.counted) || 0, diff: Number(p.diff) || 0 }));
+    const bk = await sb.from("app_config").upsert({ id: "mat_revision_backup",
+      data: { saved, runId, ref, rows: snapRows }, updated_at: saved });
+    if (bk.error) throw new Error("Снимката за връщане не се записа: " + bk.error.message);
+    const ins = await sb.from("stock_movements").insert(moves);
+    if (ins.error) throw new Error("Корекциите не се записаха: " + ins.error.message);
+  }
+  try {
+    const lg = await sb.from("app_config").select("data").eq("id", "mat_revision_log").maybeSingle();
+    const list = (lg && lg.data && lg.data.data && Array.isArray(lg.data.data.list)) ? lg.data.data.list : [];
+    const plus = moves.reduce((s, m) => s + (m.quantity > 0 ? m.quantity : 0), 0);
+    const minus = moves.reduce((s, m) => s + (m.quantity < 0 ? -m.quantity : 0), 0);
+    list.unshift({ saved, ref, checked: rows.length, corrected: moves.length, plus, minus });
+    await sb.from("app_config").upsert({ id: "mat_revision_log",
+      data: { list: list.slice(0, 20) }, updated_at: saved });
+  } catch (e) {}
+  return { checked: rows.length, corrected: moves.length, ref };
+}
+
+async function erpMatRevUndo() {
+  const r = await sb.from("app_config").select("data").eq("id", "mat_revision_backup").maybeSingle();
+  const b = r && r.data && r.data.data;
+  if (!b || !b.rows || !b.rows.length || !b.ref) { alert("Няма запазена ревизия за връщане."); return false; }
+  const nCorr = b.rows.filter(x => (Number(x.diff) || 0) !== 0).length;
+  if (!confirm(`↩ Връщане на ревизията от ${erpDMY((b.saved || "").slice(0, 10))} (${nCorr} корекции)?\nКорекциите се изтриват — наличностите се връщат каквито бяха по Системата (плюс каквото е движено след това).`)) return false;
+  const del = await sb.from("stock_movements").delete().eq("ref", b.ref);
+  if (del && del.error) { alert("Корекциите не се изтриха: " + del.error.message); return false; }
+  try { await sb.from("app_config").upsert({ id: "mat_revision_backup", data: { saved: b.saved, undone: new Date().toISOString(), rows: [] }, updated_at: new Date().toISOString() }); } catch (e) {}
+  try {
+    const lg = await sb.from("app_config").select("data").eq("id", "mat_revision_log").maybeSingle();
+    const list = (lg && lg.data && lg.data.data && Array.isArray(lg.data.data.list)) ? lg.data.data.list : [];
+    const it = list.find(x => x && x.ref === b.ref);
+    if (it) { it.undone = true; await sb.from("app_config").upsert({ id: "mat_revision_log", data: { list }, updated_at: new Date().toISOString() }); }
+  } catch (e) {}
+  alert(`↩ Изтрити са корекциите от ревизията (${nCorr}).`);
+  return true;
+}
+
+/* Екранът „📋 Ревизия“ на материалите — в раздела, с „← Назад“. */
+async function erpMatRevisionView() {
+  const v = erpView();
+  v.innerHTML = `<p class="erp-loading">Чета пресните наличности…</p>`;
+  if (typeof erpRefreshMatStock === "function") { try { await erpRefreshMatStock(); } catch (e) {} }
+  const bkr = await sb.from("app_config").select("data").eq("id", "mat_revision_backup").maybeSingle();
+  const hasBackup = !!(bkr && bkr.data && bkr.data.data && (bkr.data.data.rows || []).length);
+  let lastLine = "";
+  try {
+    const lg = await sb.from("app_config").select("data").eq("id", "mat_revision_log").maybeSingle();
+    const last = lg && lg.data && lg.data.data && Array.isArray(lg.data.data.list) ? lg.data.data.list[0] : null;
+    if (last) lastLine = `Последна ревизия: ${erpDMY((last.saved || "").slice(0, 10))} — проверени ${last.checked}, корекции ${last.corrected}${last.undone ? " (върната)" : ""}.`;
+  } catch (e) {}
+  // Подредени по група (както ги търси Таня), после по име; „без група“ накрая.
+  const list = ERP.materials.slice().sort((a, b) => {
+    const ga = (a.group_name || "").trim(), gb = (b.group_name || "").trim();
+    return ((ga === "") - (gb === "")) || bgCmp(ga, gb) || bgCmp(a.name, b.name);
+  });
+  const rowHtml = m => {
+    const st = Number(m.stock) || 0;
+    const val = MAT_REV_VALUES[m.id];
+    const has = val != null;
+    const d = has ? Math.round((val - st) * 1000) / 1000 : 0;
+    return `<tr data-mid="${m.id}" data-text="${escapeAttr(((m.code || "") + " " + (m.name || "") + " " + (m.group_name || "")).toLowerCase())}" data-stock="${st}" class="${has ? (d ? "ds-rev-warn" : "ds-rev-filled") : ""}">
+      <td data-label="Код"><b>${escapeHtml(m.code || "")}</b></td>
+      <td data-label="Материал">${escapeHtml(m.name || "")}</td>
+      <td data-label="Група">${escapeHtml((m.group_name || "").trim() || "—")}</td>
+      <td data-label="Мярка">${escapeHtml(m.unit || "")}</td>
+      <td class="num" data-label="По Системата">${erpNum(st)}</td>
+      <td class="num" data-label="Преброено"><input class="ds-rev-in" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" value="${has ? escapeAttr(String(val)) : ""}" /></td>
+      <td class="num ds-rev-diff" data-label="Разлика">${has ? dsRevDiffHtml(d) : `<span class="erp-muted">—</span>`}</td>
+    </tr>`;
+  };
+  v.innerHTML = `
+    <div class="erp-toolbar">
+      <button class="btn btn-small" id="mrv-back">← Назад</button>
+      <span class="erp-count">📋 Ревизия на Склад Материали</span>
+      <span class="spacer"></span>
+      ${hasBackup ? `<button class="btn btn-small" id="mrv-undo" title="Трие корекциите от последната записана ревизия — наличностите се връщат каквито бяха">↩ Върни последната ревизия</button>` : ""}
+    </div>
+    <p class="hint">Брои се <b>реално наличното</b> (в мярката на материала) и се пише в „Преброено“ — само на материалите,
+      които проверявате (празното поле се пропуска; нулата СЕ ПИШЕ, ако няма нищо). Въведеното стои, докато не запишете
+      или не презаредите страницата. При „Запиши“ Системата чете пресните наличности, изброява разликите и с потвърждение
+      прави по една корекция на материал. Пази се снимка — „↩ Върни“ връща всичко.${lastLine ? `<br><b>${escapeHtml(lastLine)}</b>` : ""}</p>
+    <div class="erp-toolbar">
+      <input type="search" id="mrv-q" placeholder="Търси код, име или група…" autocomplete="off" />
+      <label class="erp-inline"><input type="checkbox" id="mrv-only" /> само с наличност</label>
+      <label class="erp-inline"><input type="checkbox" id="mrv-filled" /> само попълнените</label>
+      <span id="mrv-count" class="erp-muted"></span>
+    </div>
+    <table class="report-table erp-table ds-rev-table">
+      <thead><tr><th>Код</th><th>Материал</th><th>Група</th><th>Мярка</th><th class="num">По Системата</th><th class="num">Преброено</th><th class="num">Разлика</th></tr></thead>
+      <tbody id="mrv-tbody">${list.map(rowHtml).join("")}</tbody>
+    </table>
+    <div class="ds-rev-save-bar">
+      <span id="mrv-sum" class="erp-muted"></span>
+      <span class="spacer"></span>
+      <button class="btn btn-primary" id="mrv-save">✅ Запиши ревизията</button>
+    </div>`;
+  const tbody = v.querySelector("#mrv-tbody");
+  const sumEl = v.querySelector("#mrv-sum");
+  const saveBtn = v.querySelector("#mrv-save");
+  const refreshSummary = () => {
+    let filled = 0, diffs = 0, plus = 0, minus = 0;
+    list.forEach(m => {
+      const val = MAT_REV_VALUES[m.id];
+      if (val == null) return;
+      filled++;
+      const d = Math.round((val - (Number(m.stock) || 0)) * 1000) / 1000;
+      if (d > 0) { diffs++; plus += d; } else if (d < 0) { diffs++; minus -= d; }
+    });
+    sumEl.textContent = filled
+      ? `Попълнени: ${filled} · с разлика: ${diffs}${diffs ? ` (+${erpNum(plus)} / −${erpNum(minus)})` : ""}`
+      : "Още няма попълнени материали.";
+    saveBtn.disabled = !filled;
+    saveBtn.textContent = filled ? `✅ Запиши ревизията (${filled})` : "✅ Запиши ревизията";
+  };
+  refreshSummary();
+  tbody.addEventListener("input", e => {
+    const inp = e.target;
+    if (!inp.classList.contains("ds-rev-in")) return;
+    const tr = inp.closest("tr");
+    const mid = Number(tr.getAttribute("data-mid"));
+    const st = Number(tr.getAttribute("data-stock")) || 0;
+    const val = dsRevParse(inp.value);
+    if (val == null) delete MAT_REV_VALUES[mid]; else MAT_REV_VALUES[mid] = val;
+    const d = val == null ? null : Math.round((val - st) * 1000) / 1000;
+    tr.querySelector(".ds-rev-diff").innerHTML = val == null ? `<span class="erp-muted">—</span>` : dsRevDiffHtml(d);
+    tr.classList.toggle("ds-rev-filled", val != null && !d);
+    tr.classList.toggle("ds-rev-warn", val != null && !!d);
+    refreshSummary();
+  });
+  tbody.addEventListener("keydown", e => {
+    if (e.key !== "Enter" || !e.target.classList.contains("ds-rev-in")) return;
+    e.preventDefault();
+    const all = Array.from(tbody.querySelectorAll("tr")).filter(tr => tr.style.display !== "none");
+    const cur = e.target.closest("tr");
+    const next = all[all.indexOf(cur) + 1];
+    const ni = next && next.querySelector(".ds-rev-in");
+    if (ni) { ni.focus(); ni.select(); }
+  });
+  const applyFilter = () => {
+    const q = (v.querySelector("#mrv-q").value || "").toLowerCase().trim();
+    const only = v.querySelector("#mrv-only").checked;
+    const filled = v.querySelector("#mrv-filled").checked;
+    let shown = 0;
+    tbody.querySelectorAll("tr").forEach(tr => {
+      const mid = Number(tr.getAttribute("data-mid"));
+      let ok = !q || (tr.getAttribute("data-text") || "").includes(q);
+      if (ok && only) ok = (Number(tr.getAttribute("data-stock")) || 0) !== 0 || MAT_REV_VALUES[mid] != null;
+      if (ok && filled) ok = MAT_REV_VALUES[mid] != null;
+      tr.style.display = ok ? "" : "none";
+      if (ok) shown++;
+    });
+    v.querySelector("#mrv-count").textContent = `${shown} от ${list.length} материала`;
+  };
+  applyFilter();
+  v.querySelector("#mrv-q").addEventListener("input", applyFilter);
+  v.querySelector("#mrv-only").addEventListener("change", applyFilter);
+  v.querySelector("#mrv-filled").addEventListener("change", applyFilter);
+  v.querySelector("#mrv-back").addEventListener("click", () => erpRenderMaterials());
+  const ub = v.querySelector("#mrv-undo");
+  if (ub) ub.addEventListener("click", async () => { if (await erpMatRevUndo()) { await erpReload(); MAT_REV_VALUES = {}; erpMatRevisionView(); } });
+  saveBtn.addEventListener("click", async () => {
+    const entries = list.map(m => ({ m, counted: MAT_REV_VALUES[m.id] })).filter(x => x.counted != null);
+    if (!entries.length) return;
+    saveBtn.disabled = true; saveBtn.textContent = "проверявам…";
+    // Пресен прочит → потвърждение → ОЩЕ ЕДИН пресен прочит: ако складът е
+    // мръднал, докато потвърждението е стояло, корекциите се преизчисляват
+    // и се потвърждават наново (иначе стара корекция разминава склада).
+    const computeRows = freshMap => entries.map(({ m, counted }) => {
+      const stock = freshMap[m.id] != null ? freshMap[m.id] : 0;
+      return { id: m.id, code: m.code || "", name: m.name || "", unit: m.unit || "", stock, counted, diff: Math.round((counted - stock) * 1000) / 1000 };
+    });
+    const corrKey = rows => rows.filter(r => r.diff !== 0).map(r => r.id + ":" + r.diff).join("|");
+    let rows = null, confirmedKey = null, settled = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let freshMap = null;
+      try { freshMap = await erpMatRevFresh(); } catch (e) { freshMap = null; }
+      if (!freshMap) { alert("Наличностите не се заредиха — записът е СПРЯН, нищо не е записано.\nПровери връзката и опитай пак."); refreshSummary(); return; }
+      rows = computeRows(freshMap);
+      if (confirmedKey != null && corrKey(rows) === confirmedKey) { settled = true; break; }
+      const corr = rows.filter(r => r.diff !== 0);
+      const listTxt = corr.slice(0, 15).map(r => `• ${r.code} ${r.name}: ${erpNum(r.stock)} → ${erpNum(r.counted)} ${r.unit} (${r.diff > 0 ? "+" : "−"}${erpNum(Math.abs(r.diff))})`).join("\n")
+        + (corr.length > 15 ? `\n… и още ${corr.length - 15} материала` : "");
+      const again = confirmedKey != null ? "⚠ НАЛИЧНОСТИТЕ МРЪДНАХА, докато потвърждението стоеше отворено — ето ПРЕИЗЧИСЛЕНИТЕ корекции:\n\n" : "";
+      const msg = corr.length
+        ? `${again}📋 ЗАПИСВАМ ревизията: проверени ${rows.length} материала, корекции ${corr.length}:\n${listTxt}\n\nНаличността на всеки става точно преброеното; историята на движенията остава.\nПреди записа се пази снимка — връща се с „↩ Върни последната ревизия“.\nДа продължа ли?`
+        : `${again}📋 Всички ${rows.length} проверени материала СЪВПАДАТ със Системата.\nЗаписвам ревизията само в дневника (без корекции и без да пипам снимката на предишната). Да продължа ли?`;
+      if (!confirm(msg)) { refreshSummary(); return; }
+      confirmedKey = corrKey(rows);
+    }
+    if (!settled) {
+      let freshMap = null;
+      try { freshMap = await erpMatRevFresh(); } catch (e) { freshMap = null; }
+      if (!freshMap) { alert("Наличностите не се заредиха — записът е СПРЯН, нищо не е записано.\nПровери връзката и опитай пак."); refreshSummary(); return; }
+      const rows2 = computeRows(freshMap);
+      if (corrKey(rows2) !== confirmedKey) { alert("Складът се движи в момента — записът е СПРЯН, нищо не е записано.\nОпитай пак след малко, в спокоен момент."); refreshSummary(); return; }
+      rows = rows2;
+    }
+    saveBtn.textContent = "записвам…";
+    try {
+      const res = await erpMatRevExecute(rows);
+      await erpReload();
+      MAT_REV_VALUES = {};
+      alert(`✅ Ревизията е записана: проверени ${res.checked}, корекции ${res.corrected}.\nАко нещо не е наред — „↩ Върни последната ревизия“.`);
+    } catch (e) { alert("Грешка при записа на ревизията: " + (e.message || e)); }
+    erpMatRevisionView();
   });
 }
 
