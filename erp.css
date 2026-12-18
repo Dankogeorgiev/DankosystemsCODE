@@ -1183,3 +1183,8 @@ tr.ds-rev-warn td { background: #fef2f2; }
 .ds-rev-save-bar { position: sticky; bottom: 0; z-index: 3; display: flex; flex-wrap: wrap; gap: 12px;
   align-items: center; background: #fff; padding: 10px 0; border-top: 1px solid #e2e8f0; }
 .ds-rev-save-bar .btn-primary { font-size: 17px; padding: 12px 22px; border-radius: 12px; }
+
+/* 📂 Склад Материали — групиран изглед (секции по групи, сгъваеми). */
+tr.mat-grp-head td { background: #eef2ff; font-size: 15px; padding: 10px 10px; cursor: pointer; border-top: 2px solid #c7d2fe; }
+tr.mat-grp-head:hover td { background: #e0e7ff; }
+.mat-grp-arrow { display: inline-block; width: 18px; color: #6366f1; font-weight: 800; }

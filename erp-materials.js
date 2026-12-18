@@ -5,6 +5,10 @@
 let erpMatSearch = "";
 let erpMatOnlyBelow = false;
 let erpMatGroup = "";       // 📂 филтър: само една група („«без»" = без група)
+// 📂 Групиран изглед (Данко, 18.12.2026, за Таня): секции по групи, сгъваеми.
+let erpMatGrouped = true;
+try { erpMatGrouped = (localStorage.getItem("erp_mat_grouped") || "1") === "1"; } catch (e) {}
+let erpMatOpenGroups = new Set();   // кои групи са разгънати (в сесията)
 
 // Мярката вече е в килограми? (кг, kg, килограм…)
 function erpUnitIsKg(unit) {
@@ -51,42 +55,14 @@ function erpRenderMaterials() {
   rows.sort((a, b) => bgCmp(a.name, b.name));
   const totalRows = rows.length;
   const MAT_CAP = 400;                       // повече редове бавят рисуването; търсенето стеснява
-  const capped = totalRows > MAT_CAP;
-  if (capped) rows = rows.slice(0, MAT_CAP);
 
   const belowCount = ERP.materials.filter(m => m.below_min).length;
   // Общо в килограми за показаните материали + колко нямат зададено тегло.
   let totalKg = 0, noWeight = 0;
   rows.forEach(m => { const kg = erpMatStockKg(m); if (kg == null) { if ((Number(m.stock) || 0) !== 0) noWeight++; } else totalKg += kg; });
 
-  v.innerHTML = `
-    <div class="erp-toolbar">
-      <input type="search" id="erp-mat-search" placeholder="Търси код, име, група… (Enter)" value="${escapeAttr(erpMatSearch)}" />
-      ${(() => {
-        const groups = [...new Set(ERP.materials.map(m => (m.group_name || "").trim()).filter(Boolean))].sort((a, b) => bgCmp(a, b));
-        const hasNone = ERP.materials.some(m => !(m.group_name || "").trim());
-        return `<select id="erp-mat-group" title="Показва само една група материали (групите идват от самите материали). Клик върху групата в таблицата прави същото.">
-          <option value="">📂 Всички групи</option>
-          ${groups.map(g => `<option value="${escapeAttr(g)}" ${g === erpMatGroup ? "selected" : ""}>${escapeHtml(g)}</option>`).join("")}
-          ${hasNone ? `<option value="«без»" ${erpMatGroup === "«без»" ? "selected" : ""}>— без група —</option>` : ""}
-        </select>`;
-      })()}
-      <label class="erp-check"><input type="checkbox" id="erp-mat-below" ${erpMatOnlyBelow ? "checked" : ""} /> Само липсващите</label>
-      <span class="spacer"></span>
-      <span class="erp-count">${rows.length} материала${belowCount ? ` · <span class="erp-warn">${belowCount} под минимум</span>` : ""}</span>
-      <button class="btn btn-small" id="erp-mat-needed" title="Какви материали трябва да купим за пуснатите в производство заявки">🛒 Необходими материали</button>
-      <button class="btn btn-small" id="erp-mat-quick" title="Заприходи няколко материала наведнъж (цяла доставка)">⚡ Бърз приход</button>
-      <button class="btn btn-small btn-primary" id="erp-mat-add">+ Нов материал</button>
-    </div>
-    <div class="erp-kg-total">⚖ Общо наличност: <strong>${erpNum(totalKg)} кг</strong>${noWeight ? ` <span class="erp-muted">(${noWeight} материала без зададено тегло на мярка — не влизат в сумата)</span>` : ""}</div>
-    <table class="report-table erp-table">
-      <thead>
-        <tr><th>Код</th><th>Име</th><th>Група</th><th>Вид</th>
-            <th class="num">Наличност</th><th class="num" title="Запазено от пуснатите в производство поръчки — оставащото за рязане по заявките">В произв.</th><th class="num" title="Наличност − в производство: с това количество реално разполагаме за нови поръчки">Свободно</th><th>Мярка</th><th class="num">В кг</th><th class="num">Минимум</th>
-            <th class="num cost-cell">Ср. цена</th><th></th></tr>
-      </thead>
-      <tbody>
-        ${rows.map(m => { const kg = erpMatStockKg(m); return `
+  // Един ред материал (ползва се и в плоския, и в групирания изглед).
+  const matRowHtml = m => { const kg = erpMatStockKg(m); return `
           <tr class="${m.below_min ? "erp-below" : ""}">
             <td data-label="Код">${escapeHtml(m.code || "—")}</td>
             <td data-label="Име">${escapeHtml(m.name || "")}</td>
@@ -105,10 +81,65 @@ function erpRenderMaterials() {
               <button class="btn btn-small" data-supp="${m.id}" title="От кои доставчици сме купували този артикул — кога, колко и на каква цена">🚚 Доставчици</button>
               <button class="btn btn-small" data-edit="${m.id}">✎</button>
             </td>
-          </tr>`; }).join("") ||
-          `<tr><td colspan="12" class="report-empty">Няма материали. Импортирай рецепти или добави ръчно.</td></tr>`}
-        ${capped ? `<tr><td colspan="12" class="report-empty">Показани са първите ${rows.length} от ${totalRows} — пиши в търсачката, за да стесниш.</td></tr>` : ""}
-      </tbody>
+          </tr>`; };
+
+  // Тялото на таблицата: групирано (секции по групи, сгъваеми) или плоско.
+  let bodyHtml = "", shownRows = 0, capped = false;
+  // При търсене, филтър по група или „само липсващите" секциите се разгъват
+  // сами — иначе резултатът би се крил зад сгънати заглавия.
+  const forceOpen = !!(q || erpMatGroup || erpMatOnlyBelow);
+  if (erpMatGrouped) {
+    const byGrp = new Map();
+    rows.forEach(m => { const g = (m.group_name || "").trim() || "«без»"; if (!byGrp.has(g)) byGrp.set(g, []); byGrp.get(g).push(m); });
+    const names = [...byGrp.keys()].sort((a, b) => (a === "«без»") - (b === "«без»") || bgCmp(a, b));
+    names.forEach(g => {
+      const list = byGrp.get(g);
+      const open = forceOpen || erpMatOpenGroups.has(g);
+      const below = list.filter(m => m.below_min).length;
+      bodyHtml += `<tr class="mat-grp-head" data-ghead="${escapeAttr(g)}" title="Клик: ${open ? "сгъва" : "разгъва"} групата"><td colspan="12">
+        <span class="mat-grp-arrow">${open ? "▾" : "▸"}</span> ${g === "«без»" ? '<span class="erp-muted">— без група —</span>' : `<b>${escapeHtml(g)}</b>`}
+        <span class="erp-muted">(${list.length})</span>${below ? ` <span class="erp-warn">⚠ ${below} под минимум</span>` : ""}</td></tr>`;
+      if (open) list.forEach(m => { if (shownRows < MAT_CAP) { bodyHtml += matRowHtml(m); shownRows++; } else capped = true; });
+    });
+    if (!names.length) bodyHtml = `<tr><td colspan="12" class="report-empty">Няма материали. Импортирай рецепти или добави ръчно.</td></tr>`;
+  } else {
+    capped = totalRows > MAT_CAP;
+    const flat = capped ? rows.slice(0, MAT_CAP) : rows;
+    shownRows = flat.length;
+    bodyHtml = flat.map(matRowHtml).join("") ||
+      `<tr><td colspan="12" class="report-empty">Няма материали. Импортирай рецепти или добави ръчно.</td></tr>`;
+  }
+  if (capped) bodyHtml += `<tr><td colspan="12" class="report-empty">Показани са първите ${shownRows} от ${totalRows} — пиши в търсачката, за да стесниш.</td></tr>`;
+
+  v.innerHTML = `
+    <div class="erp-toolbar">
+      <input type="search" id="erp-mat-search" placeholder="Търси код, име, група… (Enter)" value="${escapeAttr(erpMatSearch)}" />
+      ${(() => {
+        const groups = [...new Set(ERP.materials.map(m => (m.group_name || "").trim()).filter(Boolean))].sort((a, b) => bgCmp(a, b));
+        const hasNone = ERP.materials.some(m => !(m.group_name || "").trim());
+        return `<select id="erp-mat-group" title="Показва само една група материали (групите идват от самите материали). Клик върху групата в таблицата прави същото.">
+          <option value="">📂 Всички групи</option>
+          ${groups.map(g => `<option value="${escapeAttr(g)}" ${g === erpMatGroup ? "selected" : ""}>${escapeHtml(g)}</option>`).join("")}
+          ${hasNone ? `<option value="«без»" ${erpMatGroup === "«без»" ? "selected" : ""}>— без група —</option>` : ""}
+        </select>`;
+      })()}
+      <label class="erp-check"><input type="checkbox" id="erp-mat-below" ${erpMatOnlyBelow ? "checked" : ""} /> Само липсващите</label>
+      <button class="btn btn-small${erpMatGrouped ? " btn-primary" : ""}" id="erp-mat-grouped" title="Показва материалите на секции по групи — клик на заглавието на група я разгъва/сгъва">📂 По групи</button>
+      ${typeof isOwnerAdmin === "function" && isOwnerAdmin() ? `<button class="btn btn-small" id="erp-mat-gclean" title="Слива дублирани изписвания на групи („профили“ и „Профили“) — само етикетите, нищо по рецепти/наличности. Снимка + „↩ Върни“.">🧽 Обедини групи</button>` : ""}
+      <span class="spacer"></span>
+      <span class="erp-count">${rows.length} материала${belowCount ? ` · <span class="erp-warn">${belowCount} под минимум</span>` : ""}</span>
+      <button class="btn btn-small" id="erp-mat-needed" title="Какви материали трябва да купим за пуснатите в производство заявки">🛒 Необходими материали</button>
+      <button class="btn btn-small" id="erp-mat-quick" title="Заприходи няколко материала наведнъж (цяла доставка)">⚡ Бърз приход</button>
+      <button class="btn btn-small btn-primary" id="erp-mat-add">+ Нов материал</button>
+    </div>
+    <div class="erp-kg-total">⚖ Общо наличност: <strong>${erpNum(totalKg)} кг</strong>${noWeight ? ` <span class="erp-muted">(${noWeight} материала без зададено тегло на мярка — не влизат в сумата)</span>` : ""}</div>
+    <table class="report-table erp-table">
+      <thead>
+        <tr><th>Код</th><th>Име</th><th>Група</th><th>Вид</th>
+            <th class="num">Наличност</th><th class="num" title="Запазено от пуснатите в производство поръчки — оставащото за рязане по заявките">В произв.</th><th class="num" title="Наличност − в производство: с това количество реално разполагаме за нови поръчки">Свободно</th><th>Мярка</th><th class="num">В кг</th><th class="num">Минимум</th>
+            <th class="num cost-cell">Ср. цена</th><th></th></tr>
+      </thead>
+      <tbody>${bodyHtml}</tbody>
     </table>`;
 
   uiSearchEnter(document.getElementById("erp-mat-search"), val => {
@@ -120,6 +151,19 @@ function erpRenderMaterials() {
   });
   const grpSel = document.getElementById("erp-mat-group");
   if (grpSel) grpSel.addEventListener("change", () => { erpMatGroup = grpSel.value; erpRenderMaterials(); });
+  const grpBtn = document.getElementById("erp-mat-grouped");
+  if (grpBtn) grpBtn.addEventListener("click", () => {
+    erpMatGrouped = !erpMatGrouped;
+    try { localStorage.setItem("erp_mat_grouped", erpMatGrouped ? "1" : "0"); } catch (e) {}
+    erpRenderMaterials();
+  });
+  const gcBtn = document.getElementById("erp-mat-gclean");
+  if (gcBtn) gcBtn.addEventListener("click", () => erpMatGroupsCleanView());
+  v.querySelectorAll("tr[data-ghead]").forEach(tr => tr.addEventListener("click", () => {
+    const g = tr.dataset.ghead;
+    if (erpMatOpenGroups.has(g)) erpMatOpenGroups.delete(g); else erpMatOpenGroups.add(g);
+    erpRenderMaterials();
+  }));
   v.querySelectorAll("td[data-grp]").forEach(td => td.addEventListener("click", () => {
     erpMatGroup = erpMatGroup === td.dataset.grp ? "" : td.dataset.grp;   // втори клик маха филтъра
     erpRenderMaterials();
@@ -387,7 +431,18 @@ function erpEditMaterial(matId) {
     <h3>${m ? "Редакция на материал" : "Нов материал"}</h3>
     <label>Код${m ? "" : ' <span class="erp-muted">(предложен пореден)</span>'}<input type="text" id="mt-code" value="${m ? escapeAttr(m.code || "") : escapeAttr(erpNextCode())}" /></label>
     <label>Име<input type="text" id="mt-name" value="${m ? escapeAttr(m.name || "") : ""}" /></label>
-    <label>Група<input type="text" id="mt-group" value="${m ? escapeAttr(m.group_name || "") : ""}" /></label>
+    <label>Група${(() => {
+      // Избор от съществуващите групи вместо писане на ръка (Данко, 18.12.2026)
+      // — да не се пръкват дублирани групи от различно изписване.
+      const cur = (m && (m.group_name || "").trim()) || "";
+      const groups = [...new Set(ERP.materials.map(x => (x.group_name || "").trim()).filter(Boolean).concat(cur ? [cur] : []))].sort((a, b) => bgCmp(a, b));
+      return `<select id="mt-group">
+        <option value="">— без група —</option>
+        ${groups.map(g => `<option value="${escapeAttr(g)}" ${g === cur ? "selected" : ""}>${escapeHtml(g)}</option>`).join("")}
+        <option value="__new__">➕ нова група…</option>
+      </select>`;
+    })()}</label>
+    <label id="mt-group-new-wrap" style="display:none">Име на новата група<input type="text" id="mt-group-new" placeholder="напр. Тръби" /></label>
     <label>Мярка<input type="text" id="mt-unit" value="${m ? escapeAttr(m.unit || "кг") : "кг"}" /></label>
     <label>Тегло на 1 мярка (кг) <span class="erp-muted">— ако мярката НЕ е кг (за наличност в кг)</span><input type="number" id="mt-kg" step="any" min="0" value="${m && ERP.matKg && ERP.matKg[m.id] ? escapeAttr(String(ERP.matKg[m.id])) : ""}" placeholder="напр. 1 лист = 47 кг" /></label>
     <label class="cost-cell">Средна цена (€)<input type="number" id="mt-cost" step="any" min="0" value="${m ? (m.avg_cost || 0) : 0}" /></label>
@@ -399,13 +454,26 @@ function erpEditMaterial(matId) {
     </div>
     <p class="save-status" id="mt-status"></p>`);
   wrap.querySelector("#mt-cancel").addEventListener("click", close);
+  wrap.querySelector("#mt-group").addEventListener("change", e => {
+    const w = wrap.querySelector("#mt-group-new-wrap");
+    w.style.display = e.target.value === "__new__" ? "" : "none";
+    if (e.target.value === "__new__") wrap.querySelector("#mt-group-new").focus();
+  });
   wrap.querySelector("#mt-save").addEventListener("click", async () => {
     const name = wrap.querySelector("#mt-name").value.trim();
     if (!name) { wrap.querySelector("#mt-status").textContent = "Въведи име."; return; }
     const payload = {
       code: wrap.querySelector("#mt-code").value.trim() || null,
       name,
-      group_name: wrap.querySelector("#mt-group").value.trim() || null,
+      group_name: (() => {
+        const sel = wrap.querySelector("#mt-group").value;
+        if (sel !== "__new__") return sel || null;
+        const nv = wrap.querySelector("#mt-group-new").value.trim();
+        // Нова група, изписана като съществуваща (само с друга големина на
+        // буквите) → ползва се съществуващото изписване, без дубъл.
+        const same = ERP.materials.map(x => (x.group_name || "").trim()).find(g => g && g.toLowerCase() === nv.toLowerCase());
+        return same || nv || null;
+      })(),
       unit: wrap.querySelector("#mt-unit").value.trim() || "кг",
       avg_cost: erpToNum(wrap.querySelector("#mt-cost").value),
       min_stock: erpToNum(wrap.querySelector("#mt-min").value),
@@ -421,6 +489,176 @@ function erpEditMaterial(matId) {
     if (m) { ERP.matKg = ERP.matKg || {}; if (kgW > 0) ERP.matKg[m.id] = kgW; else delete ERP.matKg[m.id]; await erpSaveMatKg(); }
     close();
     await erpReload();
+  });
+}
+
+/* ---------- 🧽 Обединяване на дублирани групи (Данко, 18.12.2026) ----------
+   Слива различни изписвания на една и съща група („профили“/„Профили“) —
+   сменя САМО етикета group_name на материалите. Рецепти, наличности, цени и
+   движения сочат материала по id и не се пипат. МАСОВ ЗАПИС: снимка
+   (mat_groups_backup) + „↩ Върни“ + потвърждение с изброяване. */
+let erpMatMergePlan = [];   // ръчни сливания, чакащи изпълнение (в сесията)
+
+// Клъстери: групи, които се различават само по големина на буквите/интервали.
+function erpMatGroupClusters() {
+  const counts = new Map();
+  ERP.materials.forEach(m => { const g = (m.group_name || "").trim(); if (g) counts.set(g, (counts.get(g) || 0) + 1); });
+  const byKey = new Map();
+  [...counts.keys()].forEach(raw => { const k = raw.toLowerCase().replace(/\s+/g, " "); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(raw); });
+  const clusters = [];
+  byKey.forEach(vars => {
+    if (vars.length < 2) return;
+    const target = vars.slice().sort((a, b) => (counts.get(b) - counts.get(a)) || bgCmp(a, b))[0];
+    clusters.push({ target, targetCount: counts.get(target),
+      variants: vars.filter(x => x !== target).map(x => ({ raw: x, count: counts.get(x) })) });
+  });
+  clusters.sort((a, b) => bgCmp(a.target, b.target));
+  return clusters;
+}
+
+function erpMatGroupIds(rawTrimmed) {
+  return ERP.materials.filter(m => (m.group_name || "").trim() === rawTrimmed).map(m => m.id);
+}
+
+async function erpMatGroupsExecute(merges) {
+  const saved = new Date().toISOString();
+  // 1) СНИМКАТА — старите етикети на всеки засегнат материал, преди писане.
+  const affected = [];
+  merges.forEach(mg => { ERP.materials.forEach(m => {
+    if ((m.group_name || "").trim() === mg.from) affected.push({ mid: m.id, group_name: m.group_name });
+  }); });
+  const bk = await sb.from("app_config").upsert({ id: "mat_groups_backup",
+    data: { saved, rows: affected, merges }, updated_at: saved });
+  if (bk.error) throw new Error("Снимката за връщане не се записа: " + bk.error.message);
+  // 2) Сливанията — по id (хваща и изписвания с водещи/крайни интервали).
+  let changed = 0;
+  for (const mg of merges) {
+    const ids = erpMatGroupIds(mg.from);
+    if (!ids.length) continue;
+    const r = await sb.from("materials").update({ group_name: mg.to }).in("id", ids);
+    if (r.error) throw new Error(`Групата „${mg.from}“ не се обедини: ` + r.error.message);
+    changed += ids.length;
+  }
+  return changed;
+}
+
+async function erpMatGroupsUndo() {
+  const r = await sb.from("app_config").select("data").eq("id", "mat_groups_backup").maybeSingle();
+  const b = r && r.data && r.data.data;
+  if (!b || !b.rows || !b.rows.length) { alert("Няма запазено обединяване за връщане."); return false; }
+  if (!confirm(`↩ Връщане на обединяването от ${erpDMY((b.saved || "").slice(0, 10))} (${b.rows.length} материала)?\nСтарите изписвания на групите се връщат както бяха.`)) return false;
+  // Връщаме по старата стойност: едно обновяване на стара група (пести заявки).
+  const byOld = new Map();
+  b.rows.forEach(x => { const k = x.group_name == null ? "" : String(x.group_name); if (!byOld.has(k)) byOld.set(k, []); byOld.get(k).push(x.mid); });
+  for (const [old, ids] of byOld) {
+    const u = await sb.from("materials").update({ group_name: old === "" ? null : old }).in("id", ids);
+    if (u.error) { alert("Връщането спря по средата: " + u.error.message + "\nОпитай пак — снимката е запазена."); return false; }
+  }
+  try { await sb.from("app_config").upsert({ id: "mat_groups_backup", data: { saved: b.saved, undone: new Date().toISOString(), rows: [] }, updated_at: new Date().toISOString() }); } catch (e) {}
+  alert(`↩ Върнати са групите на ${b.rows.length} материала.`);
+  return true;
+}
+
+/* Екранът „🧽 Обедини групи“ — в раздела, с „← Назад“. */
+async function erpMatGroupsCleanView() {
+  const v = erpView();
+  const clusters = erpMatGroupClusters();
+  const bkr = await sb.from("app_config").select("data").eq("id", "mat_groups_backup").maybeSingle();
+  const hasBackup = !!(bkr && bkr.data && bkr.data.data && (bkr.data.data.rows || []).length);
+  const counts = new Map();
+  ERP.materials.forEach(m => { const g = (m.group_name || "").trim(); if (g) counts.set(g, (counts.get(g) || 0) + 1); });
+  const allGroups = [...counts.keys()].sort((a, b) => bgCmp(a, b));
+  const planHtml = erpMatMergePlan.length ? `
+    <table class="report-table erp-table" style="margin-top:8px">
+      <thead><tr><th>От група</th><th>Става</th><th class="num">Материали</th><th></th></tr></thead>
+      <tbody>${erpMatMergePlan.map((p, i) => `<tr>
+        <td data-label="От група">„${escapeHtml(p.from)}“</td>
+        <td data-label="Става"><b>„${escapeHtml(p.to)}“</b></td>
+        <td class="num" data-label="Материали">${counts.get(p.from) || 0}</td>
+        <td data-label=""><button class="btn btn-small" data-unplan="${i}">✕</button></td>
+      </tr>`).join("")}</tbody>
+    </table>` : `<p class="erp-muted">Няма добавени ръчни сливания.</p>`;
+  v.innerHTML = `
+    <div class="erp-toolbar">
+      <button class="btn btn-small" id="mgc-back">← Назад</button>
+      <span class="erp-count">🧽 Обединяване на групи материали</span>
+      <span class="spacer"></span>
+      ${hasBackup ? `<button class="btn btn-small" id="mgc-undo" title="Връща старите изписвания на групите по снимката от последното обединяване">↩ Върни последното обединяване</button>` : ""}
+    </div>
+    <p class="hint">Сменя се <b>само етикетът „Група“</b> на материалите — рецептите, наличностите, цените и историята
+      сочат материала по вътрешния му номер и не се пипат по никакъв начин. Преди записа се пази снимка —
+      „↩ Върни“ връща старите изписвания.</p>
+    <h4 class="erp-group-head">Намерени дублирани изписвания — ${clusters.length}</h4>
+    ${clusters.length ? `
+    <table class="report-table erp-table">
+      <thead><tr><th></th><th>Дублирани изписвания</th><th>Стават</th></tr></thead>
+      <tbody>${clusters.map((c, i) => `<tr>
+        <td data-label=""><input type="checkbox" class="mgc-cl" data-cl="${i}" checked /></td>
+        <td data-label="Дублирани изписвания">${c.variants.map(x => `„${escapeHtml(x.raw)}“ <span class="erp-muted">(${x.count})</span>`).join(", ")}</td>
+        <td data-label="Стават"><b>„${escapeHtml(c.target)}“</b> <span class="erp-muted">(${c.targetCount})</span></td>
+      </tr>`).join("")}</tbody>
+    </table>` : `<p class="report-empty">✅ Няма групи, които се различават само по изписване.</p>`}
+    <h4 class="erp-group-head" style="margin-top:18px">Ръчно сливане <span class="erp-muted">— за групи с различни имена (напр. „Профил“ → „Профили“)</span></h4>
+    <div class="erp-toolbar">
+      <select id="mgc-from"><option value="">— от група —</option>${allGroups.map(g => `<option value="${escapeAttr(g)}">${escapeHtml(g)} (${counts.get(g)})</option>`).join("")}</select>
+      <span>→</span>
+      <select id="mgc-to"><option value="">— в група —</option>${allGroups.map(g => `<option value="${escapeAttr(g)}">${escapeHtml(g)} (${counts.get(g)})</option>`).join("")}</select>
+      <button class="btn btn-small" id="mgc-add">➕ Добави към плана</button>
+    </div>
+    ${planHtml}
+    <div class="erp-toolbar" style="margin-top:14px">
+      <button class="btn btn-primary" id="mgc-go">🧽 Обедини групите</button>
+    </div>`;
+  v.querySelector("#mgc-back").addEventListener("click", () => { erpMatMergePlan = []; erpRenderMaterials(); });
+  const ub = v.querySelector("#mgc-undo");
+  if (ub) ub.addEventListener("click", async () => { if (await erpMatGroupsUndo()) { await erpReload(); erpMatGroupsCleanView(); } });
+  v.querySelectorAll("[data-unplan]").forEach(b => b.addEventListener("click", () => {
+    erpMatMergePlan.splice(Number(b.dataset.unplan), 1); erpMatGroupsCleanView();
+  }));
+  v.querySelector("#mgc-add").addEventListener("click", () => {
+    const from = v.querySelector("#mgc-from").value, to = v.querySelector("#mgc-to").value;
+    if (!from || !to) { alert("Избери и двете групи."); return; }
+    if (from === to) { alert("Групите са една и съща."); return; }
+    if (erpMatMergePlan.some(p => p.from === from)) { alert(`„${from}“ вече е в плана.`); return; }
+    erpMatMergePlan.push({ from, to });
+    erpMatGroupsCleanView();
+  });
+  v.querySelector("#mgc-go").addEventListener("click", async () => {
+    const merges = [];
+    v.querySelectorAll(".mgc-cl:checked").forEach(cb => {
+      const c = clusters[Number(cb.dataset.cl)];
+      c.variants.forEach(x => merges.push({ from: x.raw, to: c.target }));
+    });
+    erpMatMergePlan.forEach(p => merges.push({ from: p.from, to: p.to }));
+    if (!merges.length) { alert("Няма избрано нищо за обединяване."); return; }
+    // Една група на две различни места → стоп (иначе печели случайният ред).
+    const fromSeen = new Set();
+    for (const mg of merges) {
+      if (fromSeen.has(mg.from)) { alert(`Групата „${mg.from}“ е пратена на две различни места — махни едното от плана.`); return; }
+      fromSeen.add(mg.from);
+    }
+    // Верижно решаване: А → Б и Б → В значи А → В (авто и ръчни заедно);
+    // омагьосан кръг (А → Б и Б → А) спира всичко.
+    const toOf = new Map(merges.map(mg => [mg.from, mg.to]));
+    for (const mg of merges) {
+      const seen = new Set([mg.from]);
+      while (toOf.has(mg.to)) {
+        if (seen.has(mg.to)) { alert(`Сливанията се въртят в кръг („${mg.from}“ → … → обратно) — махни едното от плана.`); return; }
+        seen.add(mg.to); mg.to = toOf.get(mg.to);
+      }
+    }
+    const total = merges.reduce((s, mg) => s + (counts.get(mg.from) || 0), 0);
+    const listTxt = merges.map(mg => `• „${mg.from}“ (${counts.get(mg.from) || 0} материала) → „${mg.to}“`).join("\n");
+    if (!confirm(`🧽 ОБЕДИНЯВАМ ${merges.length} ${merges.length === 1 ? "група" : "групи"} (${total} материала сменят етикета си):\n${listTxt}\n\nСменя се само „Група“ — рецепти, наличности и цени не се пипат.\nПреди записа се пази снимка — връща се с „↩ Върни последното обединяване“.\nДа продължа ли?`)) return;
+    const go = v.querySelector("#mgc-go");
+    go.disabled = true; go.textContent = "обединявам…";
+    try {
+      const n = await erpMatGroupsExecute(merges);
+      erpMatMergePlan = [];
+      await erpReload();
+      alert(`✅ Готово: ${n} материала смениха групата си.\nАко нещо не е наред — „↩ Върни последното обединяване“.`);
+    } catch (e) { alert("Грешка при обединяването: " + (e.message || e)); }
+    erpMatGroupsCleanView();
   });
 }
 
