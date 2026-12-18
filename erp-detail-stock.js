@@ -260,6 +260,7 @@ async function erpRenderDetailStockInner() {
       <button type="button" class="btn btn-small" id="ds-acc" title="Наличностите на аксесоарите (спирачки, пружини, болтове, степенчати колела) — изписват се при продажбата, не при сглобяването">🔩 Аксесоари</button>
       <button type="button" class="btn btn-small" id="ds-nodemap" title="Цял екран: къде се включва изделието (нагоре) и кои ВЪЗЛИ влизат в него (надолу) — само кодовете на възлите, без дребните части">🌳 Структура (възли)</button>
       <button type="button" class="btn btn-small" id="ds-semi-clean" title="Недоотчетените вериги по приключени/изцяло доставени заявки: доотчита ги през Склад детайли и ги архивира — „Полу-готово“ спира да ги брои. Пази се снимка с „↩ Върни“.">🧹 Разчисти полу-готовото</button>
+      <button type="button" class="btn btn-small" id="ds-revision" title="Физическо преброяване срещу Системата: пишеш преброеното, Системата показва разликите и с потвърждение ги изравнява с по една корекция. Пази се снимка с „↩ Върни“ и дневник на ревизиите.">📋 Ревизия</button>
       <span id="ds-count" class="erp-muted"></span>
     </div>
     <table class="report-table erp-table">
@@ -288,6 +289,8 @@ async function erpRenderDetailStockInner() {
   if (nm) nm.addEventListener("click", () => dsNodeMapOpen(null));
   const sc = document.getElementById("ds-semi-clean");
   if (sc) sc.addEventListener("click", () => dsSemiCleanupView());
+  const rv = document.getElementById("ds-revision");
+  if (rv) rv.addEventListener("click", () => dsRevisionView());
   dsFillRows();
   { const qEl = document.getElementById("ds-q"); if (qEl) qEl.focus(); }
   // Чертежите се дозареждат отзад — таблицата вече е на екрана и НЕ я чака.
@@ -2151,6 +2154,268 @@ async function dsSemiCleanupView() {
    17.12.2026: „продадена заявка → задачите по цеховете изчезват"). Пази се
    снимка (semi_cleanup_backup) — връща се от Склад детайли → 🧹 Разчисти →
    „↩ Върни последното разчистване“. Връща бележка за алерта. */
+/* ───────────────────────── 📋 РЕВИЗИЯ НА СКЛАДА ─────────────────────────
+   Физическо преброяване срещу Системата (Данко, 18.12.2026), екран В РАЗДЕЛА
+   с едри полета — пригоден за 10-инчов таблет в цеха. Попълва се „Преброено“
+   само на проверените позиции; празното поле се пропуска (не е нула!).
+   МАСОВ ЗАПИС: пресен прочит точно преди записа, снимка (revision_backup),
+   потвърждение с изброяване, „↩ Върни последната ревизия“ трие корекциите
+   по ref revision:<runId>. Дневник на ревизиите: app_config revision_log. */
+let DS_REV_VALUES = {};   // въведените бройки; живеят до запис или презареждане
+
+function dsRevParse(val) {
+  const s = String(val == null ? "" : val).trim().replace(",", ".");
+  if (s === "") return null;
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function dsRevDiffHtml(d) {
+  if (!d) return `<span class="ds-rev-ok">✔ точно</span>`;
+  return d > 0 ? `<span class="ds-rev-diff-plus">+${erpNum(d)}</span>`
+               : `<span class="ds-rev-diff-minus">−${erpNum(-d)}</span>`;
+}
+
+/* ПРЕСНИ наличности НАПРАВО от v_product_stock (не от кеша), като при
+   нулирането — null при грешка, тогава записът СПИРА. Липсващ ред = 0. */
+async function dsRevFreshStock() {
+  const map = {};
+  for (let from = 0; ; from += 1000) {
+    const r = await sb.from("v_product_stock").select("id,stock")
+      .neq("stock", 0).order("id", { ascending: true }).range(from, from + 999);
+    if (!r || r.error) return null;
+    (r.data || []).forEach(x => { map[x.id] = Number(x.stock) || 0; });
+    if (!r.data || r.data.length < 1000) break;
+  }
+  return map;
+}
+
+async function dsRevisionExecute(rows) {
+  const runId = Date.now().toString(36);
+  const ref = "revision:" + runId;
+  const saved = new Date().toISOString();
+  const moves = rows.filter(p => (Number(p.diff) || 0) !== 0).map(p => ({
+    product_id: Number(p.id), kind: "корекция", quantity: Number(p.diff) || 0, ref,
+    note: `Ревизия ${erpDMY(saved.slice(0, 10))} — преброено ${erpNum(p.counted)} (по Системата ${erpNum(p.stock)})` }));
+  // Снимка и корекции САМО при разлики. Ревизия, в която всичко съвпада, се
+  // записва единствено в дневника — иначе би затрила снимката на предишната
+  // истинска ревизия и „↩ Върни“ би спрял да я връща.
+  if (moves.length) {
+    // 1) СНИМКАТА — преди каквото и да е писане.
+    const snapRows = rows.map(p => ({ pid: Number(p.id), code: p.code || "", name: p.name || "",
+      stock: Number(p.stock) || 0, counted: Number(p.counted) || 0, diff: Number(p.diff) || 0 }));
+    const bk = await sb.from("app_config").upsert({ id: "revision_backup",
+      data: { saved, runId, ref, rows: snapRows }, updated_at: saved });
+    if (bk.error) throw new Error("Снимката за връщане не се записа: " + bk.error.message);
+    // 2) Корекциите — наличността става точно преброеното.
+    const ins = await sb.from("product_movements").insert(moves);
+    if (ins.error) throw new Error("Корекциите не се записаха: " + ins.error.message);
+  }
+  // 3) Дневникът на ревизиите (последните 20; информативен — грешка тук не спира записа).
+  try {
+    const lg = await sb.from("app_config").select("data").eq("id", "revision_log").maybeSingle();
+    const list = (lg && lg.data && lg.data.data && Array.isArray(lg.data.data.list)) ? lg.data.data.list : [];
+    const plus = moves.reduce((s, m) => s + (m.quantity > 0 ? m.quantity : 0), 0);
+    const minus = moves.reduce((s, m) => s + (m.quantity < 0 ? -m.quantity : 0), 0);
+    list.unshift({ saved, ref, checked: rows.length, corrected: moves.length, plus, minus });
+    await sb.from("app_config").upsert({ id: "revision_log",
+      data: { list: list.slice(0, 20) }, updated_at: saved });
+  } catch (e) {}
+  return { checked: rows.length, corrected: moves.length, ref };
+}
+
+/* „↩ Върни“ — трие корекциите от последната ревизия (по ref). */
+async function dsRevisionUndo() {
+  const r = await sb.from("app_config").select("data").eq("id", "revision_backup").maybeSingle();
+  const b = r && r.data && r.data.data;
+  if (!b || !b.rows || !b.rows.length || !b.ref) { alert("Няма запазена ревизия за връщане."); return false; }
+  const nCorr = b.rows.filter(x => (Number(x.diff) || 0) !== 0).length;
+  if (!confirm(`↩ Връщане на ревизията от ${erpDMY((b.saved || "").slice(0, 10))} (${nCorr} корекции)?\nКорекциите се изтриват — наличностите се връщат каквито бяха по Системата (плюс каквото е движено след това).`)) return false;
+  const del = await sb.from("product_movements").delete().eq("ref", b.ref);
+  if (del && del.error) { alert("Корекциите не се изтриха: " + del.error.message); return false; }
+  try { await sb.from("app_config").upsert({ id: "revision_backup", data: { saved: b.saved, undone: new Date().toISOString(), rows: [] }, updated_at: new Date().toISOString() }); } catch (e) {}
+  try {
+    const lg = await sb.from("app_config").select("data").eq("id", "revision_log").maybeSingle();
+    const list = (lg && lg.data && lg.data.data && Array.isArray(lg.data.data.list)) ? lg.data.data.list : [];
+    const it = list.find(x => x && x.ref === b.ref);
+    if (it) { it.undone = true; await sb.from("app_config").upsert({ id: "revision_log", data: { list }, updated_at: new Date().toISOString() }); }
+  } catch (e) {}
+  alert(`↩ Изтрити са корекциите от ревизията (${nCorr}).`);
+  return true;
+}
+
+/* Екранът „📋 Ревизия“ — в раздела, с „← Назад“ (без изскачащи прозорци). */
+async function dsRevisionView() {
+  const v = erpView();
+  v.innerHTML = `<p class="erp-loading">Чета пресните наличности…</p>`;
+  if (typeof dsRefreshStock === "function") { try { await dsRefreshStock(true); } catch (e) {} }
+  const bkr = await sb.from("app_config").select("data").eq("id", "revision_backup").maybeSingle();
+  const hasBackup = !!(bkr && bkr.data && bkr.data.data && (bkr.data.data.rows || []).length);
+  let lastLine = "";
+  try {
+    const lg = await sb.from("app_config").select("data").eq("id", "revision_log").maybeSingle();
+    const last = lg && lg.data && lg.data.data && Array.isArray(lg.data.data.list) ? lg.data.data.list[0] : null;
+    if (last) lastLine = `Последна ревизия: ${erpDMY((last.saved || "").slice(0, 10))} — проверени ${last.checked}, корекции ${last.corrected}${last.undone ? " (върната)" : ""}.`;
+  } catch (e) {}
+  const list = (ERP.products || []).filter(dsShowInStock).slice()
+    .sort((a, b) => String(a.code || "").localeCompare(String(b.code || ""), "bg") || String(a.name || "").localeCompare(String(b.name || ""), "bg"));
+  const rowHtml = p => {
+    const st = Number(p.stock) || 0;
+    const val = DS_REV_VALUES[p.id];
+    const has = val != null;
+    const d = has ? Math.round((val - st) * 1000) / 1000 : 0;
+    return `<tr data-pid="${p.id}" data-text="${escapeAttr(((p.code || "") + " " + (p.name || "")).toLowerCase())}" data-stock="${st}" class="${has ? (d ? "ds-rev-warn" : "ds-rev-filled") : ""}">
+      <td data-label="Код"><b>${escapeHtml(p.code || "")}</b></td>
+      <td data-label="Детайл/възел">${escapeHtml(p.name || "")}${p.is_semifinished ? ` <span class="erp-muted">възел</span>` : ""}</td>
+      <td class="num" data-label="По Системата">${erpNum(st)}</td>
+      <td class="num" data-label="Преброено"><input class="ds-rev-in" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" value="${has ? escapeAttr(String(val)) : ""}" /></td>
+      <td class="num ds-rev-diff" data-label="Разлика">${has ? dsRevDiffHtml(d) : `<span class="erp-muted">—</span>`}</td>
+    </tr>`;
+  };
+  v.innerHTML = `
+    <div class="erp-toolbar">
+      <button class="btn btn-small" id="dsr-back">← Назад</button>
+      <span class="erp-count">📋 Ревизия на склада</span>
+      <span class="spacer"></span>
+      ${hasBackup ? `<button class="btn btn-small" id="dsr-undo" title="Трие корекциите от последната записана ревизия — наличностите се връщат каквито бяха">↩ Върни последната ревизия</button>` : ""}
+    </div>
+    <p class="hint">Брои се <b>реално готовото на рафта</b> и се пише в „Преброено“ — само на позициите, които проверявате
+      (празното поле се пропуска; нулата СЕ ПИШЕ, ако на рафта няма нищо). Въведеното стои, докато не запишете или
+      не презаредите страницата — може да обикаляте и да се връщате. При „Запиши“ Системата чете пресните наличности,
+      изброява разликите и с потвърждение прави по една корекция на позиция. Пази се снимка — „↩ Върни“ връща всичко.${lastLine ? `<br><b>${escapeHtml(lastLine)}</b>` : ""}</p>
+    <div class="erp-toolbar">
+      <input type="search" id="dsr-q" placeholder="Търси код или име…" autocomplete="off" />
+      <label class="erp-inline"><input type="checkbox" id="dsr-only" /> само с наличност</label>
+      <label class="erp-inline"><input type="checkbox" id="dsr-filled" /> само попълнените</label>
+      <span id="dsr-count" class="erp-muted"></span>
+    </div>
+    <table class="report-table erp-table ds-rev-table">
+      <thead><tr><th>Код</th><th>Детайл/възел</th><th class="num">По Системата</th><th class="num">Преброено</th><th class="num">Разлика</th></tr></thead>
+      <tbody id="dsr-tbody">${list.map(rowHtml).join("")}</tbody>
+    </table>
+    <div class="ds-rev-save-bar">
+      <span id="dsr-sum" class="erp-muted"></span>
+      <span class="spacer"></span>
+      <button class="btn btn-primary" id="dsr-save">✅ Запиши ревизията</button>
+    </div>`;
+  const tbody = v.querySelector("#dsr-tbody");
+  const sumEl = v.querySelector("#dsr-sum");
+  const saveBtn = v.querySelector("#dsr-save");
+  const refreshSummary = () => {
+    let filled = 0, diffs = 0, plus = 0, minus = 0;
+    list.forEach(p => {
+      const val = DS_REV_VALUES[p.id];
+      if (val == null) return;
+      filled++;
+      const d = Math.round((val - (Number(p.stock) || 0)) * 1000) / 1000;
+      if (d > 0) { diffs++; plus += d; } else if (d < 0) { diffs++; minus -= d; }
+    });
+    sumEl.textContent = filled
+      ? `Попълнени: ${filled} · с разлика: ${diffs}${diffs ? ` (+${erpNum(plus)} / −${erpNum(minus)})` : ""}`
+      : "Още няма попълнени позиции.";
+    saveBtn.disabled = !filled;
+    saveBtn.textContent = filled ? `✅ Запиши ревизията (${filled})` : "✅ Запиши ревизията";
+  };
+  refreshSummary();
+  // Писането обновява реда НА МЯСТО (без пре-рисуване — фокусът остава).
+  tbody.addEventListener("input", e => {
+    const inp = e.target;
+    if (!inp.classList.contains("ds-rev-in")) return;
+    const tr = inp.closest("tr");
+    const pid = Number(tr.getAttribute("data-pid"));
+    const st = Number(tr.getAttribute("data-stock")) || 0;
+    const val = dsRevParse(inp.value);
+    if (val == null) delete DS_REV_VALUES[pid]; else DS_REV_VALUES[pid] = val;
+    const d = val == null ? null : Math.round((val - st) * 1000) / 1000;
+    tr.querySelector(".ds-rev-diff").innerHTML = val == null ? `<span class="erp-muted">—</span>` : dsRevDiffHtml(d);
+    tr.classList.toggle("ds-rev-filled", val != null && !d);
+    tr.classList.toggle("ds-rev-warn", val != null && !!d);
+    refreshSummary();
+  });
+  // Enter на таблета скача на следващото видимо поле (като тик-лист).
+  tbody.addEventListener("keydown", e => {
+    if (e.key !== "Enter" || !e.target.classList.contains("ds-rev-in")) return;
+    e.preventDefault();
+    const all = Array.from(tbody.querySelectorAll("tr")).filter(tr => tr.style.display !== "none");
+    const cur = e.target.closest("tr");
+    const next = all[all.indexOf(cur) + 1];
+    const ni = next && next.querySelector(".ds-rev-in");
+    if (ni) { ni.focus(); ni.select(); }
+  });
+  // Филтрите само крият редове (не пре-рисуват) — въведеното не се губи.
+  const applyFilter = () => {
+    const q = (v.querySelector("#dsr-q").value || "").toLowerCase().trim();
+    const only = v.querySelector("#dsr-only").checked;
+    const filled = v.querySelector("#dsr-filled").checked;
+    let shown = 0;
+    tbody.querySelectorAll("tr").forEach(tr => {
+      const pid = Number(tr.getAttribute("data-pid"));
+      let ok = !q || (tr.getAttribute("data-text") || "").includes(q);
+      if (ok && only) ok = (Number(tr.getAttribute("data-stock")) || 0) !== 0 || DS_REV_VALUES[pid] != null;
+      if (ok && filled) ok = DS_REV_VALUES[pid] != null;
+      tr.style.display = ok ? "" : "none";
+      if (ok) shown++;
+    });
+    v.querySelector("#dsr-count").textContent = `${shown} от ${list.length} позиции`;
+  };
+  applyFilter();
+  v.querySelector("#dsr-q").addEventListener("input", applyFilter);
+  v.querySelector("#dsr-only").addEventListener("change", applyFilter);
+  v.querySelector("#dsr-filled").addEventListener("change", applyFilter);
+  v.querySelector("#dsr-back").addEventListener("click", () => erpRenderDetailStock());
+  const ub = v.querySelector("#dsr-undo");
+  if (ub) ub.addEventListener("click", async () => { if (await dsRevisionUndo()) { await erpLoadAll(); DS_REV_VALUES = {}; dsRevisionView(); } });
+  saveBtn.addEventListener("click", async () => {
+    const entries = list.map(p => ({ p, counted: DS_REV_VALUES[p.id] })).filter(x => x.counted != null);
+    if (!entries.length) return;
+    saveBtn.disabled = true; saveBtn.textContent = "проверявам…";
+    // Пресен прочит → потвърждение → ОЩЕ ЕДИН пресен прочит. Ако складът е
+    // мръднал, докато потвърждението е стояло отворено (цехът отчита, продажби
+    // минават), корекциите се преизчисляват и се потвърждават НАНОВО — иначе
+    // стара корекция би разминала склада с преброеното (и би могла да го
+    // вкара под нулата, заобикаляйки правилото от v1200).
+    const computeRows = freshMap => entries.map(({ p, counted }) => {
+      const stock = freshMap[p.id] != null ? freshMap[p.id] : 0;
+      return { id: p.id, code: p.code || "", name: p.name || "", stock, counted, diff: Math.round((counted - stock) * 1000) / 1000 };
+    });
+    const corrKey = rows => rows.filter(r => r.diff !== 0).map(r => r.id + ":" + r.diff).join("|");
+    let rows = null, confirmedKey = null, settled = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let freshMap = null;
+      try { freshMap = await dsRevFreshStock(); } catch (e) { freshMap = null; }
+      if (!freshMap) { alert("Наличностите не се заредиха — записът е СПРЯН, нищо не е записано.\nПровери връзката и опитай пак."); refreshSummary(); return; }
+      rows = computeRows(freshMap);
+      if (confirmedKey != null && corrKey(rows) === confirmedKey) { settled = true; break; }   // потвърденото още важи
+      const corr = rows.filter(r => r.diff !== 0);
+      const listTxt = corr.slice(0, 15).map(r => `• ${r.code} ${r.name}: ${erpNum(r.stock)} → ${erpNum(r.counted)} (${r.diff > 0 ? "+" : "−"}${erpNum(Math.abs(r.diff))})`).join("\n")
+        + (corr.length > 15 ? `\n… и още ${corr.length - 15} позиции` : "");
+      const again = confirmedKey != null ? "⚠ НАЛИЧНОСТИТЕ МРЪДНАХА, докато потвърждението стоеше отворено — ето ПРЕИЗЧИСЛЕНИТЕ корекции:\n\n" : "";
+      const msg = corr.length
+        ? `${again}📋 ЗАПИСВАМ ревизията: проверени ${rows.length} позиции, корекции ${corr.length}:\n${listTxt}\n\nНаличността на всяка става точно преброеното; историята на движенията остава.\nПреди записа се пази снимка — връща се с „↩ Върни последната ревизия“.\nДа продължа ли?`
+        : `${again}📋 Всички ${rows.length} проверени позиции СЪВПАДАТ със Системата.\nЗаписвам ревизията само в дневника (без корекции и без да пипам снимката на предишната). Да продължа ли?`;
+      if (!confirm(msg)) { refreshSummary(); return; }
+      confirmedKey = corrKey(rows);
+    }
+    if (!settled) {
+      // Втора проверка СЛЕД последното потвърждение — чак тогава се пише.
+      let freshMap = null;
+      try { freshMap = await dsRevFreshStock(); } catch (e) { freshMap = null; }
+      if (!freshMap) { alert("Наличностите не се заредиха — записът е СПРЯН, нищо не е записано.\nПровери връзката и опитай пак."); refreshSummary(); return; }
+      const rows2 = computeRows(freshMap);
+      if (corrKey(rows2) !== confirmedKey) { alert("Складът се движи в момента (цеховете отчитат или минават продажби) — записът е СПРЯН, нищо не е записано.\nОпитай пак след малко, в спокоен момент."); refreshSummary(); return; }
+      rows = rows2;
+    }
+    saveBtn.textContent = "записвам…";
+    try {
+      const res = await dsRevisionExecute(rows);
+      await erpLoadAll();
+      DS_REV_VALUES = {};
+      alert(`✅ Ревизията е записана: проверени ${res.checked}, корекции ${res.corrected}.\nАко нещо не е наред — „↩ Върни последната ревизия“.`);
+    } catch (e) { alert("Грешка при записа на ревизията: " + (e.message || e)); }
+    dsRevisionView();
+  });
+}
+
 async function dsSemiAfterSale(orderId, ourNo) {
   try {
     const { data } = await erpSelectAll("tasks", "id,done,data", "data->source->>flow", "true");

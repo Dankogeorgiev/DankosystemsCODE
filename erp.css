@@ -1167,3 +1167,19 @@ button.co-mob-card:active { background: #eff6ff; }
   0%, 100% { }
   50% { background: #fee2e2; color: #991b1b; box-shadow: 0 0 0 2px #ef4444 inset; }
 }
+
+/* 📋 Ревизия на склада — едри полета и редове, удобни за 10-инчов таблет. */
+.ds-rev-table th, .ds-rev-table td { font-size: 16px; padding: 10px; }
+.ds-rev-table thead th { position: sticky; top: 0; background: #f8fafc; z-index: 2; box-shadow: 0 1px 0 #e2e8f0; }
+/* бие общото input[type="text"]{width:100%} — полето да не се разтяга */
+.erp-table input.ds-rev-in { font-size: 18px; width: 150px; max-width: 34vw; padding: 10px; text-align: right;
+  border: 1.5px solid #cbd5e1; border-radius: 10px; background: #fff; }
+.ds-rev-in:focus { border-color: #2563eb; outline: 2px solid rgba(37, 99, 235, .25); }
+.ds-rev-ok { color: #047857; font-weight: 600; white-space: nowrap; }
+.ds-rev-diff-plus { color: #047857; font-weight: 700; }
+.ds-rev-diff-minus { color: #b91c1c; font-weight: 700; }
+tr.ds-rev-filled td { background: #f0fdf4; }
+tr.ds-rev-warn td { background: #fef2f2; }
+.ds-rev-save-bar { position: sticky; bottom: 0; z-index: 3; display: flex; flex-wrap: wrap; gap: 12px;
+  align-items: center; background: #fff; padding: 10px 0; border-top: 1px solid #e2e8f0; }
+.ds-rev-save-bar .btn-primary { font-size: 17px; padding: 12px 22px; border-radius: 12px; }
