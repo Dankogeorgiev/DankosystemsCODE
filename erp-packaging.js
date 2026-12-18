@@ -589,7 +589,7 @@ async function erpPackOrderOpen(orderId, moreIds) {
           <td><b>${escapeHtml(st.code)}</b>${st.extra ? `<button type="button" class="btn btn-small btn-danger pko-xdel" data-xi="${st.xi}" title="Махни добавения ред" style="margin-left:6px;padding:0 6px">×</button>` : `<input type="checkbox" class="pko-sel" data-key="${escapeAttr(st.key)}" ${PKO_SEL.has(st.key) ? "checked" : ""} title="Маркирай реда — отгоре излизат „Премахни от опаковката" и „⚡ Бърза опаковка"" style="margin-left:6px" />`}</td>
           <td>${escapeHtml(st.name)}${st.extra ? ' <span class="erp-muted" style="font-size:11px" title="Добавен ред — не е от заявката, но влиза в документите">➕ добавен</span>' : ""}</td>
           <td class="num" style="white-space:nowrap"><input type="number" step="any" min="0" class="pko-qty" data-i="${i}" value="${escapeAttr(String(st.qty))}" style="width:62px" />
-            <select class="pko-unit" data-i="${i}" title="Мерната единица: при „к-т ×2" (ляв + десен) кашоните, бройките и килограмите се смятат върху двойното">
+            <select class="pko-unit" data-i="${i}" title="Мерната единица: „к-т ×2“ = ляв + десен. Превключването ПРЕИЗЧИСЛЯВА количеството (300 броя = 150 к-та), така че желязото и килограмите остават същите">
               <option value="1" ${(st.unitMult || 1) === 1 ? "selected" : ""}>броя</option>
               <option value="2" ${st.unitMult === 2 ? "selected" : ""}>к-та ×2</option>
             </select>
@@ -694,6 +694,21 @@ async function erpPackOrderOpen(orderId, moreIds) {
           setTimeout(() => { const el2 = v.querySelector(`tr[data-i="${di}"] .pko-perbox`); if (el2) { el2.focus(); el2.select && el2.select(); } }, 80);
         }
       }
+    }));
+    // Смяната на мерната единица ПРЕИЗЧИСЛЯВА количеството (Данко, 18.12.2026):
+    // 300 броя → 150 к-та и обратно — желязото е същото, затова и килограмите,
+    // кашоните и палетите не се удвояват (кг-то за брой е за ЦЯЛ комплект).
+    // Слуша се ПРЕДИ общия collect(), за да запише вече преизчислената бройка.
+    v.querySelectorAll(".pko-unit").forEach(el => el.addEventListener("change", () => {
+      const st = states[Number(el.dataset.i)];
+      const oldMult = (st && Number(st.unitMult)) || 1;
+      const newMult = Number(el.value) || 1;
+      if (oldMult === newMult) return;
+      const td = el.closest("td");
+      const qi = td && td.querySelector(".pko-qty");
+      if (!qi) return;
+      const q = erpToNum(qi.value) || 0;
+      if (q > 0) qi.value = String(Math.round(q * oldMult / newMult * 1000) / 1000);
     }));
     v.querySelectorAll(".pko-qty,.pko-kg,.pko-box,.pko-perbox,.pko-addbox,.pko-perpal,.pko-unit,.pko-ride,.pko-split").forEach(el => el.addEventListener("change", () => { collect(); render(); }));
     // 🏷 Етикети за опаковките на реда (Данко, 03.12.2026).
