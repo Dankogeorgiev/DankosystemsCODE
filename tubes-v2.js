@@ -315,9 +315,14 @@ async function tubesV2Label(t, btn) {
     if (typeof cutSavedLoad === "function") {
       CUT_SAVED = null;
       const list = await cutSavedLoad();
+      // Редът се търси по кода НА ДЕТАЙЛА *И* по заявката на задачата —
+      // иначе първият стар лист със същия детайл печаташе чужди бройки
+      // (заявка 387/400 бр. вадеше етикет 388/300 бр. — Данко, 19.12.2026).
+      const myNos = (typeof taskOrderNos === "function" ? taskOrderNos(t) : []).filter(Boolean).map(x => String(x).trim());
       outer: for (const s of (list || [])) {
         for (const r of (s.rows || [])) {
-          const srcs = (r.srcs || []).filter(x => String(x.nodeCode || x.prodCode || "").trim() === String(t.code || "").trim() && String(t.code || "").trim());
+          const srcs = (r.srcs || []).filter(x => String(x.nodeCode || x.prodCode || "").trim() === String(t.code || "").trim() && String(t.code || "").trim()
+            && (!myNos.length || myNos.includes(String(x.no || "").trim())));
           if (srcs.length) { row = { name: r.name, lenMm: r.lenMm, cuts: srcs.reduce((a, x) => a + (Number(x.cuts) || 0), 0), srcs, label: true }; break outer; }
         }
       }
