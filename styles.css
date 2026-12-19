@@ -2052,3 +2052,12 @@ body.samples-hidden .btn-todo-fab { left: 18px; }
 *, *::before, *::after { border-radius: 0 !important; }
 .cat-dot, .wav, .tf-x, .chip-x, legend .num, .files-list .remove-file,
 .inq-num, .rog-av, .erp-rl-x, .asst-fab, .pay-flag-btn, .pk3i-mark { border-radius: 50% !important; }
+
+/* 🪚 Разкрой тръби — филтри „Вид материал" / „Заявка" + операция на плочката
+   (Данко, 19.12.2026). Едри за таблета на цеха. */
+.tv2-filters { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin: 0 0 12px; }
+.tv2-filters label { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 700; color: #334155; }
+.tv2-filters select { font-size: 17px; padding: 8px 10px; border-radius: 10px; border: 1px solid #cbd5e1; max-width: 340px; }
+.tv2-fclear { font-size: 16px; padding: 8px 14px; }
+.tv2-fcnt { font-size: 15px; color: #64748b; }
+.tv2-opname { color: #b45309; font-weight: 800; font-size: 15px; margin: 2px 0; }

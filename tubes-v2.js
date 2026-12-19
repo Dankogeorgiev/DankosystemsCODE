@@ -16,6 +16,11 @@
 let TUBES_V2 = true;
 try { TUBES_V2 = localStorage.getItem("tubes_v2") !== "0"; } catch (e) {}
 
+// Филтрите на простия изглед (Данко, 19.12.2026): по вид тръба/материал и
+// по заявка. Живеят само в паметта — при презареждане екранът пак е пълен.
+let TV2_FMAT = "";
+let TV2_FORD = "";
+
 function tubesV2Active() {
   if (!TUBES_V2) return false;
   if (typeof PROD_MODE !== "undefined" && PROD_MODE) return false;         // Планирането — не
@@ -160,12 +165,23 @@ function tubesV2Render() {
 
   const ws = (typeof currentWorkshop === "function" && currentWorkshop()) || "РАЗКРОЙ ТРЪБИ";
   const flowMap = (typeof erpSeriesProduced === "function") ? erpSeriesProduced(TASKS) : {};
-  const rows = (TASKS || [])
+  const allRows = (TASKS || [])
     .filter(t => !(t.source && t.source.kind === "extra"))
     .filter(t => taskIsOpen(t) && wsInScope(t.workshop, ws))
     .sort((a, b) => tv2TypeKey(a).localeCompare(tv2TypeKey(b), "bg")
       || tv2Len(a) - tv2Len(b)
       || String(a.code || "").localeCompare(String(b.code || ""), "bg"));
+
+  // Възможностите за филтрите — от ВСИЧКИ задачи (не от вече филтрираните).
+  const fTypes = [];
+  allRows.forEach(t => { const k = tv2TypeKey(t); if (!fTypes.some(x => x.key === k)) fTypes.push({ key: k, label: tv2Type(t) }); });
+  const fOrders = [...new Set(allRows.flatMap(t => (typeof taskOrderNos === "function" ? taskOrderNos(t) : []).filter(Boolean).map(String)))]
+    .sort((a, b) => a.localeCompare(b, "bg", { numeric: true }));
+  if (TV2_FMAT && !fTypes.some(x => x.key === TV2_FMAT)) TV2_FMAT = "";
+  if (TV2_FORD && !fOrders.includes(TV2_FORD)) TV2_FORD = "";
+  const rows = allRows
+    .filter(t => !TV2_FMAT || tv2TypeKey(t) === TV2_FMAT)
+    .filter(t => !TV2_FORD || (typeof taskOrderNos === "function" ? taskOrderNos(t) : []).map(String).includes(TV2_FORD));
 
   const me = (typeof MY_WORKER !== "undefined" && MY_WORKER) ? ` · 👷 ${escapeHtml(MY_WORKER)}` : "";
   // Преглед на чертежа при посочване с МИШКА (draw-preview.js): на компютър
@@ -177,8 +193,14 @@ function tubesV2Render() {
     const ready = (typeof taskIsReady !== "function") || taskIsReady(t, flowMap);
     const len = tv2Len(t);
     const nos = (typeof taskOrderNos === "function" ? taskOrderNos(t) : []).filter(Boolean);
+    // Операция, която НЕ е рязане (напр. „Набиване гайка" на телескопичната
+    // тръба 101651), се изписва едро на плочката — иначе изглежда като още
+    // една тръба за рязане (Данко, 19.12.2026).
+    const opName = String(t.operation || "").trim();
+    const opBadge = opName && !/ряз/i.test(opName) ? `<div class="tv2-opname">🔧 ${escapeHtml(opName.toUpperCase())}</div>` : "";
     return `<div class="tv2-tile${ready ? "" : " tv2-wait"}" data-tid="${escapeAttr(String(t.id))}">
       <div class="tv2-type">${escapeHtml(tv2Type(t))}</div>
+      ${opBadge}
       <div class="tv2-len">${len ? `L = ${erpNum(len)} <small>мм</small>` : "&nbsp;"}</div>
       <div class="tv2-qty">${erpNum(left)} <small>бр.</small></div>
       ${pr > 0 ? `<div class="tv2-done-note">готови ${erpNum(pr)} от ${erpNum(q)}</div>` : ""}
@@ -237,8 +259,17 @@ function tubesV2Render() {
       <button type="button" class="btn btn-primary tv2-big" id="tv2-sheets">🖨 Листове · Етикети · Чертежи</button>
       <button type="button" class="btn btn-small" id="tv2-v1" title="Старата таблица с филтрите (изборът се помни на този компютър)">↩ Обикновен изглед</button>
     </div>
+    <div class="tv2-filters">
+      <label>Вид материал
+        <select id="tv2-fmat"><option value="">— всички —</option>${fTypes.map(x => `<option value="${escapeAttr(x.key)}" ${x.key === TV2_FMAT ? "selected" : ""}>${escapeHtml(x.label)}</option>`).join("")}</select>
+      </label>
+      <label>Заявка
+        <select id="tv2-ford"><option value="">— всички —</option>${fOrders.map(n => `<option ${n === TV2_FORD ? "selected" : ""}>${escapeHtml(n)}</option>`).join("")}</select>
+      </label>
+      ${(TV2_FMAT || TV2_FORD) ? `<button type="button" class="btn tv2-fclear" id="tv2-fclear">✕ Покажи всичко</button><span class="tv2-fcnt">показани ${rows.length} от ${allRows.length} задачи</span>` : ""}
+    </div>
     ${rows.length ? `<div class="tv2-grid">${tiles}</div>`
-      : `<p class="tv2-empty">🎉 Няма задачи за рязане — всичко е отчетено.</p>`}`;
+      : `<p class="tv2-empty">${(TV2_FMAT || TV2_FORD) ? "Няма задачи по тези филтри — натисни „✕ Покажи всичко”." : "🎉 Няма задачи за рязане — всичко е отчетено."}</p>`}`;
 
   box.querySelectorAll(".tv2-tile").forEach(el => el.addEventListener("click", e => {
     if (e.target.closest(".tv2-lbl,.tv2-drw")) return;   // бутоните си имат своя работа
@@ -253,6 +284,12 @@ function tubesV2Render() {
   const tFor = b => (TASKS || []).find(x => String(x.id) === b.dataset.tid);
   box.querySelectorAll(".tv2-lbl").forEach(b => b.addEventListener("click", () => { const t = tFor(b); if (t) tubesV2Label(t, b); }));
   box.querySelectorAll(".tv2-drw").forEach(b => b.addEventListener("click", () => { const t = tFor(b); if (t) tubesV2Drawing(t, b); }));
+  const fMat = box.querySelector("#tv2-fmat");
+  if (fMat) fMat.addEventListener("change", () => { TV2_FMAT = fMat.value; tubesV2Render(); });
+  const fOrd = box.querySelector("#tv2-ford");
+  if (fOrd) fOrd.addEventListener("change", () => { TV2_FORD = fOrd.value; tubesV2Render(); });
+  const fClr = box.querySelector("#tv2-fclear");
+  if (fClr) fClr.addEventListener("click", () => { TV2_FMAT = ""; TV2_FORD = ""; tubesV2Render(); });
   const back = box.querySelector("#tv2-back");
   if (back) back.addEventListener("click", () => { WS_PICKED = false; renderTasks(); });
   const sb2 = box.querySelector("#tv2-sheets");
