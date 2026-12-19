@@ -316,8 +316,10 @@ function erpOrderDrawingsHtml(o, rows, noDraw, noProd) {
     // по коя заявка е и колко броя са.
     const lbl = `${orderLabel} · ${(r.code || "")} ${(r.name || "")}`.replace(/\s+/g, " ").trim()
       + ` — ${erpNum(r.qty)} бр.`;
+    // БЕЗ заглавен ред на изделието (h3): етикетът при всеки чертеж казва
+    // всичко, а заглавие + „не чупи блока" оставяше почти празни листове,
+    // когато чертежът не се събере под него (Данко, 19.12.2026).
     return `<div class="node-draw">
-      <h3><b>${escapeHtml(r.code || "")}</b> ${escapeHtml(r.name || "")} · поръчани <b>${erpNum(r.qty)} бр.</b></h3>
       ${imgs.map(f => `<div class="dimg"><div class="dnode">${escapeHtml(lbl)}</div><img src="${escapeAttr(f.url)}" alt="${escapeAttr(f.name)}"><div class="dcap">${escapeHtml(f.name)}</div></div>`).join("")}
       ${pdfs.map(f => `<div class="pdfdraw" data-url="${escapeAttr(f.url)}" data-name="${escapeAttr(f.name)}" data-node="${escapeAttr(lbl)}"><p class="muted">⏳ Зареждам PDF чертежа ${escapeHtml(f.name)}…</p></div>`).join("")}
     </div>`;
@@ -331,10 +333,11 @@ function erpOrderDrawingsHtml(o, rows, noDraw, noProd) {
     .brand { font-weight: 700; color: #1d4ed8; }
     .meta { text-align: right; font-size: 12px; color: #444; }
     .muted { color: #777; font-size: 11px; }
-    h3 { font-size: 13px; margin: 12px 0 4px; }
-    .node-draw { page-break-inside: avoid; margin-bottom: 10px; }
+    /* БЕЗ page-break-inside на .node-draw — неделим е само отделният чертеж
+       (.dimg), иначе блокове скачаха на нова страница и оставяха празни листове. */
+    .node-draw { margin-bottom: 10px; }
     .dimg { text-align: center; page-break-inside: avoid; margin: 6px 0; }
-    .dimg img { max-width: 100%; max-height: 700px; border: 1px solid #cbd5e1; border-radius: 6px; }
+    .dimg img { max-width: 100%; max-height: 640px; border: 1px solid #cbd5e1; border-radius: 6px; }
     .dcap { font-size: 10.5px; color: #666; margin-top: 2px; }
     .dnode { font-size: 16px; font-weight: 800; text-align: left; margin: 8px 0 4px; border-left: 4px solid #1d4ed8; padding-left: 8px; }
     @media print { body { margin: 8mm; } .noprint { display: none; } }
