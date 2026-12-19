@@ -298,3 +298,135 @@ async function erpPrintRecipeWithDrawings(productId) {
   w.document.close();
   w.focus();
 }
+
+/* ---------- 📐 Чертежи по заявка (Данко, 19.12.2026) ----------
+   Печатен лист от Заявки: ВСИЧКИ чертежи на поръчаните изделия, а на ВСЕКИ
+   чертеж пише по коя заявка е и колко броя са (клиент, наш/клиентски №).
+   Изображенията се визуализират директно; PDF чертежите се разгъват на
+   страници-изображения със pdf.js (както „Рецепта + чертежи"). */
+function erpOrderDrawingsHtml(o, rows, noDraw, noProd) {
+  const ourNo = String(o.ourNo || "—");
+  const refNo = String(o.clientNo || "").trim();
+  const orderLabel = `Заявка ${ourNo}${refNo ? " / " + refNo : ""}`;
+  const dateStr = new Date().toLocaleDateString("bg-BG");
+  const section = rows.map(r => {
+    const imgs = r.drawings.filter(f => (f.type || "").startsWith("image/"));
+    const pdfs = r.drawings.filter(f => !(f.type || "").startsWith("image/"));
+    // Етикетът стои ПРИ ВСЕКИ чертеж — на всеки отпечатан лист да пише
+    // по коя заявка е и колко броя са.
+    const lbl = `${orderLabel} · ${(r.code || "")} ${(r.name || "")}`.replace(/\s+/g, " ").trim()
+      + ` — ${erpNum(r.qty)} бр.`;
+    return `<div class="node-draw">
+      <h3><b>${escapeHtml(r.code || "")}</b> ${escapeHtml(r.name || "")} · поръчани <b>${erpNum(r.qty)} бр.</b></h3>
+      ${imgs.map(f => `<div class="dimg"><div class="dnode">${escapeHtml(lbl)}</div><img src="${escapeAttr(f.url)}" alt="${escapeAttr(f.name)}"><div class="dcap">${escapeHtml(f.name)}</div></div>`).join("")}
+      ${pdfs.map(f => `<div class="pdfdraw" data-url="${escapeAttr(f.url)}" data-name="${escapeAttr(f.name)}" data-node="${escapeAttr(lbl)}"><p class="muted">⏳ Зареждам PDF чертежа ${escapeHtml(f.name)}…</p></div>`).join("")}
+    </div>`;
+  }).join("");
+  return `<!doctype html><html lang="bg"><head><meta charset="utf-8"><title>Чертежи по заявка ${escapeHtml(ourNo)}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: Arial, "DejaVu Sans", sans-serif; color: #111; font-size: 12px; margin: 16px 20px; }
+    .head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1d4ed8; padding-bottom: 8px; margin-bottom: 10px; }
+    .head h1 { font-size: 20px; margin: 0; color: #1d4ed8; }
+    .brand { font-weight: 700; color: #1d4ed8; }
+    .meta { text-align: right; font-size: 12px; color: #444; }
+    .muted { color: #777; font-size: 11px; }
+    h3 { font-size: 13px; margin: 12px 0 4px; }
+    .node-draw { page-break-inside: avoid; margin-bottom: 10px; }
+    .dimg { text-align: center; page-break-inside: avoid; margin: 6px 0; }
+    .dimg img { max-width: 100%; max-height: 700px; border: 1px solid #cbd5e1; border-radius: 6px; }
+    .dcap { font-size: 10.5px; color: #666; margin-top: 2px; }
+    .dnode { font-size: 16px; font-weight: 800; text-align: left; margin: 8px 0 4px; border-left: 4px solid #1d4ed8; padding-left: 8px; }
+    @media print { body { margin: 8mm; } .noprint { display: none; } }
+    .noprint { text-align: center; margin: 14px 0; }
+    .btnp { background: #1d4ed8; color: #fff; border: none; padding: 8px 18px; border-radius: 8px; font-size: 14px; cursor: pointer; }
+  </style></head><body>
+    <div class="noprint"><button class="btnp" id="printbtn" onclick="window.print()">🖨 Печат</button> <span id="pdfstat" class="muted"></span></div>
+    <div class="head">
+      <div><div class="brand">ДАНКО СИСТЕМС</div><h1>ЧЕРТЕЖИ ПО ЗАЯВКА ${escapeHtml(ourNo)}</h1></div>
+      <div class="meta">${refNo ? "Клиентски №: <b>" + escapeHtml(refNo) + "</b><br>" : ""}Клиент: <b>${escapeHtml(o.clientName || "—")}</b><br>Дата: <b>${dateStr}</b></div>
+    </div>
+    ${section || `<p class="muted">Нито едно изделие по заявката няма качен чертеж.</p>`}
+    ${noDraw.length ? `<p class="muted">⚠ Без качен чертеж: ${noDraw.map(escapeHtml).join(" · ")}</p>` : ""}
+    ${noProd.length ? `<p class="muted">Свободни редове (без продукт от номенклатурата): ${noProd.map(escapeHtml).join(" · ")}</p>` : ""}
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"><\/script>
+    <script>
+    /* PDF чертежите се рендерират като изображения в листа — печата се всичко заедно. */
+    (async function () {
+      var boxes = Array.prototype.slice.call(document.querySelectorAll(".pdfdraw"));
+      var stat = document.getElementById("pdfstat"), btn = document.getElementById("printbtn");
+      if (!boxes.length) return;
+      if (typeof pdfjsLib === "undefined") {
+        boxes.forEach(function (b) { b.innerHTML = "<p class=\\"muted\\">⚠ " + b.dataset.name + " — четецът на PDF не се зареди (няма интернет?). Отвори чертежа отделно.</p>"; });
+        return;
+      }
+      btn.disabled = true; stat.textContent = "⏳ Зареждам PDF чертежите — изчакай преди печат…";
+      pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      var bad = 0;
+      for (var k = 0; k < boxes.length; k++) {
+        var box = boxes[k];
+        try {
+          var pdf = await pdfjsLib.getDocument({ url: box.dataset.url }).promise;
+          var n = Math.min(pdf.numPages, 10);
+          box.innerHTML = "";
+          for (var i = 1; i <= n; i++) {
+            var page = await pdf.getPage(i);
+            var vp = page.getViewport({ scale: 2 });
+            var c = document.createElement("canvas");
+            c.width = vp.width; c.height = vp.height;
+            await page.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
+            var d = document.createElement("div"); d.className = "dimg";
+            var nod = document.createElement("div"); nod.className = "dnode";
+            nod.textContent = box.dataset.node || "";
+            var img = document.createElement("img"); img.src = c.toDataURL("image/png");
+            var cap = document.createElement("div"); cap.className = "dcap";
+            cap.textContent = box.dataset.name + (pdf.numPages > 1 ? " — стр. " + i + " от " + pdf.numPages : "");
+            if (nod.textContent) d.appendChild(nod);
+            d.appendChild(img); d.appendChild(cap);
+            box.appendChild(d);
+          }
+          if (pdf.numPages > n) {
+            var more = document.createElement("p"); more.className = "muted";
+            more.textContent = "… PDF файлът има още " + (pdf.numPages - n) + " страници (печатат се първите " + n + ").";
+            box.appendChild(more);
+          }
+        } catch (e) {
+          bad++;
+          box.innerHTML = "";
+          var warn = document.createElement("p"); warn.className = "muted";
+          warn.textContent = "⚠ " + box.dataset.name + " — не можа да се зареди за печат. Отвори чертежа отделно.";
+          box.appendChild(warn);
+        }
+      }
+      btn.disabled = false;
+      stat.textContent = bad ? "⚠ " + bad + " PDF чертеж(а) не се заредиха — останалото е готово за печат." : "✓ Всички чертежи са на листа — печатай.";
+    })();
+    <\/script>
+  </body></html>`;
+}
+
+async function erpOrderDrawingsPrint(o) {
+  if (!o || !(o.lines || []).length) { alert("Заявката няма редове с продукти."); return; }
+  const noProd = [];   // свободни редове (без продукт от номенклатурата)
+  const noDraw = [];   // продукти без качен чертеж
+  const rows = [];
+  for (const l of (o.lines || [])) {
+    const qty = erpToNum(l.qty) || 0;
+    if (!(qty > 0)) continue;
+    const label = `${l.code || ""} ${l.name || ""}`.replace(/\s+/g, " ").trim() || "(без име)";
+    if (!l.productId) { noProd.push(label); continue; }
+    let drawings = [];
+    try { drawings = await erpLoadDrawings(l.productId); } catch (e) { drawings = (ERP.prodById[l.productId] || {}).drawings || []; }
+    if (!drawings.length) { noDraw.push(label); continue; }
+    rows.push({ code: l.code || "", name: l.name || "", qty, drawings });
+  }
+  if (!rows.length) {
+    alert("Нито едно изделие по заявката няма качен чертеж." + (noDraw.length ? "\nБез чертеж: " + noDraw.join(", ") : ""));
+    return;
+  }
+  const w = window.open("", "_blank");
+  if (!w) { alert("Изскачащият прозорец е блокиран. Разреши popup за този сайт и опитай пак."); return; }
+  w.document.write(erpOrderDrawingsHtml(o, rows, noDraw, noProd));
+  w.document.close();
+  w.focus();
+}

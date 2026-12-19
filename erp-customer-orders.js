@@ -1251,6 +1251,7 @@ async function erpRenderCOForm(o) {
       <span class="spacer"></span>
       <button class="btn btn-small" id="co-qr" title="QR етикети за палетите — по един на детайл от пуснатото производство; сканират се с телефон за отчитане по цеховете">🏷 QR етикети</button>
       <button class="btn btn-small" id="co-print">🖨 Печат</button>
+      <button class="btn btn-small" id="co-draw" title="Принтира ВСИЧКИ чертежи на изделията по заявката — на всеки чертеж пише номера на заявката и колко броя са поръчани">📐 Чертежи</button>
       ${canDelete ? '<button class="btn btn-small btn-danger" id="co-del">🗑 Изтрий заявката</button>' : ""}
       <button class="btn btn-small btn-primary" id="co-save">💾 Запази</button>
     </div>
@@ -1478,6 +1479,11 @@ async function erpRenderCOForm(o) {
     // Ново: автоматично изпращане през Brevo (готова / срок); старото Gmail compose е резерва.
     if (typeof erpMailOrderDialog === "function") erpMailOrderDialog(o);
     else if (typeof erpEmailOrderReady === "function") erpEmailOrderReady(o);
+  });
+  const drawBtn = document.getElementById("co-draw");
+  if (drawBtn) drawBtn.addEventListener("click", () => {
+    if (typeof erpOrderDrawingsPrint === "function") erpOrderDrawingsPrint(o);
+    else alert("Модулът за печат на чертежи не е зареден.");
   });
   const palmanBtn = document.getElementById("co-palman");
   if (palmanBtn) palmanBtn.addEventListener("click", () => pmOpen(o));
