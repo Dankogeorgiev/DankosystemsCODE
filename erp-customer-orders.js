@@ -1366,14 +1366,27 @@ async function erpRenderCOForm(o) {
   if (csBox) csBox.__o = o;   // лентата е на ТАЗИ заявка — чужди закъснели викания се игнорират
   erpCOConsSugg(o);           // и при отваряне на формата
   // 📄 Чертежите на изделията се дотеглят отзад (една заявка за всички
-  // редове); бутон без чертеж леко избледнява.
+  // редове); бутон без чертеж леко избледнява. Бутон С чертеж получава
+  // dp-file: посочваш го с мишката → миниатюра в прозорчето на DrawPreview,
+  // без да се отваря нищо (Данко, 19.12.2026). Кешът на DrawPreview се
+  // зарежда с вече дотеглените файлове — така прегледът работи и за
+  // нестандартните изделия (quick_items), чиито файлове не са в products.
   erpCODrawingsEnsure(o).then(() => {
     document.querySelectorAll("#co-lines .co-draw").forEach(b => {
       const l = o.lines[Number(b.dataset.i)];
       if (!l) return;
-      const none = !(ERP_CO_DRAW[Number(l.productId)] || []).length;
+      const pid = Number(l.productId);
+      const list = ERP_CO_DRAW[pid] || [];
+      const none = !list.length;
       b.classList.toggle("co-draw-none", none);
-      b.title = none ? "Изделието няма качен чертеж" : "Отваря чертежите на изделието — на телефона направо в браузъра";
+      b.title = none ? "Изделието няма качен чертеж" : "Посочи за преглед на чертежа — клик го отваря (на телефона направо в браузъра)";
+      if (!none && window.DrawPreview) {
+        if (!DrawPreview.cache[pid]) DrawPreview.cache[pid] = list.map(f => ({ url: f.url, name: f.name || "", type: f.type || "" }));
+        b.classList.add("dp-file");
+        b.dataset.pid = String(pid);
+        b.dataset.code = l.code || "";
+        b.dataset.name = l.name || "";
+      }
     });
   });
   document.getElementById("co-status").addEventListener("change", e => { o.status = e.target.value; });
