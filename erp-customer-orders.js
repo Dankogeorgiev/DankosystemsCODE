@@ -934,11 +934,14 @@ async function erpRenderCustomerOrders() {
     }));
   }
 
-  const rows = erpCOSortRows(erpCOList.slice());
+  // „Статус" и „Остатъчна стойност" паднаха от избора (Данко, 19.12.2026);
+  // запомнена такава подредба от преди се връща на „Клиент (папки)".
   const sortOpts = [
     ["deadline", "Срок на доставка"], ["plan", "🚚 План за товарене (по седмици)"], ["client", "📁 Клиент (папки)"], ["date", "Дата (нови отгоре)"],
-    ["ourNo", "Наш №"], ["status", "Статус"], ["value", "Остатъчна стойност (голяма отгоре)"],
+    ["ourNo", "Наш №"],
   ];
+  if (!sortOpts.some(([k]) => k === erpCOSort)) { erpCOSort = "client"; erpCOSortRemember(); }
+  const rows = erpCOSortRows(erpCOList.slice());
   const statusOpts = ["нова", "в производство", "готова за продажба", "частично завършена", "завършена"];
   const clientOpts = [...new Set((erpCOList || []).map(o => o.clientName).filter(Boolean))].sort((a, b) => a.localeCompare(b, "bg"));
   if (myEpoch !== ERP_CO_EPOCH) return;   // формата (или по-нов списък) пое раздела
