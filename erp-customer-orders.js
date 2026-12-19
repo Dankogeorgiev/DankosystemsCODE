@@ -946,9 +946,6 @@ async function erpRenderCustomerOrders() {
   if (myEpoch !== ERP_CO_EPOCH) return;   // формата (или по-нов списък) пое раздела
   v.innerHTML = `
     <div class="erp-toolbar">
-      <span class="erp-count" id="erp-co-count">${rows.length} заявки${(typeof MY_ACCESS !== "undefined" && MY_ACCESS && MY_ACCESS.production) ? "" :
-        ` <span class="sell-cell erp-muted" title="Сборът е само по НЕдоставеното — вече изпратеното не се брои">· остава ${erpEur(rows.reduce((s, o) => s + erpCOValueLeft(o), 0))}</span>`}</span>
-      <input type="search" id="erp-co-q" placeholder="🔎 търси № / клиент / статус… (Enter)" value="${escapeAttr(erpCOQuery)}" autocomplete="off" style="min-width:190px" />
       <label class="erp-inline">Статус
         <select id="erp-co-fstatus"><option value="">Всички</option>${statusOpts.map(s => `<option ${s === erpCOStatusFilter ? "selected" : ""}>${s}</option>`).join("")}</select>
       </label>
@@ -966,9 +963,10 @@ async function erpRenderCustomerOrders() {
       ${typeof erpOrdersInbox === "function" ? '<button class="btn btn-small" id="erp-co-inbox" title="Писмата от danko.orders@gmail.com, които агентът е разчел — чакат одобрение">📥 Входящи</button>' : ""}
       ${typeof erpQuickHome === "function" ? '<button class="btn btn-small" id="erp-co-quick-cat" title="Каталог на бързите изделия по клиентски код — преглед, редакция, чертежи, шаблони">📦</button><button class="btn btn-small" id="erp-co-quick" title="Нова заявка с нестандартни изделия по клиентски код — добавяш ги с „⚡ Ново бързо изделие" направо във формата">+ Нестандартни поръчки</button>' : ""}
       ${typeof erpAIStart === "function" ? '<button class="btn btn-small" id="erp-co-ai" title="Качи сканирана заявка (PDF/снимка) — Claude я разчита, ти потвърждаваш">🤖 Разчети заявка (AI)</button>' : ""}
-      ${typeof erpCutlistOpen === "function" ? '<button class="btn btn-small" id="erp-co-cutlist" title="Разкроят на Григор: избираш заявки → списък за рязане на тръби за Бинков (вид, размер, бройка — от рецептите × бройките)">🪚 Подготовка за производство</button>' : ""}
+      <input type="search" id="erp-co-q" placeholder="🔎 търси… (Enter)" value="${escapeAttr(erpCOQuery)}" autocomplete="off" style="width:170px" title="Търси по № / клиент / статус — Enter" />
       <button class="btn btn-small btn-primary" id="erp-co-new">+ Нова заявка</button>
       ${typeof erpPlanningView === "function" ? '<button class="btn btn-small" id="erp-co-planning" style="margin-left:auto" title="Подреждане на заявките по седмици — отваря раздела 🗓 Планиране">🗓 Планиране</button>' : ""}
+      ${typeof erpCutlistOpen === "function" ? '<button class="btn btn-small" id="erp-co-cutlist" title="Разкроят на Григор: избираш заявки → списък за рязане на тръби за Бинков (вид, размер, бройка — от рецептите × бройките)">🪚 Подготовка за производство</button>' : ""}
       ${typeof erpMechTab === "function" ? '<button class="btn btn-small" id="erp-co-mech" title="Механизмите: какво да се пуска от Прозорец, Планка за колело, Винкел Италия, Винкел потапящ и спирачките + поръчаните механизми по заявки">⚙ Механизми</button>' : ""}
       <button class="btn btn-small" id="erp-co-repeat" ${typeof erpMechTab === "function" ? "" : 'style="margin-left:auto" '}title="Едни и същи (или подобни) продукти, поръчани в няколко различни заявки — от един и същ клиент или от различни">🔁 Повтарящи се продукти</button>
     </div>
