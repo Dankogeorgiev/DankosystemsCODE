@@ -9,11 +9,13 @@ let contactCat = "";
 let inqCat = "";
 let inqSelected = new Set();
 
-// По-тъмна синя палитра (различни нюанси) — за да се чете белият текст.
-const CAT_PALETTE = [
-  "#1e3a8a", "#1e40af", "#1d4ed8", "#0c4a6e", "#075985", "#0e7490", "#155e75",
-  "#3730a3", "#4338ca", "#1e293b", "#334155", "#0f766e", "#115e59", "#312e81", "#164e63",
-];
+// ЕДИН пастелен цвят на група (Данко, 17.12.2026): Клиентите — синьо,
+// Доставчиците — зелено, Другите — кехлибар. [светъл фон, тъмен текст].
+const CAT_GROUP_COLORS = {
+  "Клиенти": ["#dbeafe", "#1e40af"],
+  "Доставчици": ["#d1fae5", "#065f46"],
+  "Други": ["#fef3c7", "#92400e"],
+};
 
 const CONTACT_CATEGORIES = [
   "Контакти – Служители",
@@ -26,7 +28,8 @@ const CONTACT_CATEGORIES = [
 
 /* ---------- Зареждане / запис ---------- */
 async function cLoad() {
-  const { data, error } = await sb.from("contacts").select("*").order("updated_at", { ascending: false });
+  const { data, error } = await erpSelectAll("contacts", "*");
+  if (!error) (data || []).sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
   if (error) { alert("Грешка при зареждане на контактите: " + error.message); return; }
   const all = (data || []).map(r => ({ ...r.data, id: r.id }));
   CONTACTS = all.filter(c => c.kind !== "inquiry");
@@ -75,6 +78,13 @@ async function openContacts() {
   if (!contactsLoaded) { await cLoad(); await cSeedIfNeeded(); contactsLoaded = true; cSubscribe(); }
   renderContacts();
 }
+// Директен вход към запитванията от обединения изглед Клиенти/Доставчици (erp-companies.js).
+async function openContactsInquiry(which) {
+  if (typeof sb === "undefined" || !sb) { alert("Първо влез в приложението."); return; }
+  document.getElementById("contacts-modal").hidden = false;
+  if (!contactsLoaded) { await cLoad(); await cSeedIfNeeded(); contactsLoaded = true; cSubscribe(); }
+  if (which === "registry") renderInquiryRegistry(); else renderInquiryForm();
+}
 function showContactsSub(which) {
   document.getElementById("contacts-view").hidden = which !== "list";
   document.getElementById("contact-form").hidden = which !== "form";
@@ -87,12 +97,9 @@ function allCategories() {
   CONTACTS.forEach(c => { if (c.category) set.add(c.category); });
   return [...set];
 }
-function catColor(cat) {
-  const list = allCategories();
-  let i = list.indexOf(cat);
-  if (i < 0) i = Math.abs([...String(cat)].reduce((a, ch) => a + ch.charCodeAt(0), 0));
-  return CAT_PALETTE[i % CAT_PALETTE.length];
-}
+function catPair(cat) { return CAT_GROUP_COLORS[catGroup(cat)] || CAT_GROUP_COLORS["Други"]; }
+function catColor(cat) { return catPair(cat)[0]; }   // фонът (пастелен)
+function catInk(cat) { return catPair(cat)[1]; }     // текстът (тъмен в същия тон)
 function catGroup(cat) {
   if (/^Клиент/.test(cat)) return "Клиенти";
   if (/^Доставчик/.test(cat)) return "Доставчици";
@@ -105,9 +112,9 @@ function renderCatBar() {
   const groups = { "Доставчици": [], "Клиенти": [], "Други": [] };
   allCategories().forEach(cat => { (groups[catGroup(cat)] || groups["Други"]).push(cat); });
 
-  const chip = cat => `<button class="cat-chip ${contactCat === cat ? "active" : ""}" data-cat="${escapeAttr(cat)}" style="background:${catColor(cat)}">${escapeHtml(cat)} (${counts[cat] || 0})</button>`;
+  const chip = cat => `<button class="cat-chip ${contactCat === cat ? "active" : ""}" data-cat="${escapeAttr(cat)}" style="background:${catColor(cat)};color:${catInk(cat)}">${escapeHtml(cat)} (${counts[cat] || 0})</button>`;
 
-  let html = `<div class="cat-allrow"><button class="cat-chip ${contactCat === "" ? "active" : ""}" data-cat="" style="background:#475569">Всички (${CONTACTS.length})</button></div><div class="cat-groups">`;
+  let html = `<div class="cat-allrow"><button class="cat-chip ${contactCat === "" ? "active" : ""}" data-cat="" style="background:#e2e8f0;color:#334155">Всички (${CONTACTS.length})</button></div><div class="cat-groups">`;
   ["Доставчици", "Клиенти", "Други"].forEach(g => {
     if (!groups[g] || !groups[g].length) return;
     const cols = groups[g].length > 6 ? 3 : (groups[g].length > 3 ? 2 : 1);
@@ -129,9 +136,20 @@ function renderContacts() {
   const term = (document.getElementById("contact-search").value || "").trim().toLowerCase();
   tbody.innerHTML = "";
 
+  // Търсене ПО ДУМИ, без значение на словореда („боя 9006" намира „Прахова
+  // боя 9006"), с изравнени кирилско/латинско х-x и е-e; чете ВСИЧКО —
+  // фирма, лице, телефон, имейл, категория и цялата Бележка. При въведена
+  // дума търсенето е ГЛОБАЛНО (не гледа избраната категория) — иначе
+  // „търси отвсякъде" не би било вярно.
+  const cNorm = s => String(s || "").toLowerCase()
+    .replace(/х/g, "x").replace(/е/g, "e").replace(/а/g, "a").replace(/о/g, "o").replace(/с/g, "c").replace(/р/g, "p");
+  const words = cNorm(term).split(/\s+/).filter(Boolean);
   const rows = CONTACTS.filter(c => {
-    if (cat && c.category !== cat) return false;
-    if (term && !(`${c.company} ${c.contact_person} ${c.phone} ${c.email} ${c.scope} ${c.notes}`.toLowerCase().includes(term))) return false;
+    if (!words.length && cat && c.category !== cat) return false;
+    if (words.length) {
+      const hay = cNorm(`${c.company} ${c.contact_person} ${c.phone} ${c.email} ${c.scope} ${c.notes} ${c.category}`);
+      if (!words.every(w => hay.includes(w))) return false;
+    }
     return true;
   }).sort((a, b) => (a.company || "").localeCompare(b.company || "", "bg"));
 
@@ -141,7 +159,7 @@ function renderContacts() {
     const tr = document.createElement("tr");
     const flag = c.no_price_increase ? ` <span class="np-flag" title="Не пускаме увеличение">⚠</span>` : "";
     tr.innerHTML = `
-      <td><span class="cat-badge" style="background:${c.category ? catColor(c.category) : "#94a3b8"};color:#fff">${escapeHtml(c.category) || "—"}</span></td>
+      <td><span class="cat-badge" style="background:${c.category ? catColor(c.category) : "#f1f5f9"};color:${c.category ? catInk(c.category) : "#64748b"}">${escapeHtml(c.category) || "—"}</span></td>
       <td><strong>${escapeHtml(c.company) || "—"}</strong>${flag}${c.scope ? `<div class="c-scope">${escapeHtml(c.scope)}</div>` : ""}</td>
       <td>${escapeHtml(c.contact_person) || "—"}</td>
       <td>${escapeHtml(c.phone) || "—"}</td>
@@ -236,8 +254,8 @@ const AUTHOR_BY_EMAIL = {
   "miroslav.pilev@dankosystems.com": "Мирослав Пилев",
   "grigor.baykov@dankosystems.com": "Григор Байков",
   "angelov@dankosystems.com": "Веселин Ангелов",
-  "danko.orders@gmail.com": "Таня Илиева",
-  "office@dankosystems.com": "Кристина Дончева",
+  "danko.orders@gmail.com": "Деси",
+  "office@dankosystems.com": "Таня Илиева",   // Таня пое офиса от Кристина (23.10.2026)
   "dankog@gmail.com": "Данко Георгиев",
 };
 function authorName() {
@@ -308,8 +326,8 @@ function renderInqCatBar() {
   const counts = {}; withEmail.forEach(c => { counts[c.category] = (counts[c.category] || 0) + 1; });
   // само категориите, които наистина имат контакти с имейл (без празните)
   const cats = Object.keys(counts).filter(c => c).sort((a, b) => a.localeCompare(b, "bg"));
-  const chip = cat => `<button class="cat-chip ${inqCat === cat ? "active" : ""}" data-cat="${escapeAttr(cat)}" style="background:${catColor(cat)}">${escapeHtml(cat)} (${counts[cat]})</button>`;
-  bar.innerHTML = `<button class="cat-chip ${inqCat === "" ? "active" : ""}" data-cat="" style="background:#475569">Всички (${withEmail.length})</button>` + cats.map(chip).join("");
+  const chip = cat => `<button class="cat-chip ${inqCat === cat ? "active" : ""}" data-cat="${escapeAttr(cat)}" style="background:${catColor(cat)};color:${catInk(cat)}">${escapeHtml(cat)} (${counts[cat]})</button>`;
+  bar.innerHTML = `<button class="cat-chip ${inqCat === "" ? "active" : ""}" data-cat="" style="background:#e2e8f0;color:#334155">Всички (${withEmail.length})</button>` + cats.map(chip).join("");
   bar.querySelectorAll(".cat-chip").forEach(b => b.addEventListener("click", () => {
     inqCat = b.dataset.cat; renderInqCatBar();
     renderInqSuppliers(document.getElementById("inq-filter").value);
@@ -325,7 +343,7 @@ function renderInqSuppliers(term) {
   cont.innerHTML = list.map(c =>
     `<div class="inq-sup">
       <label class="inq-pick"><input type="checkbox" data-id="${c.id}" ${inqSelected.has(c.id) ? "checked" : ""} />
-        <span class="cat-dot" style="background:${catColor(c.category)}"></span>
+        <span class="cat-dot" style="background:${catInk(c.category)}"></span>
         <strong>${escapeHtml(c.company)}</strong> <span class="muted inq-cat">${escapeHtml(c.category || "")}</span></label>
       <a href="mailto:${escapeAttr(c.email)}" class="inq-mail" title="Изпрати имейл">${escapeHtml(c.email)}</a>
     </div>`).join("")
@@ -631,13 +649,29 @@ function cSubscribe() {
 function cInit() {
   const btn = document.getElementById("btn-contacts");
   if (!btn) return;
-  btn.addEventListener("click", openContacts);
+  // Бутонът на основния екран вече отваря обединения картон Клиенти/Доставчици
+  // (ЕРП → таб partners); указателят е първият му изглед. Този прозорец остава
+  // само като формата за нов/редактиран контакт и за запитванията.
+  btn.addEventListener("click", () => {
+    if (typeof openErp === "function" && typeof ERP !== "undefined") { ERP.tab = "partners"; openErp(); }
+    else openContacts();
+  });
   document.getElementById("contacts-close").addEventListener("click", () => {
     document.getElementById("contacts-modal").hidden = true;
   });
-  document.getElementById("contact-search").addEventListener("input", renderContacts);
+  // Търсене при Enter / изчистване — не на всяка буква (Данко, 24.09).
+  const cse = document.getElementById("contact-search");
+  cse.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); renderContacts(); } });
+  cse.addEventListener("search", () => { if (!cse.value) renderContacts(); });
   document.getElementById("btn-add-contact").addEventListener("click", () => renderContactForm(null));
   document.getElementById("btn-inquiry").addEventListener("click", renderInquiryForm);
   document.getElementById("btn-inquiry-reg").addEventListener("click", renderInquiryRegistry);
+  // ✉ Мейли за фактура (Данко, 06.11.2026) — списъкът живее в erp-email-auto.js.
+  const bim = document.getElementById("btn-inv-mails");
+  if (bim) bim.addEventListener("click", () => {
+    // В ЕКРАНА, не изскачащ прозорец (Данко, 06.11.2026).
+    if (typeof erpInvMailsView === "function") erpInvMailsView(document.getElementById("contacts-view"), () => renderContacts());
+    else alert("Модулът с имейлите не е зареден — презареди (F5).");
+  });
 }
 document.addEventListener("DOMContentLoaded", cInit);
