@@ -1859,12 +1859,27 @@ function payerKey(s: string): string {
     .replace(/[.'’`´]/g, "").replace(/[^A-Z0-9]+/g, " ").trim()
     .split(" ").filter((w) => w && !LEGAL_FORMS.has(w)).join("");
 }
+// Разстояние на Левенщайн, но само до 2 (повече не ни интересува).
+function editDist2(a: string, b: string): number {
+  if (Math.abs(a.length - b.length) > 2) return 3;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
 function payerMatches(payer: string, client: string): boolean {
-  const a = payerKey(payer), b = payerKey(client);
+  // Двойните букви се свиват: банката пише NIKOLETTI, а клиентът е НИКОЛЕТИ.
+  const a = payerKey(payer).replace(/(.)\1+/g, "$1"), b = payerKey(client).replace(/(.)\1+/g, "$1");
   if (!a || !b) return false;
   if (a === b) return true;
+  const n = Math.min(a.length, b.length);
   // Банката понякога реже дългите имена.
-  return Math.min(a.length, b.length) >= 6 && (a.startsWith(b) || b.startsWith(a));
+  if (n >= 6 && (a.startsWith(b) || b.startsWith(a))) return true;
+  // Различно изписване на чуждо име с една буква разлика (K/C, Y/I…).
+  return n >= 7 && editDist2(a, b) <= 1;
 }
 const recvPaidSoFar = (p: any) => r2((Array.isArray(p.payments) ? p.payments : []).reduce((s: number, x: any) => s + num(x.amount), 0));
 const recvLeft = (p: any) => r2(num(p.amount) - recvPaidSoFar(p));
@@ -2002,6 +2017,7 @@ const MATCH_TOOL: Tool = {
   },
 };
 TOOLS.push(MATCH_TOOL);
+export const _payTest = { payerMatches, parseBankSms, payerKey };   // само за тестовете
 
 WRITE_TOOLS.push({
   name: "record_payment",
