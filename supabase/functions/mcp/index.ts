@@ -1766,11 +1766,25 @@ const WRITE_TOOLS: Tool[] = [
   },
   {
     name: "discard_draft",
-    description: "ЗАПИС: изтрива ЧЕРНОВА, направена през MCP (status „чернова“, без номер). Издадени документи и чернови на офиса не се пипат.",
-    inputSchema: { type: "object", required: ["draftId"], properties: {
-      draftId: { type: "number", description: "Id на черновата" },
+    description: "ЗАПИС: изтрива ЧЕРНОВА, направена през MCP (status „чернова“, без номер): draftId = проформа/фактура; orderDraftId = чернова на клиентска заявка (от create_order_draft). Издадени документи, създадени заявки и чернови на офиса не се пипат.",
+    inputSchema: { type: "object", properties: {
+      draftId: { type: "number", description: "Id на черновата на проформа/фактура" },
+      orderDraftId: { type: "string", description: "Id на черновата на клиентска заявка (OD-…)" },
     } },
     run: async (a) => {
+      if (a.orderDraftId) {
+        const id = String(a.orderDraftId).trim();
+        const r = await coDraftUpdate(id, (d) => {
+          if (d.status === "потвърдена") return errOut("already_confirmed", `Тази чернова вече е създадена като заявка №${d.ourNo} — промени/анулирай я ръчно в Системата.`);
+          if (d.status === "създава се" && Date.now() - Date.parse(d.claimedAt || "") < 120000) return errOut("in_progress", "Заявката се създава в момента.");
+          return { ...d, status: "отказана", cancelledAt: new Date().toISOString() };
+        });
+        const ok = !r.error;
+        const out = ok ? { ok: true, orderDraftId: id, status: "отказана" } : r;
+        await mcpAudit("discard_draft", a, out, null, id, ok);
+        return out;
+      }
+      if (a.draftId == null) return errOut("draft_not_found", "Подай draftId (проформа/фактура) или orderDraftId (заявка).");
       const doc = await loadDoc(a.draftId);
       if (!doc) { const r = errOut("draft_not_found", `Няма чернова с draftId ${a.draftId}.`); await mcpAudit("discard_draft", a, r, a.draftId, null, false); return r; }
       if (doc.posted || doc.docNo) {
@@ -2938,13 +2952,715 @@ TOOLS.push({
     };
   },
 });
-export const _poTest = { poNorm, poTokens, poMatch, poRawKey, poSplitFormat };   // само за тестовете
+/* ====================================================================
+   КЛИЕНТСКИ ЗАЯВКИ ПРЕЗ CLAUDE (задание 4)
+   match_order_lines (четене) разпознава изделията за клиента и слага цени;
+   create_order_draft (запис) прави ЧЕРНОВА в app_config mcp_order_drafts —
+   без наш номер, невидима за офиса и планирането; confirm_order (запис)
+   взима номер (max + 1 по същото правило като офиса, със същата следзаписна
+   проверка: при едновременен запис по-късният отстъпва) и записва заявката
+   в customer_orders със статус „нова“. production/packing не се пипат.
+   ==================================================================== */
+const CO_DRAFTS = "mcp_order_drafts";
+const CO_BY = "Claude (по нареждане на Данко)";
+const CO_STOP = new Set(["S", "I", "ZA", "NA", "OT", "BR", "BROYA", "BROY", "PCS", "PZ", "NR", "NO", "V", "DO", "PO", "THE", "OF", "AND", "WITH", "DI", "DA", "PER", "CON", "CM", "MM", "KG", "L"]);
+const coCodeNorm = (s: any) => String(s || "").toUpperCase().replace(/[\s.\-_/]+/g, "").trim();                 // = aiNorm (erp-ai-orders.js)
+const coNameNorm = (s: any) => String(s || "").toLowerCase().replace(/[^a-zа-я0-9]+/gi, " ").replace(/\s+/g, " ").trim(); // = aiNormName
+const coSame = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.005, Math.abs(b) * 0.005);
+const coPrice = (n: number) => String(+(Number(n) || 0).toFixed(4)).replace(".", ",") + " €";
+const coIsoDate = (s: any) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || "").trim()) ? String(s).trim() : "";
 
-const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft"]);
+async function coSettings(): Promise<{ maxOrderTotalEur: number }> {
+  const s = (await cfg("mcp_write_settings").catch(() => null)) || {};
+  const m = num(s.maxOrderTotalEur);
+  return { maxOrderTotalEur: m > 0 ? m : 50000 };
+}
+
+/* ---------- Думи и числа на име (латиница ↔ кирилица) ---------- */
+function coSkel(w: string): string {   // „скелет“: без гласни, C/Q→K, двойни букви свити — SLAYD ≈ SLIDE
+  return w.replace(/PH/g, "F").replace(/TH/g, "T").replace(/[CQ]/g, "K").replace(/W/g, "V").replace(/X/g, "KS")
+    .replace(/[AEIOUY]/g, "").replace(/(.)\1+/g, "$1");
+}
+function coTok(s: any): { nums: string[]; words: string[] } {
+  const t = translitBg(String(s || "")).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase()
+    .replace(/(\d)([A-Z])/g, "$1 $2").replace(/([A-Z])(\d)/g, "$1 $2");
+  const parts = t.split(/[^A-Z0-9]+/).filter(Boolean);
+  return {
+    nums: parts.filter((p) => /^\d+$/.test(p)).map((p) => String(parseInt(p, 10))),
+    words: parts.filter((p) => !/^\d/.test(p) && p.length >= 2 && !CO_STOP.has(p)).map((p) => p.replace(/(.)\1+/g, "$1")),
+  };
+}
+function coWordEq(a: string, b: string): boolean {
+  if (a === b) return true;
+  const n = Math.min(a.length, b.length);
+  if (n >= 4) {
+    let cp = 0; while (cp < n && a[cp] === b[cp]) cp++;
+    if (cp >= Math.max(4, n - 2)) return true;      // тръба/тръби, механизъм/механизъма
+  }
+  const sa = coSkel(a), sb = coSkel(b);
+  if (sa.length >= 2 && sa === sb) return true;
+  return Math.min(sa.length, sb.length) >= 4 && (sa.startsWith(sb) || sb.startsWith(sa));
+}
+// Оценка на едно име спрямо казаното. null = не става (числата не съвпадат).
+function coScore(q: { nums: string[]; words: string[] }, nameStr: string): { score: number; cover: number; exactNums: boolean } | null {
+  const c = coTok(nameStr);
+  if (!q.words.length && !q.nums.length) return null;
+  const pool = c.nums.slice();
+  for (const n of q.nums) { const i = pool.indexOf(n); if (i < 0) return null; pool.splice(i, 1); }   // числата трябва да съвпадат: C750 ≠ C850
+  const hits = q.words.filter((w) => c.words.some((x) => coWordEq(w, x))).length;
+  if (q.words.length && !hits) return null;
+  const cw = c.words.filter((x) => q.words.some((w) => coWordEq(w, x))).length;
+  return {
+    score: (hits + q.nums.length) / (q.words.length + q.nums.length),
+    cover: c.words.length ? cw / c.words.length : 1,
+    exactNums: c.nums.length === q.nums.length,
+  };
+}
+
+/* ---------- Контекстът на клиента ---------- */
+type CoCtx = {
+  client: { id: number; name: string; key: string; names: string[]; addr: any };
+  products: any[]; prodById: Map<number, any>; prodByCode: Map<string, any[]>;
+  orders: any[];        // само неговите: {id, created_at, d}
+  allOrders: any[];
+  sales: any[];         // само неговите: {d}
+  pl: any; aliases: any; today: string; warnings: string[];
+};
+async function coResolveClient(a: any): Promise<{ client?: any; warnings: string[]; err?: any; partners?: any[]; orders?: any[] }> {
+  const warnings: string[] = [];
+  const [partners, orders] = await Promise.all([
+    dbFetch("partners?select=id,name,street,city,country,vat&kind=eq.customer"),
+    dbFetch("customer_orders?select=id,created_at,data"),
+  ]);
+  const lastOrderAt = (p: any) => {
+    const k = payerKey(p.name || "");
+    let best = "";
+    orders.forEach((o: any) => {
+      const d = o.data || {};
+      if (Number(d.clientId) === Number(p.id) || (k && payerKey(d.clientName || "") === k)) { const t = String(d.date || o.created_at || ""); if (t > best) best = t; }
+    });
+    return best;
+  };
+  let p: any = null;
+  if (a.clientId != null && String(a.clientId).trim() !== "") {
+    p = partners.find((x: any) => Number(x.id) === Number(a.clientId)) || null;
+    if (!p) return { warnings, err: errOut("client_not_found", `Няма клиент с clientId ${a.clientId} — потърси го с find_client.`) };
+  } else {
+    const q = String(a.client || "").trim();
+    if (!q) return { warnings, err: errOut("client_not_found", "Подай clientId (от find_client) или име на клиента.") };
+    const qk = payerKey(q), ql = q.toLowerCase();
+    const hits = partners.filter((x: any) => {
+      const k = payerKey(x.name || "");
+      return (qk && k && (k === qk || (qk.length >= 4 && k.includes(qk)))) || `${x.name || ""} ${x.vat || ""}`.toLowerCase().includes(ql);
+    });
+    if (!hits.length) return { warnings, err: errOut("client_not_found", `Няма клиент „${q}“ в указателя — новите клиенти се въвеждат ръчно в Системата.`) };
+    hits.sort((x: any, y: any) => lastOrderAt(y).localeCompare(lastOrderAt(x)));
+    p = hits[0];
+    if (hits.length > 1) warnings.push(`Има няколко клиента за „${q}“ — взех „${p.name}“ (с най-скорошна заявка); другите: ${hits.slice(1, 4).map((x: any) => `„${x.name}“ (id ${x.id})`).join(", ")}.`);
+  }
+  return { client: p, warnings, partners, orders };
+}
+async function coLoad(a: any): Promise<{ ctx?: CoCtx; err?: any }> {
+  const r = await coResolveClient(a);
+  if (r.err) return { err: r.err };
+  const p = r.client;
+  const today = sofiaToday();
+  const [products, sales, pl, aliases] = await Promise.all([
+    dbFetch("products?select=id,code,name,owner_client,unit"),
+    dbFetch(`sales?select=id,data&data->>date=gte.${addDays(today, -400)}`).catch(() => [] as any[]),
+    cfg(`pricelist_${Number(p.id)}`).catch(() => null),
+    cfg("product_aliases").catch(() => null),
+  ]);
+  const key = payerKey(p.name || "");
+  const mine = (d: any) => Number(d.clientId) === Number(p.id) || (!!key && payerKey(d.clientName || "") === key);
+  const orders = (r.orders || []).filter((o: any) => o && o.data && mine(o.data))
+    .map((o: any) => ({ id: o.id, created_at: o.created_at, d: o.data }))
+    .sort((x: any, y: any) => String(y.d.date || "").localeCompare(String(x.d.date || "")) || String(y.created_at || "").localeCompare(String(x.created_at || "")));
+  const names = [p.name, ...orders.map((o: any) => o.d.clientName)].filter(Boolean).map((s: any) => String(s).trim()).filter((s, i, arr) => arr.indexOf(s) === i);
+  const prodById = new Map<number, any>(), prodByCode = new Map<string, any[]>();
+  products.forEach((x: any) => {
+    prodById.set(Number(x.id), x);
+    const c = String(x.code || "").trim().toUpperCase();
+    if (c && !(prodByCode.get(c) || []).some((y: any) => Number(y.id) === Number(x.id))) prodByCode.set(c, [...(prodByCode.get(c) || []), x]);
+  });
+  return { ctx: {
+    client: { id: Number(p.id), name: p.name || "", key, names, addr: { name: p.name || "", street: p.street || "", city: p.city || "", country: p.country || "", vat: p.vat || "", person: "" } },
+    products, prodById, prodByCode, orders, allOrders: r.orders || [],
+    sales: sales.filter((s: any) => s && s.data && mine(s.data)).map((s: any) => ({ d: s.data })),
+    pl: pl || null, aliases: aliases || null, today, warnings: r.warnings,
+  } };
+}
+function coPlEntry(ctx: CoCtx, pid: number): { price: number; cname: string; next?: { price: number; from: string } } | null {
+  const d = ctx.pl;
+  if (!d || !d.entries) return null;
+  const e = d.entries[String(pid)] || null;
+  let next: any;
+  const nx = d.next;
+  if (nx && nx.entries && nx.from && ctx.today >= String(nx.from)) {
+    const np = num(nx.entries[String(pid)]);
+    if (np > 0) next = { price: np, from: String(nx.from) };
+  }
+  if (!e && !next) return null;
+  const cur = (e && e.currency) || "EUR";
+  return { price: e ? toEur(num(e.price), cur) : 0, cname: (e && e.cname) || "", ...(next ? { next } : {}) };
+}
+// Последните клиентски код и име за изделието (от заявките, после от листата).
+function coClientLabels(ctx: CoCtx, pid: number, preferCode?: string): { clientCode: string; clientName: string } {
+  const pc = coCodeNorm(preferCode || "");
+  for (const o of ctx.orders) for (const l of (o.d.lines || [])) {
+    if (Number(l.productId) !== pid || !l.clientCode) continue;
+    if (pc && coCodeNorm(l.clientCode) !== pc) continue;
+    return { clientCode: String(l.clientCode), clientName: String(l.clientName || "") };
+  }
+  if (pc) return { clientCode: String(preferCode), clientName: "" };
+  const e = coPlEntry(ctx, pid);
+  return { clientCode: (e && e.cname) || "", clientName: "" };
+}
+
+/* ---------- Разпознаване на едно изделие ---------- */
+function coCand(ctx: CoCtx, pid: number, why: string) {
+  const x = ctx.prodById.get(pid);
+  return x ? { productId: pid, code: x.code || "", name: x.name || "", why } : null;
+}
+function coMatch(ctx: CoCtx, text0: string): { pid?: number; matchedBy?: string; clientCode?: string; candidates?: any[]; notFound?: boolean } {
+  const text = String(text0 || "").trim();
+  if (!text) return { notFound: true };
+  const toks = [text, ...text.split(/[\s,;]+/)].map((s) => s.trim()).filter(Boolean);
+  // 1) Точен наш код.
+  for (const t of toks.filter((t, i) => i === 0 || t.length >= 4)) {
+    const hit = ctx.prodByCode.get(t.toUpperCase());
+    if (hit && hit.length === 1) return { pid: Number(hit[0].id), matchedBy: "code" };
+    if (hit && hit.length > 1) return { candidates: hit.slice(0, 5).map((x: any) => coCand(ctx, Number(x.id), "същият код")) };
+  }
+  // 2) Точен клиентски код — от заявките на клиента, после от ценовата му листа.
+  const codeToks = toks.filter((t, i) => i === 0 || (t.length >= 4 && /[\d.\-_/]/.test(t))).map(coCodeNorm).filter((t) => t.length >= 3);
+  const byCc = new Map<string, number[]>();   // нормализиран клиентски код → изделия (най-новото първо)
+  const addCc = (cc: any, pid: number) => {
+    const k = coCodeNorm(cc); if (!k || !pid) return;
+    const arr = byCc.get(k) || []; if (!arr.includes(pid)) arr.push(pid); byCc.set(k, arr);
+  };
+  ctx.orders.forEach((o: any) => (o.d.lines || []).forEach((l: any) => addCc(l.clientCode, Number(l.productId))));
+  const plCc = new Map<string, number[]>();
+  if (ctx.pl && ctx.pl.entries) Object.keys(ctx.pl.entries).forEach((pid) => {
+    const k = coCodeNorm(ctx.pl.entries[pid] && ctx.pl.entries[pid].cname); if (!k) return;
+    plCc.set(k, [...(plCc.get(k) || []), Number(pid)]);
+  });
+  for (const t of codeToks) {
+    const fromOrders = byCc.get(t);
+    if (fromOrders && fromOrders.length) {
+      const orig = toks.find((x) => coCodeNorm(x) === t) || text;
+      return { pid: fromOrders[0], matchedBy: "clientCode", clientCode: orig };   // най-новата заявка с този код
+    }
+    const fromPl = (plCc.get(t) || []).filter((pid) => ctx.prodById.has(pid));
+    if (fromPl.length === 1) return { pid: fromPl[0], matchedBy: "clientCode", clientCode: toks.find((x) => coCodeNorm(x) === t) || text };
+    if (fromPl.length > 1) return { candidates: fromPl.slice(0, 5).map((pid) => coCand(ctx, pid, "клиентски код в ценовата листа")).filter(Boolean) };
+  }
+  // 3) Псевдоними (product_aliases) — по id на клиента и по известните му имена.
+  const byClient = (ctx.aliases && ctx.aliases.byClient) || {};
+  const keys = ["id:" + ctx.client.id, ...ctx.client.names.map((n) => "nm:" + coNameNorm(n))];
+  for (const t of codeToks) for (const k of keys) {
+    const al = byClient[k] && byClient[k][t];
+    if (al && al.productId && ctx.prodById.has(Number(al.productId))) return { pid: Number(al.productId), matchedBy: "alias", clientCode: toks.find((x) => coCodeNorm(x) === t) || text };
+  }
+  // 4) Сходство по име сред изделията, които клиентът е поръчвал.
+  const q = coTok(text);
+  const known = new Map<number, string[]>();   // изделие → имена (нашето + клиентските)
+  const addName = (pid: number, n: any) => { if (!pid || !n || !ctx.prodById.has(pid)) return; const arr = known.get(pid) || [ctx.prodById.get(pid).name || ""]; if (!arr.includes(String(n))) arr.push(String(n)); known.set(pid, arr); };
+  ctx.orders.forEach((o: any) => (o.d.lines || []).forEach((l: any) => { const pid = Number(l.productId); addName(pid, ctx.prodById.get(pid)?.name); addName(pid, l.clientName); addName(pid, l.clientCode); }));
+  ctx.sales.forEach((s: any) => (s.d.lines || []).forEach((l: any) => { if (l.itemKind === "product") addName(Number(l.refId), ctx.prodById.get(Number(l.refId))?.name); }));
+  if (ctx.pl && ctx.pl.entries) Object.keys(ctx.pl.entries).forEach((pid) => { addName(Number(pid), ctx.prodById.get(Number(pid))?.name); addName(Number(pid), ctx.pl.entries[pid].cname); });
+  const rank = (pids: Iterable<number>, namesOf: (pid: number) => string[]) => {
+    const out: any[] = [];
+    for (const pid of pids) {
+      let best: any = null;
+      for (const n of namesOf(pid)) { const s = coScore(q, n); if (s && (!best || s.score > best.score || (s.score === best.score && s.cover > best.cover))) best = s; }
+      if (best && best.score >= 0.5) out.push({ pid, ...best });
+    }
+    return out.sort((x, y) => y.score - x.score || Number(y.exactNums) - Number(x.exactNums) || y.cover - x.cover);
+  };
+  const r4 = rank(known.keys(), (pid) => known.get(pid) || []);
+  if (r4.length) {
+    const [a, b] = r4;
+    const clear = a.score >= 0.75 && (!b || a.score - b.score >= 0.2 || (a.score === b.score && a.exactNums && !b.exactNums) || (a.score === b.score && a.exactNums === b.exactNums && a.cover - b.cover >= 0.15));
+    if (clear) return { pid: a.pid, matchedBy: "name" };
+    return { candidates: r4.slice(0, 5).map((x) => coCand(ctx, x.pid, "поръчвано от клиента")).filter(Boolean) };
+  }
+  // 5) Целият каталог — САМО кандидати, никога автоматично.
+  const r5 = rank(ctx.products.map((x: any) => Number(x.id)), (pid) => [ctx.prodById.get(pid)?.name || ""]);
+  if (r5.length) return { candidates: r5.slice(0, 5).map((x) => coCand(ctx, x.pid, "от каталога — клиентът не го е поръчвал досега")).filter(Boolean) };
+  return { notFound: true };
+}
+
+/* ---------- Цена ----------
+   1) казаната; 2) ценовата листа (новата, щом е влязла в сила, печели);
+   ако обаче ПОСЛЕДНИТЕ ДВЕ заявки на клиента за изделието са с еднаква цена,
+   различна от листата, това е новата договорена цена (листата се обновява
+   чак от фактурите) — ползва се тя, с предупреждение; 3) последната цена от
+   заявка/продажба; 4) няма → price_missing. Отклонение >10% → предупреждение. */
+function coPriceRecs(ctx: CoCtx, pid: number, clientCode: string) {
+  const cc = coCodeNorm(clientCode);
+  let ord: any[] = [];
+  ctx.orders.forEach((o: any) => (o.d.lines || []).forEach((l: any) => {
+    if (Number(l.productId) !== pid || !(num(l.unitPrice) > 0)) return;
+    ord.push({ price: num(l.unitPrice), date: String(o.d.date || ""), src: `заявка №${o.d.ourNo || "?"}`, cc: coCodeNorm(l.clientCode), at: String(o.created_at || "") });
+  }));
+  // Едно изделие с няколко клиентски кода (ALZAPE / ALZAPE.NOSP) има различни цени.
+  if (cc && ord.some((r) => r.cc === cc)) ord = ord.filter((r) => r.cc === cc);
+  ord.sort((x, y) => y.date.localeCompare(x.date) || y.at.localeCompare(x.at));
+  const sal: any[] = [];
+  ctx.sales.forEach((s: any) => (s.d.lines || []).forEach((l: any) => {
+    if (l.itemKind !== "product" || Number(l.refId) !== pid || !(num(l.unitPrice) > 0)) return;
+    sal.push({ price: toEur(num(l.unitPrice), s.d.currency || "EUR"), date: String(s.d.date || ""), src: `продажба №${s.d.saleNo || "?"}` });
+  }));
+  const all = [...ord, ...sal].sort((x, y) => y.date.localeCompare(x.date));
+  return { ord, all };
+}
+function coPriceFor(ctx: CoCtx, pid: number, clientCode: string, told: number | null): { unitPrice: number | null; priceSource: string; warnings: string[] } {
+  const warnings: string[] = [];
+  const e = coPlEntry(ctx, pid);
+  const plApplies = e && e.price > 0 && (!clientCode || !e.cname || coCodeNorm(e.cname) === coCodeNorm(clientCode) || !coPriceRecs(ctx, pid, clientCode).ord.some((r) => r.cc === coCodeNorm(clientCode)));
+  const pl = plApplies ? e!.price : 0;
+  const { ord, all } = coPriceRecs(ctx, pid, clientCode);
+  const lastRec = all[0] || null;
+  const dmy = (r: any) => `${r.src} (${fmtDMY(r.date)})`;
+  if (told != null && told > 0) {
+    // Сравнява се с цената, която Системата би сложила сама (листа / последна).
+    const ref = coPriceFor(ctx, pid, clientCode, null);
+    if (ref.unitPrice != null && Math.abs(told - ref.unitPrice) / ref.unitPrice > 0.10) {
+      const refs = [`${ref.priceSource}: ${coPrice(ref.unitPrice)}`];
+      if (pl > 0 && !coSame(pl, ref.unitPrice)) refs.push(`ценовата листа: ${coPrice(pl)}`);
+      if (lastRec && !coSame(lastRec.price, ref.unitPrice) && !(pl > 0 && coSame(lastRec.price, pl))) refs.push(`последната цена — ${dmy(lastRec)}: ${coPrice(lastRec.price)}`);
+      warnings.push(`Казаната цена ${coPrice(told)} се различава с над 10% от ${refs.join("; ")}. Провери коя е вярната.`);
+    }
+    return { unitPrice: told, priceSource: "казана от Данко / в заявката на клиента", warnings };
+  }
+  if (e && e.next) return { unitPrice: e.next.price, priceSource: `новата ценова листа (в сила от ${fmtDMY(e.next.from)})`, warnings };
+  if (pl > 0) {
+    const [a, b] = ord;
+    if (a && b && coSame(a.price, b.price) && !coSame(a.price, pl)) {
+      warnings.push(`В ценовата листа е ${coPrice(pl)}, но последните две заявки (${a.src} и ${b.src.replace(/^заявка /, "")}) са по ${coPrice(a.price)} — взех новата цена. Ако е грешно, кажи цената; листата се обновява от следващата фактура.`);
+      return { unitPrice: a.price, priceSource: `последна ${dmy(a)}, и ${b.src} със същата цена`, warnings };
+    }
+    if (lastRec && !coSame(lastRec.price, pl) && Math.abs(lastRec.price - pl) / pl > 0.10) {
+      warnings.push(`Последната цена (${dmy(lastRec)}) е ${coPrice(lastRec.price)} — различава се с над 10% от ценовата листа ${coPrice(pl)}. Взех листата; провери дали ${lastRec.src} не е с грешна цена.`);
+    }
+    return { unitPrice: pl, priceSource: "ценовата листа на клиента" + (lastRec && coSame(lastRec.price, pl) ? ` (= ${dmy(lastRec)})` : ""), warnings };
+  }
+  if (lastRec) return { unitPrice: lastRec.price, priceSource: `последна ${dmy(lastRec)}`, warnings };
+  return { unitPrice: null, priceSource: "", warnings };
+}
+// Редовете без цена, които при клиента вървят с изделието (тръбата към механизма):
+// присъстват без цена във ВСИЧКИ последни (до 3) заявки с изделието.
+function coBundled(ctx: CoCtx, pid: number, qty: number, skip: Set<number>): any[] {
+  const last = ctx.orders.filter((o: any) => (o.d.lines || []).some((l: any) => Number(l.productId) === pid && num(l.qty) > 0)).slice(0, 3);
+  if (!last.length) return [];
+  const free = (o: any) => {
+    const m = new Map<number, number>();
+    (o.d.lines || []).forEach((l: any) => { const q = Number(l.productId); if (q && q !== pid && !(num(l.unitPrice) > 0) && num(l.qty) > 0) m.set(q, (m.get(q) || 0) + num(l.qty)); });
+    return m;
+  };
+  const sets = last.map(free);
+  const mainQty = (last[0].d.lines || []).filter((l: any) => Number(l.productId) === pid).reduce((s: number, l: any) => s + num(l.qty), 0);
+  const out: any[] = [];
+  sets[0].forEach((q0, bid) => {
+    if (skip.has(bid) || !sets.every((m) => m.has(bid)) || !ctx.prodById.has(bid)) return;
+    const x = ctx.prodById.get(bid);
+    out.push({ productId: bid, code: x.code || "", name: x.name || "", qty: mainQty > 0 ? Math.round(qty * q0 / mainQty) : qty, unitPrice: "" });
+  });
+  return out;
+}
+
+/* ---------- Адрес за доставка ---------- */
+function coNoShape(s: any): string {   // SAMAC: 2.255 → „1.3“ (Монтебелуна), 11.200 → „2.3“ (Матера), ORDER 05 / 005 → „o“
+  const t = String(s || "").trim().toLowerCase();
+  if (!t) return "";
+  if (/(order|ордер)/.test(t) || /^0*5(\s*[\/\s]|$)/.test(t)) return "o";
+  const m = t.match(/(\d+)\.(\d+)/);
+  if (m) return `${m[1].length}.${m[2].length}`;
+  return t.replace(/\d/g, "9").replace(/\s+/g, " ");
+}
+const coConsKey = (c: any) => payerKey(`${c.name || ""} ${c.street || ""} ${c.city || ""}`);
+function coConsignee(ctx: CoCtx, clientNo: string, given: any): { consignee: any; source: string; err?: any; warn?: string } {
+  const hist: any[] = [];
+  ctx.orders.forEach((o: any) => { const c = o.d.consignee; if (c && typeof c === "object" && (c.city || c.street || c.name)) hist.push({ c, o }); });
+  const distinct: any[] = [];
+  hist.forEach((h) => { if (!distinct.some((x) => coConsKey(x.c) === coConsKey(h.c))) distinct.push(h); });
+  const label = (c: any) => [c.name, c.city].filter(Boolean).join(", ");
+  if (given && typeof given === "object" && (given.city || given.street || given.name)) {
+    const c = { name: String(given.name || ""), street: String(given.street || ""), city: String(given.city || ""), country: String(given.country || ""), vat: String(given.vat || ""), person: String(given.person || "") };
+    return { consignee: c, source: "подаден" };
+  }
+  if (typeof given === "string" && given.trim()) {
+    const g = payerKey(given).replace(/(.)\1+/g, "$1");
+    const hit = distinct.filter((h) => { const k = payerKey(`${h.c.name || ""} ${h.c.street || ""} ${h.c.city || ""} ${h.c.country || ""}`).replace(/(.)\1+/g, "$1"); return g.length >= 3 && k.includes(g); });
+    if (hit.length === 1) return { consignee: hit[0].c, source: `досегашен адрес „${label(hit[0].c)}“ (от заявка №${hit[0].o.d.ourNo})` };
+    return { consignee: null, source: "", err: errOut("consignee_not_found", `Не намирам адрес „${given}“ сред досегашните на клиента${distinct.length ? ": " + distinct.map((h) => `„${label(h.c)}“`).join(", ") : " (няма записани адреси)"}. Подай адреса изцяло (name, street, city, country).`) };
+  }
+  // Дестинацията (градът на получателя) е ЗАДЪЛЖИТЕЛНА за нова заявка (Данко, 17.12.2026 — erpCOMissingRequired).
+  if (!distinct.length) {
+    if (String(ctx.client.addr.city || "").trim()) return { consignee: { ...ctx.client.addr }, source: "адресът на клиента от указателя (досега няма отделен получател)", warn: `Адрес за доставка: адресът на клиента (${label(ctx.client.addr)}) — провери, ако стоката отива другаде.` };
+    return { consignee: null, source: "", err: errOut("consignee_required", "Нова заявка изисква дестинация (град на получателя), а клиентът няма записан адрес — кажи адреса за доставка.") };
+  }
+  if (distinct.length === 1) return { consignee: distinct[0].c, source: `единственият досегашен адрес (заявка №${distinct[0].o.d.ourNo})` };
+  const sh = coNoShape(clientNo);
+  const same = hist.find((h) => coNoShape(h.o.d.clientNo) === sh);
+  if (same && sh) return { consignee: same.c, source: `по последната заявка със сходен клиентски № (№${same.o.d.ourNo}, „${same.o.d.clientNo}“)` };
+  return { consignee: null, source: "", err: errOut("consignee_required", `Не мога да позная адреса за доставка по клиентския № „${clientNo || "—"}“ — попитай Данко кой (с бутони) и подай consignee: ${distinct.map((h) => `„${label(h.c)}“`).join(", ")}.`) };
+}
+
+/* ---------- Дублиране ---------- */
+function coDuplicates(ctx: CoCtx, clientNo: string, lines: any[]): string[] {
+  const out: string[] = [];
+  const nn = (s: any) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const myNo = nn(clientNo);
+  if (myNo) {
+    const d = ctx.orders.filter((o: any) => nn(o.d.clientNo) === myNo);
+    if (d.length) out.push(`Вероятно вече въведена като №${d.map((o: any) => o.d.ourNo).join(", №")} — същият клиентски № „${clientNo}“ (possible_duplicate).`);
+  }
+  const sig = (ls: any[]) => ls.filter((l: any) => Number(l.productId) && num(l.qty) > 0).map((l: any) => `${Number(l.productId)}x${num(l.qty)}`).sort().join("|");
+  const mine = sig(lines);
+  const from = addDays(ctx.today, -7);
+  if (mine) ctx.orders.filter((o: any) => String(o.d.date || "") >= from && sig(o.d.lines || []) === mine && !(myNo && nn(o.d.clientNo) === myNo))
+    .forEach((o: any) => out.push(`Вероятно вече въведена като №${o.d.ourNo} (${fmtDMY(o.d.date)}) — същите изделия и бройки от последните 7 дни (possible_duplicate).`));
+  return out;
+}
+function coPlus14Workdays(iso: string): string {   // = erpCOPlus14Workdays (erp-customer-orders.js)
+  const d = new Date(iso + "T12:00:00Z");
+  let left = 14;
+  while (left > 0) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) left--; }
+  return d.toISOString().slice(0, 10);
+}
+function coMaxNo(rows: any[]): number {
+  let mx = 0;
+  rows.forEach((r: any) => { const c = String((r.data ? r.data.ourNo : r.ourNo) || "").trim(); if (/^\d+$/.test(c)) mx = Math.max(mx, parseInt(c, 10)); });
+  return mx;
+}
+
+/* ---------- match_order_lines ---------- */
+async function coMatchLines(ctx: CoCtx, lines0: any[]) {
+  const outLines: any[] = [];
+  const pidsAsked = new Set<number>();
+  const matched = lines0.map((ln: any) => ({ ln, m: coMatch(ctx, String(ln.text || ln.code || ln.name || "")) }));
+  matched.forEach((x) => { if (x.m.pid) pidsAsked.add(x.m.pid); });
+  let total = 0;
+  for (const { ln, m } of matched) {
+    const qty = num(ln.qty);
+    const base: any = { text: String(ln.text || ln.code || ln.name || ""), qty };
+    const told = (ln.unitPrice != null && ln.unitPrice !== "" && num(ln.unitPrice) > 0) ? num(ln.unitPrice) : null;
+    if (!m.pid) {
+      if (m.candidates && m.candidates.length) {
+        outLines.push({ ...base, product: null, matchedBy: "ambiguous", candidates: m.candidates, error: { code: "product_ambiguous", message: "Няколко възможни изделия — попитай Данко кое (с бутони)." } });
+      } else {
+        outLines.push({ ...base, product: null, error: { code: "product_not_found", message: `Няма такова изделие в Системата („${base.text}“) — заявката не може да се създаде, докато офисът не го въведе.` } });
+      }
+      continue;
+    }
+    const x = ctx.prodById.get(m.pid);
+    const labels = coClientLabels(ctx, m.pid, m.clientCode);
+    const pr = coPriceFor(ctx, m.pid, labels.clientCode, told);
+    const warnings = [...pr.warnings];
+    if (!(qty > 0)) warnings.push("Липсва количество.");
+    const lineTotal = pr.unitPrice != null && qty > 0 ? r2(qty * pr.unitPrice) : null;
+    if (lineTotal != null) total += lineTotal;
+    const row: any = {
+      ...base,
+      product: { productId: m.pid, code: x.code || "", name: x.name || "", clientCode: labels.clientCode, clientName: labels.clientName, matchedBy: m.matchedBy },
+      unitPrice: pr.unitPrice, priceSource: pr.priceSource,
+      bundled: qty > 0 ? coBundled(ctx, m.pid, qty, pidsAsked) : [],
+      lineTotal, warnings,
+    };
+    if (pr.unitPrice == null) row.error = { code: "price_missing", message: "Няма казана цена, ценова листа или предишна цена — попитай Данко." };
+    outLines.push(row);
+  }
+  return { lines: outLines, total: r2(total) };
+}
+TOOLS.push({
+  name: "match_order_lines",
+  description: "КЛИЕНТСКИ ЗАЯВКИ: разпознава изделията от клиентска поръчка и слага цени. Вход: clientId (от find_client) или client (име), lines [{text, qty, unitPrice?}] — text е наш код (101764), клиентски код (TELTOM.C750) или име („слайд Том 750“). Търси първо сред поръчваното от клиента (код → клиентски код → псевдоними → име; числата в името трябва да съвпадат), каталогът е само за кандидати. Цена: казаната → ценовата листа (или новата цена от последните две заявки) → последната продажба. Връща и bundled (редове без цена, които винаги вървят с изделието). Само четене.",
+  inputSchema: { type: "object", required: ["lines"], properties: {
+    clientId: { type: "number", description: "Id на клиента (от find_client)" },
+    client: { type: "string", description: "Име на клиента, ако нямаш clientId" },
+    lines: { type: "array", items: { type: "object", properties: { text: { type: "string" }, qty: { type: "number" }, unitPrice: { type: "number" } } } },
+  } },
+  run: async (a) => {
+    const lines0 = Array.isArray(a.lines) ? a.lines.slice(0, 60) : [];
+    if (!lines0.length) return errOut("no_lines", "Подай поне един ред (text + qty).");
+    const { ctx, err } = await coLoad(a);
+    if (err) return err;
+    const r = await coMatchLines(ctx!, lines0);
+    const needs = r.lines.filter((l: any) => l.error).map((l: any) => `${l.text}: ${l.error.code}`);
+    return {
+      client: { clientId: ctx!.client.id, name: ctx!.client.name },
+      lines: r.lines, total: r.total,
+      warnings: ctx!.warnings,
+      ok: !needs.length,
+      next: needs.length
+        ? "Изясни с Данко: " + needs.join("; ") + ". После create_order_draft."
+        : "Покажи на Данко редовете (вкл. bundled за потвърждение), цените и сумата; после create_order_draft.",
+    };
+  },
+});
+
+/* ---------- Черновите (app_config mcp_order_drafts) ---------- */
+async function coDraftUpdate(id: string, fn: (d: any) => any): Promise<any> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const cur = await poCfgRead(CO_DRAFTS);
+    const idx = cur.list.findIndex((d: any) => d && d.orderDraftId === id);
+    if (idx < 0) return errOut("not_found", "Няма такава чернова на заявка (изтекла или грешен номер) — направи нова с create_order_draft.");
+    const nd = fn(cur.list[idx]);
+    if (nd && nd.error) return nd;
+    const list = cur.list.slice();
+    list[idx] = nd;
+    if (await poCfgWrite(CO_DRAFTS, cur, list)) return nd;
+  }
+  return errOut("conflict", "Черновите се записват в момента и от другаде — опитай пак след малко.");
+}
+function coDraftHashSrc(d: any): string {
+  return JSON.stringify([d.orderDraftId, d.clientId, d.clientName, d.clientNo, d.date, d.deadline, d.consignee || null, d.note || "", d.total,
+    (d.lines || []).map((l: any) => [l.productId, l.qty, l.unitPrice, l.clientCode || "", l.clientName || ""]), (d.files || []).map((f: any) => f.path)]);
+}
+async function coTokenMake(id: string, h: string, exp: number): Promise<string | null> {
+  const key = ENV("MCP_WRITE_KEY");
+  if (!key) return null;
+  const body = b64u(JSON.stringify({ k: "co", id, h, e: exp }));
+  return body + "." + await hmacHex(key, "co|" + body);
+}
+async function coTokenCheck(token: string): Promise<{ pl?: any; err?: any }> {
+  const key = ENV("MCP_WRITE_KEY");
+  const [body, sig] = String(token || "").split(".");
+  if (!key || !body || !sig) return { err: errOut("token_invalid", "Липсва или е грешен кодът за потвърждение — първо create_order_draft.") };
+  if (!tokenEq(await hmacHex(key, "co|" + body), sig)) return { err: errOut("token_invalid", "Грешен код за потвърждение — първо create_order_draft.") };
+  let pl: any = null;
+  try { pl = JSON.parse(unb64u(body)); } catch { /* долу */ }
+  if (!pl || pl.k !== "co") return { err: errOut("token_invalid", "Грешен код за потвърждение.") };
+  if (Date.now() > Number(pl.e || 0)) return { err: errOut("token_expired", "Кодът за потвърждение е изтекъл (важи 30 минути) — направи черновата отново.") };
+  return { pl };
+}
+const coSafeName = (name: string) => String(name || "file").replace(/[^a-zA-Z0-9._-]/g, "_").slice(-60) || "file";   // = safeName (app.js)
+async function coAttach(sf: any, warnings: string[]): Promise<any | null> {
+  if (!sf || typeof sf !== "object" || (!sf.url && !sf.contentBase64)) return null;
+  const name = String(sf.name || "zayavka.pdf").slice(0, 120);
+  const pub = ENV("SUPABASE_URL").replace(/\/$/, "") + "/storage/v1/object/public/drawings/";
+  try {
+    let bytes: Uint8Array;
+    let type = String(sf.type || "");
+    if (sf.contentBase64) {
+      const raw = atob(String(sf.contentBase64).replace(/^data:[^,]*,/, "").replace(/\s+/g, ""));
+      bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    } else {
+      const url = String(sf.url);
+      if (url.startsWith(pub)) return { name, type: type || "application/pdf", path: decodeURIComponent(url.slice(pub.length)), url };   // вече е при нас
+      // Само публичен https адрес (не вътрешни имена/IP) — и след пренасочванията.
+      const publicHttps = (s: string) => {
+        try { const u = new URL(s); return u.protocol === "https:" && /\.[a-z]{2,}$/i.test(u.hostname) && !/\.(internal|local|localhost|lan|home|corp)$/i.test(u.hostname); } catch { return false; }
+      };
+      if (!publicHttps(url)) throw new Error("приема се само публичен https адрес");
+      const res = await fetch(url, { redirect: "follow" });
+      if (res.url && !publicHttps(res.url)) { try { await res.body?.cancel(); } catch { /* */ } throw new Error("пренасочване към непубличен адрес"); }
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      type = type || String(res.headers.get("content-type") || "").split(";")[0];
+      bytes = new Uint8Array(await res.arrayBuffer());
+    }
+    if (!bytes.length) throw new Error("празен файл");
+    if (bytes.length > 15 * 1024 * 1024) throw new Error("файлът е над 15 MB");
+    if (!type) type = /\.pdf$/i.test(name) ? "application/pdf" : "application/octet-stream";
+    // Кофата е публична: само безопасни типове се сервират като такива, другото — за сваляне.
+    if (!/^(application\/pdf|image\/(png|jpe?g|gif|webp)|application\/(msword|vnd\.[\w.+-]+)|text\/plain)$/i.test(type)) type = "application/octet-stream";
+    const path = `orders/mcp/${Date.now()}-${coSafeName(name)}`;
+    const up = await fetch(ENV("SUPABASE_URL").replace(/\/$/, "") + "/storage/v1/object/drawings/" + path, {
+      method: "POST", headers: { ...dbHeaders(), "Content-Type": type, "x-upsert": "false" }, body: bytes as any,
+    });
+    if (!up.ok) throw new Error("качването не мина (HTTP " + up.status + ")");
+    return { name, type, path, url: pub + path };
+  } catch (e: any) {
+    warnings.push(`Файлът „${name}“ не можа да се закачи (${(e && e.message) || e}) — закачи го ръчно в Системата след създаването.`);
+    return null;
+  }
+}
+
+WRITE_TOOLS.push({
+  name: "create_order_draft",
+  description: "ЗАПИС: прави ЧЕРНОВА на клиентска заявка — без наш номер, невидима в Системата и планирането. Вход: clientId, clientNo (номерът на клиента), date, deadline, consignee (обект {name, street, city, country} или само град/дума от досегашен адрес, напр. „Матера“; празно = по клиентския № / досегашния адрес; градът е задължителен — при неясно връща consignee_required), lines [{productId, qty, unitPrice, clientCode?, clientName?}] (bundled редовете — с unitPrice \"\"), note, sourceFile {url или contentBase64, name} (PDF-ът на клиента → закача се в заявката). Връща orderDraftId, предварителен №, сума, предупреждения (стандартен срок, possible_duplicate, разлики в цените) и еднократен код (30 мин). Заявката се създава с confirm_order САМО след „Създай заявката“ от Данко.",
+  inputSchema: { type: "object", required: ["clientId", "lines"], properties: {
+    clientId: { type: "number" }, clientNo: { type: "string" }, date: { type: "string", description: "ГГГГ-ММ-ДД (по подразбиране днес)" },
+    deadline: { type: "string", description: "ГГГГ-ММ-ДД; празно = датата + 14 работни дни (правилото на офиса)" },
+    consignee: { description: "Обект {name, street, city, country} или дума/град от досегашен адрес" },
+    lines: { type: "array", items: { type: "object", properties: { productId: { type: "number" }, qty: { type: "number" }, unitPrice: {}, clientCode: { type: "string" }, clientName: { type: "string" } } } },
+    note: { type: "string" },
+    sourceFile: { type: "object", properties: { url: { type: "string" }, contentBase64: { type: "string" }, name: { type: "string" }, type: { type: "string" } } },
+  } },
+  run: async (a) => {
+    const logIn = { ...a, sourceFile: a.sourceFile ? { name: a.sourceFile.name, url: a.sourceFile.url ? String(a.sourceFile.url).slice(0, 200) : undefined, base64: a.sourceFile.contentBase64 ? `(${String(a.sourceFile.contentBase64).length} знака)` : undefined } : undefined };
+    const fail = async (r: any) => { await mcpAudit("create_order_draft", logIn, r, null, null, false); return r; };
+    const lines0 = Array.isArray(a.lines) ? a.lines.slice(0, 60) : [];
+    if (!lines0.length) return fail(errOut("no_lines", "Подай поне един ред."));
+    const { ctx, err } = await coLoad({ clientId: a.clientId });
+    if (err) return fail(err);
+    const warnings: string[] = [...ctx!.warnings];
+    const lines: any[] = [];
+    for (const ln of lines0) {
+      const pid = Number(ln.productId);
+      const x = ctx!.prodById.get(pid);
+      if (!pid || !x) return fail(errOut("product_not_found", `Няма изделие с productId ${ln.productId} — разпознай редовете с match_order_lines.`));
+      const qty = num(ln.qty);
+      if (!(qty > 0)) return fail(errOut("bad_qty", `Липсва количество за „${x.name}“.`));
+      const free = ln.unitPrice === "" || ln.unitPrice == null;
+      const price = free ? null : num(ln.unitPrice);
+      if (!free && !(price! > 0)) return fail(errOut("price_missing", `Няма цена за „${x.name}“ — попитай Данко (или \"\" за ред, включен в комплект).`));
+      const labels = coClientLabels(ctx!, pid, ln.clientCode);
+      const clientCode = String(ln.clientCode || labels.clientCode || "");
+      if (!free) coPriceFor(ctx!, pid, clientCode, price).warnings.forEach((w) => warnings.push(`${x.code} ${x.name}: ${w}`));
+      lines.push({
+        qty, code: x.code || "", name: x.name || "", ourName: x.name || "", productId: pid,
+        unitPrice: free ? "" : r2(price! * 10000) / 10000,
+        clientCode, clientName: String(ln.clientName || (clientCode && coCodeNorm(clientCode) === coCodeNorm(labels.clientCode) ? labels.clientName : "") || ""), drawingRev: "",
+      });
+    }
+    const freeLines = lines.filter((l) => l.unitPrice === "");
+    if (freeLines.length) warnings.push(`Без цена (включени в комплект): ${freeLines.map((l) => `${l.code} ${l.name} × ${qtyFmt(l.qty)}`).join("; ")}.`);
+    const total = r2(lines.reduce((s, l) => s + (l.unitPrice === "" ? 0 : l.qty * l.unitPrice), 0));
+    const s = await coSettings();
+    if (total > s.maxOrderTotalEur) return fail(errOut("over_limit", `Заявката е за ${moneyFmt(total)} € — над тавана ${moneyFmt(s.maxOrderTotalEur)} €. Въведи я ръчно в Системата.`));
+    const clientNo = String(a.clientNo || "").trim().slice(0, 80);
+    const cons = coConsignee(ctx!, clientNo, a.consignee);
+    if (cons.err) return fail(cons.err);
+    if (cons.warn) warnings.push(cons.warn);
+    const date = coIsoDate(a.date) || ctx!.today;
+    let deadline = coIsoDate(a.deadline);
+    if (a.deadline && !deadline) return fail(errOut("bad_deadline", `Срокът „${a.deadline}“ не е дата във вид ГГГГ-ММ-ДД.`));
+    if (!deadline) {   // срокът е задължителен; по подразбиране — както офисът (erpCOPlus14Workdays)
+      deadline = coPlus14Workdays(date);
+      warnings.push(`Без срок от клиента — сложих стандартния: датата + 14 работни дни (${fmtDMY(deadline)}). Кажи друг, ако клиентът е дал.`);
+    }
+    coDuplicates(ctx!, clientNo, lines).forEach((w) => warnings.push(w));
+    const files: any[] = [];
+    const f = await coAttach(a.sourceFile, warnings);
+    if (f) files.push(f);
+    // Името на клиента — както го пише офисът (последната му заявка със същия id).
+    const lastSame = ctx!.orders.find((o: any) => Number(o.d.clientId) === ctx!.client.id && o.d.clientName);
+    const clientName = String((lastSame && lastSame.d.clientName) || ctx!.client.name);
+    const previewNo = String(coMaxNo(ctx!.allOrders) + 1);
+    const now = Date.now();
+    const orderDraftId = "OD-" + randToken().slice(0, 12);
+    const draft: any = {
+      orderDraftId, status: "чернова", createdAt: new Date(now).toISOString(),
+      clientId: ctx!.client.id, clientName, clientNo, date, deadline, consignee: cons.consignee || null, consigneeSource: cons.source,
+      lines, note: String(a.note || "").slice(0, 500), files, total, warnings, previewNo,
+    };
+    draft.hash = await sha256hex(coDraftHashSrc(draft));
+    let saved = false;
+    for (let attempt = 0; attempt < 4 && !saved; attempt++) {
+      const cur = await poCfgRead(CO_DRAFTS);
+      const keep = cur.list.filter((d: any) => d && String(d.createdAt || "") >= new Date(now - 30 * PO_DAY).toISOString()).slice(-200);
+      saved = await poCfgWrite(CO_DRAFTS, cur, [...keep, draft]);
+    }
+    if (!saved) return fail(errOut("conflict", "Черновите се записват в момента и от другаде — опитай пак."));
+    const exp = now + 30 * 60 * 1000;
+    const confirmToken = await coTokenMake(orderDraftId, draft.hash, exp);
+    const result = {
+      orderDraftId, previewNo, previewNote: "Предварителен № — окончателният се дава при създаването.",
+      client: { clientId: ctx!.client.id, name: clientName },
+      clientNo, date, deadline, consignee: draft.consignee, consigneeSource: cons.source,
+      lines: lines.map((l) => ({ productId: l.productId, code: l.code, name: l.name, clientCode: l.clientCode, qty: l.qty, unitPrice: l.unitPrice, lineTotal: l.unitPrice === "" ? 0 : r2(l.qty * l.unitPrice) })),
+      total, files: files.map((x) => ({ name: x.name, url: x.url })), warnings,
+      confirmToken, confirmExpiresAt: new Date(exp).toISOString(),
+      next: "Покажи на Данко клиент, адрес, редове, цени, сума, срок и предупрежденията с бутони „Създай заявката“ / „Поправи“ / „Откажи“. confirm_order САМО след „Създай заявката“; при „Откажи“ — discard_draft с orderDraftId.",
+    };
+    await mcpAudit("create_order_draft", logIn, { orderDraftId, previewNo, total, warnings }, null, orderDraftId, true);
+    return result;
+  },
+});
+
+/* ---------- confirm_order: номер + запис ---------- */
+async function coInsertOrder(draft: any): Promise<{ id: string; ourNo: string; renumbered: boolean }> {
+  // Ако предишен опит е записал, но не е отбелязал черновата — не записваме втори път.
+  const prev = await dbFetch(`customer_orders?select=id,created_at,data&data->>mcpDraftId=eq.${encodeURIComponent(draft.orderDraftId)}`);
+  if (prev.length) return { id: prev[0].id, ourNo: String(prev[0].data.ourNo || ""), renumbered: false };
+  const rows = await dbFetch("customer_orders?select=id,created_at,ourNo:data->>ourNo");
+  const data: any = {
+    ourNo: String(coMaxNo(rows) + 1), date: draft.date, status: "нова",
+    clientId: draft.clientId, clientName: draft.clientName, clientNo: draft.clientNo, deadline: draft.deadline || "",
+    ...(draft.consignee ? { consignee: draft.consignee } : {}),
+    lines: draft.lines, note: draft.note || "", files: draft.files || [], nonstd: false,
+    createdVia: "mcp", createdBy: CO_BY, mcpDraftId: draft.orderDraftId,
+  };
+  const ins = await dbWrite("POST", "customer_orders", { data });
+  const me = ins[0];
+  if (!me || !me.id) throw new Error("Заявката не се записа (празен отговор от базата).");
+  let renumbered = false;
+  // Следзаписна сверка (както офисът, erpSaveCO): при еднакъв номер по-късният отстъпва.
+  for (let round = 0; round < 3; round++) {
+    const same = await dbFetch(`customer_orders?select=id,created_at&data->>ourNo=eq.${encodeURIComponent(data.ourNo)}`);
+    const others = same.filter((r: any) => r.id !== me.id);
+    if (!others.length) break;
+    const mine = String(me.created_at || "");
+    const newest = others.every((r: any) => String(r.created_at || "") < mine || (String(r.created_at || "") === mine && String(r.id) < String(me.id)));
+    if (!newest) break;   // другият е по-късен — той отстъпва
+    const all = await dbFetch("customer_orders?select=id,ourNo:data->>ourNo");
+    data.ourNo = String(coMaxNo(all) + 1);
+    await dbWrite("PATCH", `customer_orders?id=eq.${encodeURIComponent(me.id)}`, { data, updated_at: new Date().toISOString() });
+    renumbered = true;
+  }
+  return { id: me.id, ourNo: data.ourNo, renumbered };
+}
+WRITE_TOOLS.push({
+  name: "confirm_order",
+  description: "ЗАПИС: създава заявката от черновата — взима следващия наш № (същият брояч като офиса) и я записва със статус „нова“; от там е като въведена от офиса. САМО след „Създай заявката“ от Данко. Вход: orderDraftId, confirmToken.",
+  inputSchema: { type: "object", required: ["orderDraftId", "confirmToken"], properties: { orderDraftId: { type: "string" }, confirmToken: { type: "string" } } },
+  run: async (a) => {
+    const id = String(a.orderDraftId || "").trim();
+    const logIn = { orderDraftId: id };
+    const fail = async (r: any) => { await mcpAudit("confirm_order", logIn, r, null, id, false); return r; };
+    const tk = await coTokenCheck(a.confirmToken);
+    if (tk.err) return fail(tk.err);
+    if (tk.pl.id !== id) return fail(errOut("token_invalid", "Кодът за потвърждение е за друга чернова."));
+    // Заемане: „създава се“ (застаряло заемане след 2 мин може да се поеме наново).
+    let draft: any = null;
+    const claim = await coDraftUpdate(id, (d) => {
+      if (d.status === "потвърдена") return errOut("already_confirmed", `Тази чернова вече е създадена като заявка №${d.ourNo}.`);
+      if (d.status === "отказана") return errOut("not_found", "Черновата е отказана — направи нова.");
+      if (d.status === "създава се" && Date.now() - Date.parse(d.claimedAt || "") < 120000) return errOut("in_progress", "Заявката се създава в момента — изчакай малко.");
+      if (d.hash !== tk.pl.h) return errOut("draft_changed", "Черновата е променена след кода — покажи я наново на Данко.");
+      draft = d;
+      return { ...d, status: "създава се", claimedAt: new Date().toISOString() };
+    });
+    if (claim.error) return fail(claim);
+    if (await sha256hex(coDraftHashSrc(draft)) !== tk.pl.h) {
+      await coDraftUpdate(id, (d) => ({ ...d, status: "чернова" }));
+      return fail(errOut("draft_changed", "Черновата е променена след кода — покажи я наново на Данко."));
+    }
+    let res: { id: string; ourNo: string; renumbered: boolean };
+    try {
+      res = await coInsertOrder(draft);
+    } catch (e: any) {
+      await coDraftUpdate(id, (d) => ({ ...d, status: "чернова", lastError: String((e && e.message) || e).slice(0, 200) })).catch(() => null);
+      return fail(errOut("record_failed", "Заявката НЕ е записана: " + ((e && e.message) || e)));
+    }
+    let marked = false;
+    for (let i = 0; i < 3 && !marked; i++) {
+      const r = await coDraftUpdate(id, (d) => ({ ...d, status: "потвърдена", ourNo: res.ourNo, orderId: res.id, confirmedAt: new Date().toISOString() })).catch(() => null);
+      marked = !!(r && !r.error);
+    }
+    const result = {
+      ok: true, id: res.id, ourNo: res.ourNo, clientName: draft.clientName, clientNo: draft.clientNo,
+      total: draft.total, deadline: draft.deadline || null, status: "нова",
+      ...(res.renumbered ? { note: "Офисът записа заявка в същия момент — тази получи следващия свободен номер." } : {}),
+      message: `Създадена заявка №${res.ourNo} за ${draft.clientName}, ${moneyFmt(draft.total)} €, статус „нова“.`,
+    };
+    await mcpAudit("confirm_order", logIn, result, null, res.ourNo, true);
+    return result;
+  },
+});
+
+export const _poTest = { poNorm, poTokens, poMatch, poRawKey, poSplitFormat };   // само за тестовете
+export const _coTest = { coTok, coScore, coNoShape, coWordEq };
+
+const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft", "create_order_draft", "confirm_order"]);
 
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.7.0" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.8.0" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }
@@ -2982,7 +3698,7 @@ async function handleRpc(msg: any, access: Access): Promise<any | null> {
       serverInfo: SERVER_INFO,
       instructions: "Справки от ERP-то на Данко Системс (металообработка, Пловдив). Суми: EUR без ДДС, освен където е казано друго. Отговаряй на български."
         + (writeOn
-          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft."
+          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft. Клиентски заявки: find_client → match_order_lines → изясняваш с Данко неясните изделия и цени (с бутони) → create_order_draft → показваш клиент, адрес, редове, цени, сума, срок и предупрежденията с бутони „Създай заявката“ / „Поправи“ / „Откажи“ → confirm_order САМО след „Създай заявката“; при „Откажи“ — discard_draft с orderDraftId. Никога не пускай заявка в производство и не променяй съществуващи заявки."
           : " Само четене — никакъв запис."),
     });
   }
