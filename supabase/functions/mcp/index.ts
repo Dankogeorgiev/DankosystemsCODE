@@ -1956,8 +1956,17 @@ const MATCH_TOOL: Tool = {
     if (!row) {
       const sameClient = positive.filter((p: any) => !p.paid && payerMatches(sms!.payer, p.client));
       const exact = sameClient.filter((p: any) => Math.abs(recvLeft(p) - sms!.amount) <= 0.01);
+      // Няма неплатена с тази сума — може офисът вече да я е отбелязал платена.
+      const paidSame = exact.length ? [] : positive
+        .filter((p: any) => p.paid && payerMatches(sms!.payer, p.client) && Math.abs(num(p.amount) - sms!.amount) <= 0.01)
+        .sort((x: any, y: any) => String(y.paidDate || y.docDate || "").localeCompare(String(x.paidDate || x.docDate || "")));
       if (exact.length === 1) { row = exact[0]; how = "payer"; }
+      else if (paidSame.length) { row = paidSame[0]; how = "payer"; }
       else {
+        const sumAll = r2(sameClient.reduce((s: number, p: any) => s + recvLeft(p), 0));
+        if (sameClient.length > 1 && Math.abs(sumAll - sms!.amount) <= 0.01) {
+          warnings.push(`Сумата е равна на сбора от ${sameClient.length} неплатени фактури на клиента — превод за няколко фактури се отбелязва от офиса.`);
+        }
         let cands = exact.length > 1 ? exact : sameClient;
         if (!cands.length) cands = positive.filter((p: any) => !p.paid && Math.abs(recvLeft(p) - sms!.amount) <= 0.01);
         cands = cands.slice().sort((x: any, y: any) => String(x.dueDate || "9999").localeCompare(String(y.dueDate || "9999"))).slice(0, 5);
