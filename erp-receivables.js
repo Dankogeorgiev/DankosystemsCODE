@@ -33,14 +33,103 @@ function recvDaysLeft(due) { if (!due) return null; const a = new Date(due + "T0
 function recvPaidPart(p) { return (p.payments || []).reduce((s, x) => s + recvNum(x.amount), 0); }
 function recvOutstanding(p) { return recvNum(p.amount) - recvPaidPart(p); }
 
+/* Регистърът се пише ЦЯЛ. Междувременно друг (Claude през MCP — плащане по
+   СМС, нова фактура — или друг компютър) може да е писал. Затова пазим
+   „основата“ (какво сме заредили) и при запис сливаме по ред:
+   непипнатите от нас редове взимат сървърната версия, нашите промени влизат,
+   а ако един и същ ред е пипнат и от двете страни — не записваме, а
+   презареждаме и казваме да се повтори. Записът е условен по updated_at. */
+let RECV_BASE = null;      // Map id → JSON на реда, както е зареден
+let RECV_BASE_AT = null;   // updated_at на заредения регистър
+// JSON с подредени ключове — базата (jsonb) връща ключовете в свой ред.
+function recvCanon(o) {
+  if (Array.isArray(o)) return "[" + o.map(recvCanon).join(",") + "]";
+  if (o && typeof o === "object") return "{" + Object.keys(o).sort().filter(k => o[k] !== undefined).map(k => JSON.stringify(k) + ":" + recvCanon(o[k])).join(",") + "}";
+  return JSON.stringify(o === undefined ? null : o);
+}
+function recvSnap(list, at) {
+  RECV_BASE = new Map();
+  (list || []).forEach(p => { if (p && p.id != null) RECV_BASE.set(String(p.id), recvCanon(p)); });
+  RECV_BASE_AT = at || null;
+}
 async function erpRecvLoad() {
-  try { const { data } = await sb.from("app_config").select("data").eq("id", "receivables").maybeSingle(); RECEIVABLES = (data && data.data && data.data.list) || []; }
-  catch (e) { RECEIVABLES = []; }
+  try {
+    const { data } = await sb.from("app_config").select("data,updated_at").eq("id", "receivables").maybeSingle();
+    RECEIVABLES = (data && data.data && data.data.list) || [];
+    recvSnap(RECEIVABLES, data && data.updated_at);
+  } catch (e) { RECEIVABLES = []; RECV_BASE = null; RECV_BASE_AT = null; }
+}
+// Сливане по ред (база / наши / сървърни). null = конфликт по един и същ ред.
+function recvMerge(local, server) {
+  const base = RECV_BASE || new Map();
+  const srv = new Map(), loc = new Map();
+  server.forEach(p => { if (p && p.id != null) srv.set(String(p.id), p); });
+  local.forEach(p => { if (p && p.id != null) loc.set(String(p.id), p); });
+  let maxId = 0;
+  [...server, ...local].forEach(p => { const n = Number(p && p.id) || 0; if (n > maxId) maxId = n; });
+  const out = [], used = new Set();
+  for (const L of local) {
+    if (!L || L.id == null) { out.push(L); continue; }
+    const k = String(L.id), B = base.get(k), S = srv.get(k), jL = recvCanon(L);
+    if (B === undefined) {                       // наш нов ред
+      if (S && recvCanon(S) !== jL) { out.push(S); used.add(k); L.id = ++maxId; }   // същото id е заето оттатък → ново
+      else if (S) used.add(k);
+      out.push(L); continue;
+    }
+    if (!S) { if (jL !== B) out.push(L); continue; }   // изтрит оттатък: пазим само ако ние сме го пипнали
+    used.add(k);
+    const jS = recvCanon(S);
+    if (jL === B || jL === jS) out.push(S);
+    else if (jS === B) out.push(L);
+    else return null;
+  }
+  for (const [k, S] of srv) {
+    if (used.has(k) || loc.has(k)) continue;
+    const B = base.get(k);
+    if (B === undefined) out.push(S);             // нов ред оттатък (напр. фактура/плащане от Claude)
+    else if (recvCanon(S) !== B) return null; // ние го изтрихме, а оттатък е променен
+  }
+  return out;
 }
 async function erpRecvSave() {
-  const { error } = await sb.from("app_config").upsert({ id: "receivables", data: { list: RECEIVABLES || [] }, updated_at: new Date().toISOString() });
-  if (error) { alert("Грешка при запис: " + error.message + (/row-level security|violates/i.test(error.message || "") ? "\n\nПусни app-config-rls-fix.sql в Supabase." : "")); return false; }
-  return true;
+  const errAlert = (msg) => alert("Грешка при запис: " + msg + (/row-level security|violates/i.test(msg || "") ? "\n\nПусни app-config-rls-fix.sql в Supabase." : ""));
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let cur = null;
+    try {
+      const r = await sb.from("app_config").select("data,updated_at").eq("id", "receivables").maybeSingle();
+      if (r.error) throw r.error;
+      cur = r.data;
+    } catch (e) { cur = undefined; }
+    const nowIso = new Date().toISOString();
+    // Няма ред / не можем да прочетем / няма основа → както досега.
+    if (cur === undefined || cur === null || !RECV_BASE) {
+      const { error } = await sb.from("app_config").upsert({ id: "receivables", data: { list: RECEIVABLES || [] }, updated_at: nowIso });
+      if (error) { errAlert(error.message); return false; }
+      recvSnap(RECEIVABLES, nowIso);
+      return true;
+    }
+    let list = RECEIVABLES || [];
+    if ((cur.updated_at || null) !== RECV_BASE_AT) {
+      const merged = recvMerge(list, (cur.data && cur.data.list) || []);
+      if (!merged) {
+        await erpRecvLoad();
+        alert("⚠ Вземанията са променени междувременно от другаде (напр. плащане, записано от Claude по СМС) точно по този ред.\nНищо не записах — презаредих данните. Повтори действието.");
+        if (typeof erpRenderReceivables === "function" && document.querySelector('.erp-tab.active[data-tab="receivables"]')) erpRenderReceivables();
+        return false;
+      }
+      list = merged;
+    }
+    let q = sb.from("app_config").update({ data: { ...(cur.data || {}), list }, updated_at: nowIso }).eq("id", "receivables");
+    q = cur.updated_at ? q.eq("updated_at", cur.updated_at) : q.is("updated_at", null);
+    const { data: wrote, error } = await q.select("updated_at");
+    if (error) { errAlert(error.message); return false; }
+    if (!wrote || !wrote.length) continue;       // някой писа между прочита и записа → наново
+    if (list !== RECEIVABLES) { RECEIVABLES.length = 0; list.forEach(p => RECEIVABLES.push(p)); }
+    recvSnap(RECEIVABLES, wrote[0].updated_at || nowIso);
+    return true;
+  }
+  alert("⚠ Вземанията се записват в момента и от другаде — опитай пак след малко.");
+  return false;
 }
 function recvNextId() { let m = 0; (RECEIVABLES || []).forEach(p => { const n = Number(p.id) || 0; if (n > m) m = n; }); return m + 1; }
 
@@ -321,7 +410,7 @@ async function erpRecvPartialDialog(id) {
   p.payments = Array.isArray(p.payments) ? p.payments : [];
   const listHtml = () => p.payments.length
     ? `<table class="report-table"><thead><tr><th>Дата</th><th class="num">Сума (EUR)</th><th></th></tr></thead><tbody>
-        ${p.payments.map((x, i) => `<tr><td>${recvFmt(x.date)}</td><td class="num">${recvMoney(x.amount)}</td><td><button class="btn btn-small btn-danger" data-rmp="${i}" title="Изтрий това плащане">✕</button></td></tr>`).join("")}
+        ${p.payments.map((x, i) => `<tr><td>${recvFmt(x.date)}${x.source === "sms" ? ` <span class="erp-muted" title="${escapeAttr("Записано от Claude по СМС от банката" + (x.ref ? " · " + x.ref : ""))}">📱 СМС</span>` : ""}</td><td class="num">${recvMoney(x.amount)}</td><td><button class="btn btn-small btn-danger" data-rmp="${i}" title="Изтрий това плащане">✕</button></td></tr>`).join("")}
       </tbody></table>`
     : `<p class="erp-muted">Още няма вписани плащания.</p>`;
   const { wrap, close } = erpDialog(`

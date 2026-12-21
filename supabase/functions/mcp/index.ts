@@ -125,7 +125,7 @@ const puTotals = (o: any) => {
 };
 
 /* ---------- Инструментите (само четене) ---------- */
-type Tool = { name: string; description: string; inputSchema: any; sensitive?: boolean; run: (a: any) => Promise<any> };
+type Tool = { name: string; description: string; inputSchema: any; sensitive?: boolean; run: (a: any, ctx?: { writeOn: boolean }) => Promise<any> };
 
 const TOOLS: Tool[] = [
   {
@@ -1789,11 +1789,286 @@ const WRITE_TOOLS: Tool[] = [
     },
   },
 ];
-const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft"]);
+
+/* ====================================================================
+   ПЛАЩАНИЯ ПО СМС ОТ БАНКАТА (задание 2)
+   match_bank_payment (четене, за всеки ключ) разпознава СМС от ОББ за
+   входящ превод и намира реда във Вземания (app_config receivables).
+   record_payment (запис, САМО с MCP_WRITE_KEY) добавя плащането в
+   payments[] след „Да“ от Данко. Кодът за потвърждение е подписан от
+   сървъра (HMAC с MCP_WRITE_KEY) и е вързан за реда, сумата, датата и
+   съдържанието на реда в момента на съпоставката — ако офисът пипне реда
+   междувременно, записът отказва (conflict). Записът е условен по
+   updated_at на регистъра, за да не затрие едновременна промяна от офиса.
+   ==================================================================== */
+type SmsParsed = { bank: string; direction: string; amount: number; currency: string; payer: string; invoiceNo: string | null; date: string; time: string };
+
+const pad2 = (x: any) => String(x).padStart(2, "0");
+// „9496.80“, „9 496,80“, „1.234,56“, „1,234.56“ → число; „1.500“ = хиляда и петстотин.
+function smsAmount(raw: string): number | null {
+  let t = String(raw || "").replace(/[\s\u00a0]/g, "");
+  if (!/^\d[\d.,]*$/.test(t)) return null;
+  const lastDot = t.lastIndexOf("."), lastCom = t.lastIndexOf(",");
+  if (lastDot >= 0 && lastCom >= 0) {
+    const dec = lastDot > lastCom ? "." : ",";
+    t = t.split(dec === "." ? "," : ".").join("").replace(dec, ".");
+  } else if (lastDot >= 0 || lastCom >= 0) {
+    const parts = t.split(lastDot >= 0 ? "." : ",");
+    t = (parts.length > 2 || parts[parts.length - 1].length === 3) ? parts.join("") : parts.join(".");
+  }
+  const n = Number(t);
+  return isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+function parseBankSms(text: string): { p?: SmsParsed; err?: any } {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  if (!/^UBB\s*:/i.test(s) || !/Poluchen e prevod/i.test(s)) {
+    return { err: errOut("unsupported_message", "Това не е СМС от ОББ за входящ превод — разпознавам само „UBB: Poluchen e prevod …“. Изходящи преводи, други банки и превод за няколко фактури се отбелязват от офиса.") };
+  }
+  const am = s.match(/Poluchen e prevod za\s*(\d[\d\s.,]*?)\s*([A-Z]{3})\b/i);
+  const amount = am ? smsAmount(am[1]) : null;
+  const dm = s.match(/\bna\s+(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::\d{2})?)?/i);
+  const okDate = dm && Number(dm[2]) >= 1 && Number(dm[2]) <= 12 && Number(dm[1]) >= 1 && Number(dm[1]) <= 31;
+  if (!am || amount == null || !(amount > 0) || !okDate) {
+    return { err: errOut("parse_failed", "Не разчетох " + (!am || amount == null || !(amount > 0) ? "сумата" : "датата") + " на превода в СМС-а. Провери текста или отбележи плащането от офиса.") };
+  }
+  const after = s.slice((am.index || 0) + am[0].length);
+  const om = after.match(/\bot\s+(.+?)(?:,|\s+na\s+\d{1,2}\.\d{1,2}\.\d{4})/i);
+  // Без наличността и номера на сметката — там може да има 10 цифри подред.
+  const clean = s.replace(/Razpolagaema suma.*$/i, "").replace(/\bpo\s+[A-Z]{2}\d{2}\S*/gi, "");
+  const im = clean.match(/(?:FAKTURA|FAKT|F-RA|INV(?:OICE)?)\s*[.:#№-]*\s*(?:N[O0]\.?\s*)?(\d{10})(?!\d)/i) || clean.match(/(?<![\d.,])([12]\d{9})(?![\d.,]\d)/);
+  return { p: {
+    bank: "UBB", direction: "in", amount, currency: am[2].toUpperCase(),
+    payer: om ? om[1].trim() : "", invoiceNo: im ? im[1] : null,
+    date: `${dm![3]}-${pad2(dm![2])}-${pad2(dm![1])}`, time: dm![4] ? `${pad2(dm![4])}:${dm![5]}` : "",
+  } };
+}
+// За дневника: без наличността по сметката и без номера на сметката.
+function smsForLog(text: string): string {
+  return String(text || "").replace(/\s*Razpolagaema suma[\s\S]*$/i, " [наличността е скрита]")
+    .replace(/\b[A-Z]{2}\d{2}[A-Za-z0-9*]{4,30}\b/g, "[сметка]");
+}
+// Транслитерация по Закона (обтекаемата система) + махане на правните форми.
+const BG_TR: Record<string, string> = { А: "A", Б: "B", В: "V", Г: "G", Д: "D", Е: "E", Ж: "ZH", З: "Z", И: "I", Й: "Y", К: "K", Л: "L", М: "M", Н: "N", О: "O", П: "P", Р: "R", С: "S", Т: "T", У: "U", Ф: "F", Х: "H", Ц: "TS", Ч: "CH", Ш: "SH", Щ: "SHT", Ъ: "A", Ь: "Y", Ю: "YU", Я: "YA" };
+function translitBg(s: string): string {
+  const u = String(s || "").toUpperCase().replace(/ИЯ(?=$|[^А-ЯЁA-Z0-9])/g, "IA");
+  return [...u].map((c) => BG_TR[c] ?? c).join("");
+}
+const LEGAL_FORMS = new Set(["EOOD", "OOD", "ET", "AD", "EAD", "SD", "KD", "KDA", "SRL", "GMBH", "LTD", "LLC", "SPA", "SAS", "SARL", "BV", "NV", "AG", "KG", "OY", "AB", "AS", "DOO", "SRO", "SA", "INC", "CORP", "CO", "SP", "Z", "OO", "ZOO"]);
+function payerKey(s: string): string {
+  return translitBg(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[.'’`´]/g, "").replace(/[^A-Z0-9]+/g, " ").trim()
+    .split(" ").filter((w) => w && !LEGAL_FORMS.has(w)).join("");
+}
+function payerMatches(payer: string, client: string): boolean {
+  const a = payerKey(payer), b = payerKey(client);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  // Банката понякога реже дългите имена.
+  return Math.min(a.length, b.length) >= 6 && (a.startsWith(b) || b.startsWith(a));
+}
+const recvPaidSoFar = (p: any) => r2((Array.isArray(p.payments) ? p.payments : []).reduce((s: number, x: any) => s + num(x.amount), 0));
+const recvLeft = (p: any) => r2(num(p.amount) - recvPaidSoFar(p));
+function payResult(left: number, pay: number): "full" | "partial" | "overpaid" {
+  const d = r2(pay - left);
+  return Math.abs(d) <= 0.01 ? "full" : d < 0 ? "partial" : "overpaid";
+}
+async function recvRead(): Promise<{ data: any; list: any[]; updatedAt: string | null }> {
+  const rows = await dbFetch("app_config?id=eq.receivables&select=data,updated_at");
+  const data = (rows[0] && rows[0].data) || {};
+  return { data, list: Array.isArray(data.list) ? data.list : [], updatedAt: rows[0] ? rows[0].updated_at || null : null };
+}
+async function hmacHex(key: string, msg: string): Promise<string> {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(msg));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+const b64u = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64u = (s: string) => atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
+async function payTokenMake(pl: any): Promise<string | null> {
+  const key = ENV("MCP_WRITE_KEY");
+  if (!key) return null;
+  const body = b64u(JSON.stringify({ k: "pay", ...pl }));
+  return body + "." + await hmacHex(key, "pay|" + body);
+}
+async function payTokenCheck(token: string): Promise<{ pl?: any; err?: any }> {
+  const key = ENV("MCP_WRITE_KEY");
+  const [body, sig] = String(token || "").split(".");
+  if (!key || !body || !sig) return { err: errOut("token_invalid", "Липсва или е грешен кодът за потвърждение — първо match_bank_payment.") };
+  if (!tokenEq(await hmacHex(key, "pay|" + body), sig)) return { err: errOut("token_invalid", "Грешен код за потвърждение — първо match_bank_payment.") };
+  let pl: any = null;
+  try { pl = JSON.parse(unb64u(body)); } catch { /* долу */ }
+  if (!pl || pl.k !== "pay") return { err: errOut("token_invalid", "Грешен код за потвърждение.") };
+  if (Date.now() > Number(pl.e || 0)) return { err: errOut("token_expired", "Кодът за потвърждение е изтекъл (важи 30 минути) — пусни match_bank_payment отново.") };
+  return { pl };
+}
+async function paySettings(): Promise<{ autoConfirmFullPayments: boolean }> {
+  try { const d = await cfg("mcp_write_settings"); return { autoConfirmFullPayments: !!(d && d.autoConfirmFullPayments === true) }; }
+  catch (_e) { return { autoConfirmFullPayments: false }; }
+}
+const recvBrief = (p: any) => ({
+  receivableId: p.id, invoiceNo: p.invoiceNo || null, client: p.client || "", docType: p.docType || "Фактура",
+  docDate: p.docDate || null, dueDate: p.dueDate || null, amount: r2(num(p.amount)), paidSoFar: recvPaidSoFar(p), left: recvLeft(p),
+});
+
+const MATCH_TOOL: Tool = {
+  name: "match_bank_payment",
+  description: "ВЗЕМАНИЯ — ПЛАЩАНЕ ПО СМС: подаваш суровия текст на СМС от ОББ за входящ превод („UBB: Poluchen e prevod …“). Разпознава сума, наредител, № фактура и дата и намира фактурата във Вземания: result full / partial / overpaid / already_paid, или грешка not_found с до 5 кандидата. НИЩО НЕ ЗАПИСВА. Покажи на Данко фактура, клиент, сума и остатък и чакай „Да“; после record_payment с полетата от recordWith (само с ключа за запис). Ако Данко избере кандидат — пусни пак с receivableId.",
+  inputSchema: { type: "object", required: ["text"], properties: {
+    text: { type: "string", description: "Суровият текст на СМС-а от банката" },
+    receivableId: { type: "number", description: "По избор: id на реда, избран от Данко измежду кандидатите" },
+  } },
+  run: async (a, ctx) => {
+    const logIn = { text: smsForLog(a.text), receivableId: a.receivableId ?? null };
+    const fail = async (r: any) => { await mcpAudit("match_bank_payment", logIn, r, null, null, false); return r; };
+    const { p: sms, err } = parseBankSms(a.text);
+    if (err) return fail(err);
+    const parsed = { bank: sms!.bank, direction: sms!.direction, amount: sms!.amount, currency: sms!.currency, payer: sms!.payer, invoiceNo: sms!.invoiceNo, date: sms!.date };
+    const { list } = await recvRead();
+    const positive = list.filter((p: any) => num(p.amount) > 0);
+    const warnings: string[] = [];
+    let row: any = null;
+    let how = "";
+    if (a.receivableId != null && a.receivableId !== "") {
+      row = list.find((p: any) => Number(p.id) === Number(a.receivableId)) || null;
+      if (!row) return fail(errOut("not_found", `Няма ред с id ${a.receivableId} във Вземания.`));
+      how = "chosen";
+    } else if (sms!.invoiceNo) {
+      const rows = positive.filter((p: any) => String(p.invoiceNo || "").trim() === sms!.invoiceNo);
+      row = rows.find((p: any) => !p.paid) || rows[0] || null;
+      if (row) how = "invoiceNo";
+      else warnings.push(`Фактура ${sms!.invoiceNo} от СМС-а я няма във Вземания — търсих по наредител и сума.`);
+    }
+    if (!row) {
+      const sameClient = positive.filter((p: any) => !p.paid && payerMatches(sms!.payer, p.client));
+      const exact = sameClient.filter((p: any) => Math.abs(recvLeft(p) - sms!.amount) <= 0.01);
+      if (exact.length === 1) { row = exact[0]; how = "payer"; }
+      else {
+        let cands = exact.length > 1 ? exact : sameClient;
+        if (!cands.length) cands = positive.filter((p: any) => !p.paid && Math.abs(recvLeft(p) - sms!.amount) <= 0.01);
+        cands = cands.slice().sort((x: any, y: any) => String(x.dueDate || "9999").localeCompare(String(y.dueDate || "9999"))).slice(0, 5);
+        const r = { ...errOut("not_found", exact.length > 1
+          ? `Има ${exact.length} неплатени фактури на този клиент с остатък ${moneyFmt(sms!.amount)} € — нека Данко избере.`
+          : "Не намерих фактурата във Вземания — ето кандидатите; нека Данко избере (после пак match_bank_payment с receivableId)."),
+          parsed, candidates: cands.map(recvBrief), warnings };
+        return fail(r);
+      }
+    }
+    const rowCur = String(row.currency || "EUR").toUpperCase();
+    if (rowCur !== sms!.currency) {
+      return fail({ ...errOut("currency_mismatch", `Преводът е в ${sms!.currency}, а фактурата ${row.invoiceNo || ""} е в ${rowCur} — отбележи го от офиса.`), parsed, match: recvBrief(row) });
+    }
+    if (sms!.currency !== "EUR") warnings.push(`Преводът е в ${sms!.currency}, не в EUR.`);
+    if (num(row.amount) <= 0) return fail({ ...errOut("not_found", "Избраният ред е кредитно известие (сума с минус) — по него не се записва плащане."), parsed });
+    const checks: string[] = [];
+    const payerOk = payerMatches(sms!.payer, row.client);
+    if (how === "invoiceNo") checks.push("номерът на фактурата от СМС-а съвпада");
+    if (how === "payer") warnings.push("В СМС-а няма (намерен) № фактура — съпоставено по наредител и точна сума.");
+    if (payerOk) checks.push("наредителят съвпада с клиента");
+    else warnings.push(`Наредителят „${sms!.payer || "?"}“ не съвпада с клиента „${row.client || "?"}“ — може да плаща фирма-майка или факторинг. Питай Данко.`);
+    const paidSoFar = recvPaidSoFar(row), leftBefore = recvLeft(row);
+    const match: any = { receivableId: row.id, invoiceNo: row.invoiceNo || null, client: row.client || "", docType: row.docType || "Фактура",
+      dueDate: row.dueDate || null, amount: r2(num(row.amount)), paidSoFar, leftBefore };
+    if (row.paid) {
+      const r = { parsed, match: { ...match, result: "already_paid", paidDate: row.paidDate || null }, checks,
+        warnings: [...warnings, `Фактурата вече е отбелязана като платена${row.paidDate ? " на " + fmtDMY(row.paidDate) : ""} — нищо не записвам; питай Данко.`] };
+      await mcpAudit("match_bank_payment", logIn, r, null, row.invoiceNo || null, true);
+      return r;
+    }
+    const result = payResult(leftBefore, sms!.amount);
+    match.leftAfter = result === "overpaid" ? 0 : r2(leftBefore - sms!.amount);
+    match.result = result;
+    if (result === "full") checks.unshift("сумата съвпада с остатъка");
+    if (result === "partial") checks.unshift(`частично плащане — остават ${moneyFmt(match.leftAfter)} €`);
+    if (result === "overpaid") { match.overpaid = r2(sms!.amount - leftBefore); warnings.push(`Надплатени ${moneyFmt(match.overpaid)} € — фактурата става платена, надплатеното не се разпределя.`); }
+    const ref = `UBB ${fmtDMY(sms!.date)}${sms!.time ? " " + sms!.time : ""}`;
+    const expMs = Date.now() + 30 * 60 * 1000;
+    // Код за запис само за ключа за запис — с ключовете за четене match е справка.
+    const confirmToken = !(ctx && ctx.writeOn) ? null : await payTokenMake({ r: row.id, a: sms!.amount, d: sms!.date, c: sms!.currency, h: await sha256hex(JSON.stringify(row)), e: expMs });
+    const out: any = { parsed, match, checks, warnings };
+    if (confirmToken) {
+      out.confirmToken = confirmToken;
+      out.confirmExpiresAt = new Date(expMs).toISOString();
+      out.recordWith = { receivableId: row.id, amount: sms!.amount, date: sms!.date, source: "sms", ref, confirmToken };
+      const st = await paySettings();
+      out.autoConfirm = st.autoConfirmFullPayments && result === "full" && how === "invoiceNo" && payerOk && warnings.length === 0;
+      out.nextStep = out.autoConfirm
+        ? "Автоматичен режим: запиши веднага с record_payment и само докладвай на Данко."
+        : "Покажи на Данко фактура, клиент, сума и остатък и запиши с record_payment САМО след неговото „Да“.";
+    } else {
+      out.nextStep = "Този ключ е само за четене — плащането се отбелязва от офиса (или с ключа за запис).";
+    }
+    await mcpAudit("match_bank_payment", logIn, { parsed, match, checks, warnings, autoConfirm: !!out.autoConfirm }, null, row.invoiceNo || null, true);
+    return out;
+  },
+};
+TOOLS.push(MATCH_TOOL);
+
+WRITE_TOOLS.push({
+  name: "record_payment",
+  description: "ЗАПИС: отбелязва плащане по фактура във Вземания — САМО след „Да“ от Данко (или при autoConfirm от match_bank_payment). Подавай полетата от recordWith на match_bank_payment. Добавя {date, amount, source, ref} в плащанията на реда; при покрита сума фактурата става платена. Отказва повторен запис на същото плащане и промяна на реда от офиса междувременно (conflict).",
+  inputSchema: { type: "object", required: ["receivableId", "amount", "date", "confirmToken"], properties: {
+    receivableId: { type: "number", description: "id на реда във Вземания (от match_bank_payment)" },
+    amount: { type: "number", description: "Сумата на превода" },
+    date: { type: "string", description: "Дата на плащането ГГГГ-ММ-ДД" },
+    confirmToken: { type: "string", description: "Кодът от match_bank_payment (важи 30 минути)" },
+    source: { type: "string", description: "Източник, по подразбиране „sms“" },
+    ref: { type: "string", description: "Препратка, напр. „UBB 21.12.2026 11:00“" },
+  } },
+  run: async (a) => {
+    const amt = r2(num(a.amount));
+    const date = String(a.date || "").trim();
+    const source = String(a.source || "sms").slice(0, 20);
+    const ref = String(a.ref || "").slice(0, 80);
+    const logIn = { receivableId: a.receivableId, amount: amt, date, source, ref };
+    const fail = async (r: any, no: any = null) => { await mcpAudit("record_payment", logIn, r, null, no, false); return r; };
+    const tk = await payTokenCheck(String(a.confirmToken || ""));
+    if (tk.err) return fail(tk.err);
+    const pl = tk.pl;
+    if (Number(pl.r) !== Number(a.receivableId) || Math.abs(Number(pl.a) - amt) > 0.004 || pl.d !== date) {
+      return fail(errOut("token_invalid", "Кодът за потвърждение е за друго плащане (ред, сума или дата се различават) — пусни match_bank_payment отново."));
+    }
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const { data, list, updatedAt } = await recvRead();
+      const idx = list.findIndex((p: any) => Number(p.id) === Number(a.receivableId));
+      if (idx < 0) return fail(errOut("not_found", `Редът ${a.receivableId} вече го няма във Вземания.`));
+      const row = list[idx];
+      const pays = Array.isArray(row.payments) ? row.payments : [];
+      if (pays.some((x: any) => String(x.date || "") === date && Math.abs(num(x.amount) - amt) < 0.005)) {
+        return fail(errOut("duplicate_payment", `Това плащане (${moneyFmt(amt)} € на ${fmtDMY(date)}) вече е записано по фактура ${row.invoiceNo || ""}.`), row.invoiceNo);
+      }
+      if (row.paid) return fail(errOut("already_paid", `Фактура ${row.invoiceNo || ""} вече е отбелязана като платена — нищо не записах.`), row.invoiceNo);
+      if (String(row.currency || "EUR").toUpperCase() !== String(pl.c || "EUR")) {
+        return fail(errOut("currency_mismatch", "Валутата на превода е различна от тази на фактурата."), row.invoiceNo);
+      }
+      if (await sha256hex(JSON.stringify(row)) !== pl.h) {
+        return fail(errOut("conflict", "Редът във Вземания е променен след проверката (вероятно от офиса) — нищо не записах. Пусни match_bank_payment отново и питай Данко."), row.invoiceNo);
+      }
+      const newPays = [...pays, { date, amount: amt, source, ref }];
+      const paidTotal = r2(newPays.reduce((s: number, x: any) => s + num(x.amount), 0));
+      const full = paidTotal >= num(row.amount) - 0.01;
+      const newRow = { ...row, payments: newPays, ...(full ? { paid: true, paidDate: date } : {}) };
+      const newList = list.slice();
+      newList[idx] = newRow;
+      const nowIso = new Date().toISOString();
+      const cond = updatedAt ? `updated_at=eq.${encodeURIComponent(updatedAt)}` : "updated_at=is.null";
+      const wrote = await dbWrite("PATCH", `app_config?id=eq.receivables&${cond}`, { data: { ...data, list: newList }, updated_at: nowIso });
+      if (!wrote.length) continue;   // някой писа междувременно — чета наново и проверявам реда
+      const left = r2(num(row.amount) - paidTotal);
+      const unpaidCount = newList.filter((p: any) => !p.paid && (p.docType || "Фактура") !== "Стокова" && recvLeft(p) > 0.005).length;
+      const result: any = { ok: true, receivableId: row.id, invoiceNo: row.invoiceNo || null, client: row.client || "",
+        paid: !!newRow.paid, paidDate: newRow.paid ? (newRow.paidDate || date) : null, paidTotal, left: Math.max(0, left), unpaidCount };
+      if (left < -0.01) result.overpaid = r2(-left);
+      await mcpAudit("record_payment", logIn, result, null, row.invoiceNo || null, true);
+      return result;
+    }
+    return fail(errOut("conflict", "Вземанията се записват в момента и от другаде — нищо не записах. Опитай пак след малко."));
+  },
+});
+const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment"]);
 
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.5.0" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.6.0" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }
@@ -1831,7 +2106,7 @@ async function handleRpc(msg: any, access: Access): Promise<any | null> {
       serverInfo: SERVER_INFO,
       instructions: "Справки от ERP-то на Данко Системс (металообработка, Пловдив). Суми: EUR без ДДС, освен където е казано друго. Отговаряй на български."
         + (writeOn
-          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“."
+          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true)."
           : " Само четене — никакъв запис."),
     });
   }
@@ -1857,7 +2132,7 @@ async function handleRpc(msg: any, access: Access): Promise<any | null> {
       return rpcResult(id, { content: [{ type: "text", text: "Този ключ няма достъп до тази справка." }], isError: true });
     }
     try {
-      const res = await tool.run((params && params.arguments) || {});
+      const res = await tool.run((params && params.arguments) || {}, { writeOn });
       const isErr = !!(res && (res as any).error);
       return rpcResult(id, { content: [{ type: "text", text: JSON.stringify(res) }], isError: isErr });
     } catch (e: any) {
