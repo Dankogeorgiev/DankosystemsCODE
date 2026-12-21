@@ -1341,7 +1341,7 @@ async function storagePdfUrl(docId: any, o: any, pdf: Uint8Array): Promise<{ pdf
 }
 
 /* ---------- Имейл (Brevo — същият подател като Системата) ---------- */
-async function brevoSendDoc(to: string[], cc: string[], subject: string, textBody: string, att: { name: string; content: string } | null): Promise<void> {
+async function brevoSendDoc(to: string[], cc: string[], subject: string, textBody: string, att: { name: string; content: string } | null, replyTo?: string): Promise<void> {
   const apiKey = ENV("BREVO_API_KEY").trim();
   const fromEmail = ENV("FROM_EMAIL").trim();
   const fromName = (ENV("FROM_NAME") || "Данко Системс").trim();
@@ -1353,6 +1353,7 @@ async function brevoSendDoc(to: string[], cc: string[], subject: string, textBod
   };
   if (cc.length) body.cc = cc.map((e) => ({ email: e }));
   if (att) body.attachment = [att];
+  if (replyTo) body.replyTo = { email: replyTo };
   const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
     headers: { "api-key": apiKey, "content-type": "application/json", accept: "application/json" },
@@ -2243,11 +2244,707 @@ WRITE_TOOLS.push({
     return fail(errOut("conflict", "Вземанията се записват в момента и от другаде — нищо не записах. Опитай пак след малко."));
   },
 });
-const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment"]);
+/* ================================================================
+   ПОРЪЧКА НА МАТЕРИАЛИ ПРЕЗ CLAUDE (задание 3, 21.12.2026)
+   suggest_material_supplier (четене) → create_purchase_order_draft (запис,
+   чернова + код) → „Поръчай“ от Данко → send_purchase_order (имейл до
+   доставчика с копие до офиса; САМО след успешен имейл — ред в
+   app_config mat_requests със status „поръчано“). purchase_orders_list —
+   четене на регистъра. Черновите стоят в app_config mat_po_drafts
+   (не се виждат в екрана на заявките). Автоматичен режим НЯМА.
+   ================================================================ */
+const PO_DAY = 86400000;
+const PO_OFFICE_DEFAULT = "office@dankosystems.com";
+const PO_SUBJECT = "Заявка за доставка на материали — Данко Системс";
+const PO_SENT_BY = "Claude (по нареждане на Данко)";
+// Свързани фирми: покупките от „ляво“ се броят към „дясно“ и поръчката
+// отива там (Метал Дизайн С = търговията на дребно на Стийлимпекс).
+const PO_LINKS_DEFAULT: Record<string, string> = { "Метал Дизайн С ООД": "Стийлимпекс ООД" };
+// Преименувани фирми (огледало на SUPP_SEED_ALIASES в erp-supplier-profiles.js).
+const PO_SEED_ALIASES: Record<string, string> = { "Тисенкруп Матириалс България ООД": "ТК Акселис Матириалс България ООД" };
+const PO_BLOCK_RX = /нищо\s+н[аеи]\s+вземаме|вече\s+няма\s+да\s+вземаме|не\s+вземаме\s+(вече|нищо)|да\s+не\s+се\s+поръчва/i;
+const PO_EMAIL_RX = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+
+async function poSettings(): Promise<{ maxOrderEur: number; officeCc: string; replyTo: string; testRecipient: string; links: Record<string, string> }> {
+  let d: any = null;
+  try { d = await cfg("mcp_write_settings"); } catch (_e) { /* по подразбиране */ }
+  d = d || {};
+  const mail = (x: any) => (typeof x === "string" && PO_EMAIL_RX.test(x.trim()) ? x.trim() : "");
+  return {
+    maxOrderEur: Number(d.maxOrderEur) > 0 ? Number(d.maxOrderEur) : 15000,
+    officeCc: d.purchaseOfficeCc === "" ? "" : (mail(d.purchaseOfficeCc) || PO_OFFICE_DEFAULT),
+    replyTo: mail(d.purchaseReplyTo) || mail(d.purchaseOfficeCc) || PO_OFFICE_DEFAULT,
+    testRecipient: mail(d.testRecipientOverride),
+    links: { ...PO_LINKS_DEFAULT, ...(d.purchaseSupplierLinks && typeof d.purchaseSupplierLinks === "object" ? d.purchaseSupplierLinks : {}) },
+  };
+}
+
+/* ---------- Доставчик: един ключ за всички изписвания ---------- */
+function poRawKey(name: string): string {
+  let k = String(name || "").toLowerCase().replace(/ё/g, "е").replace(/[^0-9a-zа-я]+/g, "");
+  k = k.replace(/матириалс/g, "материалс");
+  k = k.replace(/(gmbhcokg|gmbh|eood|ood|ltd|srl|еоод|оод|еад|ад|ет|сд|кд)$/, "");
+  return k;
+}
+function poMakeKeyer(profileAliases: Record<string, string>, links: Record<string, string>) {
+  const alias = new Map<string, string>();
+  Object.entries(PO_SEED_ALIASES).forEach(([a, b]) => alias.set(poRawKey(a), poRawKey(b)));
+  Object.entries(profileAliases || {}).forEach(([a, b]) => { const ka = poRawKey(a), kb = poRawKey(String(b)); if (ka && kb && ka !== kb) alias.set(ka, kb); });
+  const link = new Map<string, string>();
+  Object.entries(links || {}).forEach(([a, b]) => { const ka = poRawKey(a), kb = poRawKey(String(b)); if (ka && kb && ka !== kb) link.set(ka, kb); });
+  const own = (name: string) => { const k = poRawKey(name); return alias.get(k) || k; };
+  return {
+    own,                                                     // фирмата сама по себе си
+    group: (name: string) => { const k = own(name); return link.get(k) || k; },   // към кого отива поръчката
+    linked: (name: string) => link.has(own(name)),
+  };
+}
+
+/* ---------- Материал: нормализиране на текста ---------- */
+const PO_NUMWORDS: Record<string, string> = { "единица": "1", "двойка": "2", "тройка": "3", "четворка": "4", "петица": "5", "шестица": "6", "осмица": "8", "десетка": "10" };
+const PO_STOP = new Set(["x", "мм", "mm", "м", "кг", "бр", "т", "тона", "тон", "и", "от", "за", "на", "с", "по", "до", "лв", "eur", "евро", "трябват", "трябва", "ни", "нужни", "още", "около"]);
+function poNorm(s: string): string {
+  let t = " " + String(s || "").toLowerCase().replace(/ё/g, "е") + " ";
+  t = t.replace(/(\d),(\d)/g, "$1.$2");
+  t = t.replace(/(\d)\s*[xх×*]\s*(?=\d)/g, "$1 x ");
+  t = t.replace(/(^|[\s(])(ф|ø|⌀|Ø)\s*(?=\d)/g, "$1 ф ");
+  t = t.replace(/[øØ⌀]/g, " ф ");
+  t = t.replace(/(\d)(мм|mm|кг|бр|м|т)(?![а-яa-z])/g, "$1 $2");          // „2мм“ → „2 мм“
+  t = t.replace(/(^|[^а-яa-z])(гв|св|ф|inox|al|цинк|байц)(?=\d)/g, "$1$2 ");   // „гв2“ → „гв 2“
+  for (const [w, n] of Object.entries(PO_NUMWORDS)) t = t.replace(new RegExp("(^|[^а-я])" + w + "(?=[^а-я]|$)", "g"), "$1 " + n + " ");
+  const syn: [RegExp, string][] = [
+    [/студено\s*валцуван[аио]?|студеновалцуван[аио]?|студен[аио]?/g, " св "],
+    [/горещо\s*валцуван[аио]?|горещовалцуван[аио]?|горещ[аио]?/g, " гв "],
+    [/поцинкован[аио]?|цинкова|цинк[ао]?/g, " цинк "],
+    [/неръждаем[аио]?|неръждавейк[аи]|инокс|нерж\.?/g, " inox "],
+    [/алуминиев[аио]?|алуминий/g, " al "],
+    [/щрипс|ленти|лента/g, " лента "],
+    [/ламарини|ламарина|листове|листа|лист/g, " ламарина "],
+    [/тръби|тръба|профилн[аи]/g, " тръба "],
+    [/кръгли|кръгла/g, " кръгла "],
+    [/винкели|винкел|ъглов[аи]?/g, " винкел "],
+    [/шини|шина/g, " шина "],
+    [/автоматн[аио]|калибрирован[аио]?|калиброван[аио]?/g, " автоматно "],
+  ];
+  for (const [rx, rep] of syn) t = t.replace(rx, rep);
+  return t;
+}
+function poTokens(s: string): { nums: number[]; words: string[] } {
+  const nums: number[] = [], words: string[] = [];
+  poNorm(s).split(/[^0-9a-zа-я.]+/).forEach((tk) => {
+    const w = tk.replace(/^\.+|\.+$/g, "");
+    if (!w) return;
+    if (/^\d+(\.\d+)?$/.test(w)) nums.push(parseFloat(w));
+    else if (!PO_STOP.has(w) && !/^\d/.test(w)) words.push(w);
+  });
+  return { nums, words };
+}
+function poMatTokens(m: any): { nums: number[]; words: Set<string> } {
+  const t = poTokens(m.name || "");
+  const g = String(m.group_name || "").toLowerCase();
+  const words = new Set(t.words);
+  if (/ламарина/.test(g)) words.add("ламарина");
+  if (/тръби кръгли/.test(g)) { words.add("тръба"); words.add("кръгла"); }
+  if (/профили|тръби/.test(g) && !/кръгли/.test(g)) words.add("тръба");
+  if (/лента/.test(g)) words.add("лента");
+  if (/автоматно|кръгове/.test(g)) { words.add("автоматно"); words.add("ф"); words.add("кръгла"); }
+  if (/винкел/.test(g)) words.add("винкел");
+  if (/шина/.test(g)) words.add("шина");
+  return { nums: t.nums, words };
+}
+const poNumsEq = (a: number[], b: number[]) => a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < 1e-9);
+const poCanonName = (s: string) => { const t = poTokens(s); return t.words.join(" ") + "|" + t.nums.join(" "); };
+// Формат на листа в текста („1250×2500“) — вади се отделно, не е част от материала.
+function poSplitFormat(text: string): { text: string; format: string } {
+  const m = String(text || "").match(/(?:^|[\s(,])((?:1000|1250|1500|2000)\s*[xх×*]\s*(?:2000|2500|3000|4000|6000))(?=$|[\s),.])/i);
+  if (!m) return { text, format: "" };
+  const f = m[1].replace(/\s*[xх×*]\s*/i, "×");
+  return { text: String(text).replace(m[1], " "), format: f };
+}
+
+type PoBuy = { own: string; grp: string; name: string; date: string; qty: number; price: number; corrected: boolean; excluded?: boolean; dev?: number };
+
+/* Всичко нужно за предложението — чете се веднъж на извикване. */
+async function poLoad(today: string) {
+  const s = await poSettings();
+  const from = addDays(today, -180);
+  const [materials, purRows, profilesCfg, descCfg, reqCfg, aliasCfg] = await Promise.all([
+    dbFetch("materials?select=id,code,name,group_name,unit,avg_cost"),
+    dbFetch(`purchases?select=id,data&data->>date=gte.${from}`),
+    cfg("supplier_profiles").catch(() => null),
+    cfg("mat_supplier_desc").catch(() => null),
+    cfg("mat_requests").catch(() => null),
+    cfg("material_aliases").catch(() => null),
+  ]);
+  const profiles = (profilesCfg && profilesCfg.byKey) || {};
+  const keyer = poMakeKeyer((profilesCfg && profilesCfg.aliases) || {}, s.links);
+  // Блокирани по бележките на Данко (mat_supplier_desc).
+  const blocked = new Map<string, string>();
+  Object.values((descCfg && descCfg.byKey) || {}).forEach((d: any) => {
+    if (d && d.name && PO_BLOCK_RX.test(String(d.text || ""))) blocked.set(keyer.own(d.name), String(d.text || "").slice(0, 120));
+  });
+  const requests: any[] = (reqCfg && Array.isArray(reqCfg.list)) ? reqCfg.list : [];
+  const byCode = new Map<string, any>(), byId = new Map<number, any>(), byCanon = new Map<string, any>();
+  materials.forEach((m: any) => {
+    if (m.code) byCode.set(String(m.code), m);
+    byId.set(Number(m.id), m);
+    const c = poCanonName(m.name || "");
+    if (!byCanon.has(c)) byCanon.set(c, m);
+  });
+  // Покупките по материал (кредитни и нулеви — вън; €/т при „кг“ → €/кг).
+  const buys = new Map<string, PoBuy[]>();
+  purRows.forEach((r: any) => {
+    const d = r.data || {};
+    if (d.docType === "credit") return;
+    const date = String(d.date || "").slice(0, 10);
+    if (!date) return;
+    const sup = String(d.supplierName || "").trim();
+    if (!sup) return;
+    (d.lines || []).forEach((l: any) => {
+      let qty = num(l.qty), price = num(l.unitPrice);
+      if (!(qty > 0) || !(price > 0)) return;
+      const m = (l.code && byCode.get(String(l.code))) || (l.materialId && byId.get(Number(l.materialId))) || byCanon.get(poCanonName(l.name || l.article || ""));
+      if (!m) return;
+      let corrected = false;
+      if (/^кг/i.test(String(l.unit || m.unit || "")) && price > 20) { price = price / 1000; qty = qty * 1000; corrected = true; }
+      const arr = buys.get(String(m.code)) || [];
+      arr.push({ own: keyer.own(sup), grp: keyer.group(sup), name: sup, date, qty, price, corrected });
+      buys.set(String(m.code), arr);
+    });
+  });
+  // Псевдоними от разчетените фактури (описание на доставчика → наш код).
+  const aliasCanon = new Map<string, string>();
+  Object.values((aliasCfg && aliasCfg.byClient) || {}).forEach((b: any) => {
+    Object.entries(b || {}).forEach(([desc, v]: [string, any]) => { if (v && v.code && byCode.has(String(v.code))) aliasCanon.set(poCanonName(desc), String(v.code)); });
+  });
+  return { s, materials, byCode, buys, profiles, keyer, blocked, requests, aliasCanon, today };
+}
+type PoCtx = Awaited<ReturnType<typeof poLoad>>;
+
+/* Имейл и име на доставчика (група): профил → предишна заявка → нищо. */
+function poSupplierInfo(ctx: PoCtx, grp: string): { name: string; email: string; emailSource: string; known: string[]; profile: any } {
+  const own: any[] = [], other: any[] = [];
+  Object.entries(ctx.profiles).forEach(([k, p]: [string, any]) => {
+    const nm = (p && p.name) || k;
+    if (ctx.keyer.own(nm) === grp || ctx.keyer.own(k) === grp) own.push(p);
+    else if (ctx.keyer.group(nm) === grp) other.push(p);
+  });
+  const known: string[] = [];
+  let email = "", emailSource = "";
+  for (const p of [...own, ...other]) {
+    const e = String((p && p.email) || "").trim();
+    if (PO_EMAIL_RX.test(e)) { if (!known.includes(e.toLowerCase())) known.push(e.toLowerCase()); if (!email) { email = e; emailSource = "профил на доставчика"; } }
+  }
+  const reqs = ctx.requests.filter((r: any) => r && r.supplier && ctx.keyer.own(r.supplier) === grp)
+    .sort((a: any, b: any) => String(b.sentAt || b.date || "").localeCompare(String(a.sentAt || a.date || "")));
+  for (const r of reqs) {
+    const e = String(r.supplierEmail || "").trim();
+    if (PO_EMAIL_RX.test(e)) { if (!known.includes(e.toLowerCase())) known.push(e.toLowerCase()); if (!email) { email = e; emailSource = "предишна заявка (" + fmtDMY(r.date) + ")"; } }
+  }
+  const profile = own.find((p) => p && p.email) || own[0] || other[0] || null;
+  // Името: профилът на самата фирма (не на свързаната), иначе последната покупка.
+  // Каноничното име (не старото преди преименуване) с имейл е с предимство.
+  own.sort((x, y) => Number(poRawKey((y && y.name) || "") === grp) - Number(poRawKey((x && x.name) || "") === grp));
+  let name = (own.find((p) => p && p.email) || own[0] || {}).name || "";
+  if (!name) {
+    let best = "";
+    ctx.buys.forEach((arr) => arr.forEach((b) => { if (b.own === grp && b.date >= best) { best = b.date; name = b.name; } }));
+  }
+  if (!name) name = (profile && profile.name) || (reqs[0] && reqs[0].supplier) || "";
+  return { name, email, emailSource, known, profile };
+}
+
+/* Разпознаване на материала. */
+function poMatch(ctx: PoCtx, text0: string): { material?: any; matchedBy?: string; candidates?: any[]; ambiguous?: boolean; format?: string } {
+  const sf = poSplitFormat(text0);
+  const text = sf.text;
+  const codeM = String(text).match(/\b(\d{6})\b/);
+  if (codeM && ctx.byCode.has(codeM[1])) return { material: ctx.byCode.get(codeM[1]), matchedBy: "code", format: sf.format };
+  const canon = poCanonName(text);
+  const al = ctx.aliasCanon.get(canon);
+  if (al) return { material: ctx.byCode.get(al), matchedBy: "alias", format: sf.format };
+  const q = poTokens(text);
+  const freq = (m: any) => (ctx.buys.get(String(m.code)) || []).length;
+  const scored = ctx.materials.map((m: any) => ({ m, t: poMatTokens(m) }));
+  let hits = scored.filter((x: any) => poNumsEq(q.nums, x.t.nums) && q.words.every((w) => x.t.words.has(w)));
+  if (!q.nums.length && !q.words.length) hits = [];
+  if (hits.length === 1) return { material: hits[0].m, matchedBy: poCanonName(hits[0].m.name) === canon ? "name" : "tokens", format: sf.format };
+  if (hits.length > 1) {
+    // „ГВ 2 мм“ при ламарина и при друга форма със същите числа — предпочита се
+    // единственият без допълнителни думи, ако е и купуваният.
+    const extra = (x: any) => [...x.t.words].filter((w: string) => !q.words.includes(w) && !["ламарина", "тръба", "кръгла", "ф"].includes(w)).length;
+    const minX = Math.min(...hits.map(extra));
+    const lean = hits.filter((x: any) => extra(x) === minX);
+    if (lean.length === 1 && q.words.length >= 1 && freq(lean[0].m) > 0 && hits.filter((x: any) => x !== lean[0]).every((x: any) => freq(x.m) === 0)) {
+      return { material: lean[0].m, matchedBy: "tokens", format: sf.format };
+    }
+    const c = hits.sort((a: any, b: any) => freq(b.m) - freq(a.m) || extra(a) - extra(b) || String(a.m.name).localeCompare(String(b.m.name), "bg")).slice(0, 5);
+    return { ambiguous: true, candidates: c.map((x: any) => ({ code: x.m.code, name: x.m.name, group: x.m.group_name || "", buys180d: freq(x.m) })), format: sf.format };
+  }
+  // Нищо точно — до 5 най-близки (за въпрос към Данко).
+  const near = scored.map((x: any) => {
+    let sc = 0;
+    q.words.forEach((w) => { if (x.t.words.has(w)) sc += 2; });
+    q.nums.forEach((n) => { if (x.t.nums.some((k: number) => Math.abs(k - n) < 1e-9)) sc += 1; });
+    return { x, sc };
+  }).filter((y: any) => y.sc >= 2).sort((a: any, b: any) => b.sc - a.sc || freq(b.x.m) - freq(a.x.m)).slice(0, 5);
+  return { candidates: near.map((y: any) => ({ code: y.x.m.code, name: y.x.m.name, group: y.x.m.group_name || "", buys180d: freq(y.x.m) })), format: sf.format };
+}
+
+function poMedian(a: number[]): number {
+  if (!a.length) return 0;
+  const s = a.slice().sort((x, y) => x - y);
+  const h = Math.floor(s.length / 2);
+  return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2;
+}
+const poPrice = (n: number) => String(+(Number(n) || 0).toFixed(4)).replace(".", ",");
+
+/* Анализ на покупките за един материал: цени без отклоненията, групи. */
+function poAnalyze(ctx: PoCtx, code: string) {
+  const all = (ctx.buys.get(code) || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+  const d90 = addDays(ctx.today, -90);
+  let base = all.filter((b) => b.date >= d90).map((b) => b.price);
+  if (base.length < 3) base = all.map((b) => b.price);
+  const med = poMedian(base);
+  all.forEach((b) => { b.dev = med > 0 ? Math.abs(b.price - med) / med : 0; b.excluded = med > 0 && b.dev > 0.25; });
+  const groups = new Map<string, { grp: string; n90: number; n180: number; last: PoBuy | null; maxQty: number }>();
+  all.forEach((b) => {
+    const g = groups.get(b.grp) || { grp: b.grp, n90: 0, n180: 0, last: null, maxQty: 0 };
+    g.n180++;
+    if (b.date >= d90) g.n90++;
+    if (!b.excluded) g.last = b;          // сортирани по дата → последната валидна
+    groups.set(b.grp, g);
+  });
+  const maxQty = all.reduce((m, b) => Math.max(m, b.qty), 0);
+  return { all, med, groups, maxQty, d90 };
+}
+
+/* Отворени поръчки за материала (до 7 дни, непристигнали). */
+function poOpenOrders(ctx: PoCtx, code: string, name: string): string[] {
+  const d7 = addDays(ctx.today, -7);
+  const cn = poCanonName(name || "");
+  const out: string[] = [];
+  ctx.requests.forEach((r: any) => {
+    if (!r || r.status === "доставено" || r.arrivedAt || r.test) return;
+    if (String(r.date || "") < d7) return;
+    const it = (r.items || []).find((i: any) => (i.code && String(i.code) === String(code)) || (i.name && poCanonName(i.name) === cn));
+    if (it) out.push(`вече поръчано на ${fmtDMY(r.date)} от ${r.supplier || "?"}: ${qtyFmt(num(it.qty))} ${it.unit || ""} (статус „${r.status || "запитване"}“) — да не се поръча двойно`);
+  });
+  return out;
+}
+
+/* Цялото предложение за един ред. */
+function poSuggestOne(ctx: PoCtx, item: any): any {
+  const text = String((item && item.text) || "").trim();
+  let qty = num(item && item.qty);
+  const unitIn = String((item && item.unit) || "").trim();
+  const out: any = { text, qty, unit: unitIn || null, warnings: [] as string[] };
+  if (!text) return { ...out, error: errOut("material_not_found", "Празен текст на материала.").error };
+  const mt = poMatch(ctx, text);
+  if (!mt.material) {
+    if (mt.ambiguous) {
+      return { ...out, material: { matchedBy: "ambiguous" }, candidates: mt.candidates, error: errOut("material_ambiguous", `„${text}“ отговаря на няколко материала — питай Данко кой (бутони с кандидатите).`).error };
+    }
+    const near = mt.candidates || [];
+    return { ...out, candidates: near, error: errOut("material_not_found", `Не разпознах „${text}“ в каталога. Питай Данко за точното име или код.` + (near.length ? " Близки: " + near.map((c: any) => c.name).join("; ") : "")).error };
+  }
+  const m = mt.material;
+  const mUnit = String(m.unit || "кг.");
+  if (/^(т|тон|тона|t)\.?$/i.test(unitIn) && /^кг/i.test(mUnit)) { qty = qty * 1000; out.warnings.push(`Количеството е обърнато от тонове в кг: ${qtyFmt(qty)} ${mUnit}`); }
+  out.qty = qty;
+  out.unit = mUnit;
+  out.material = { code: m.code, name: m.name, group: m.group_name || "", matchedBy: mt.matchedBy };
+  if (mt.format) out.format = mt.format;
+  const an = poAnalyze(ctx, String(m.code));
+  // Изключените цени (последните 90 дни) — като предупреждение.
+  an.all.filter((b) => b.excluded && b.date >= an.d90).slice(-3).forEach((b) => {
+    out.warnings.push(`Цената ${poPrice(b.price)} €/${mUnit.replace(".", "")} от ${fmtDMY(b.date)} (${b.name}) е изключена — отклонява се с ${Math.round((b.dev || 0) * 100)}% от обичайната ${poPrice(an.med)}`);
+  });
+  if (an.all.some((b) => b.corrected && b.date >= an.d90)) out.priceNote = "част от цените са въведени на тон и са обърнати в €/кг";
+  const blockedHits: string[] = [];
+  const groups = [...an.groups.values()].filter((g) => {
+    if (ctx.blocked.has(g.grp)) { blockedHits.push(g.grp); return false; }
+    return !!g.last;
+  });
+  if (!groups.length) {
+    // Никога не купуван (180 дни) → по „какво купуваме“ от профилите.
+    out.suggested = null;
+    const kw = poTokens(m.name).words.filter((w) => w.length >= 2).map((w) => w.slice(0, 5));
+    const fits: any[] = [];
+    Object.values(ctx.profiles).forEach((p: any) => {
+      if (!p || !p.name) return;
+      const own = ctx.keyer.own(p.name);
+      if (ctx.blocked.has(own)) return;
+      const hay = poNorm([p.whatWeBuy, p.usedFor, p.notes].filter(Boolean).join(" "));
+      const hit = kw.filter((w) => hay.includes(w)).length;
+      if (hit) fits.push({ supplier: p.name, email: PO_EMAIL_RX.test(String(p.email || "")) ? p.email : null, whatWeBuy: String(p.whatWeBuy || "").slice(0, 120), hit });
+    });
+    out.alternatives = fits.sort((a, b) => b.hit - a.hit).slice(0, 5).map(({ hit: _h, ...r }) => ({ ...r, lastPrice: null, note: "по „какво купуваме“ — без история на цените" }));
+    out.estimate = null;
+    out.warnings.push("Материалът не е купуван последните 180 дни — няма цена; доставчиците са по профилите.");
+    return out;
+  }
+  // Основен: най-чест за 90 дни; при равенство — по-ниска последна цена.
+  const has90 = groups.some((g) => g.n90 > 0);
+  const rank = groups.slice().sort((a, b) => (has90 ? b.n90 - a.n90 : b.n180 - a.n180) || (a.last!.price - b.last!.price));
+  const main = rank[0];
+  const info = poSupplierInfo(ctx, main.grp);
+  const price = main.last!.price;
+  const alts = rank.slice(1).map((g) => {
+    const i2 = poSupplierInfo(ctx, g.grp);
+    const cheaper = g.last!.price < price * 0.97;
+    return { supplier: i2.name, email: i2.email || null, lastPrice: +g.last!.price.toFixed(4), lastDate: g.last!.date, buys90d: g.n90, ...(cheaper ? { note: "по-евтин" } : {}) };
+  }).sort((a: any, b: any) => (a.note ? 0 : 1) - (b.note ? 0 : 1) || a.lastPrice - b.lastPrice);
+  const cheapest = !alts.some((a: any) => a.lastPrice < price - 1e-9);
+  const reason = (has90 ? `най-чест за 90 дни (${main.n90} покупки)` : `купуван за 180 дни (${main.n180} покупки), не и последните 90`) + (cheapest ? " и най-евтин" : "");
+  out.suggested = {
+    supplier: info.name, email: info.email || null, emailSource: info.emailSource || null,
+    lastPrice: +price.toFixed(4), lastDate: main.last!.date, lastQty: +main.last!.qty.toFixed(3), buys90d: main.n90, reason,
+    priceSource: `последна покупка ${fmtDMY(main.last!.date)}`,
+  };
+  if (an.all.some((b) => b.grp === main.grp && b.own !== main.grp)) {
+    out.suggested.note = "включени са и покупките от свързаната фирма (търговията на дребно) — поръчката отива тук";
+  }
+  if (!info.email) out.warnings.push(`Няма имейл за ${info.name} нито в профила, нито в предишни заявки — поискай го от Данко (supplier_email_missing).`);
+  out.alternatives = alts;
+  out.estimate = qty > 0 ? r2(qty * price) : null;
+  if (an.maxQty > 0 && qty > 3 * an.maxQty) out.warnings.push(`Количеството ${qtyFmt(qty)} ${mUnit} е над 3× най-голямата покупка за 180 дни (${qtyFmt(an.maxQty)}) — потвърди с Данко (не е ли ${qtyFmt(qty / 10)}?).`);
+  poOpenOrders(ctx, String(m.code), m.name).forEach((w) => out.warnings.push(w));
+  if (blockedHits.length) out.warnings.push("Не предлагам доставчик с бележка „не вземаме“ от Данко.");
+  return out;
+}
+
+const SUGGEST_TOOL: Tool = {
+  name: "suggest_material_supplier",
+  description: "ПОРЪЧКА НА МАТЕРИАЛИ (стъпка 1, само четене): по свободен текст („ГВ 2 мм“, „тръба 30х20х0,9“, „двойка СВ ламарина“) и количество намира материала в каталога и предлага доставчик по историята на покупките (най-чест за 90 дни, последна реална цена, алтернативи за 180 дни, бележките на Данко), с оценка на сумата в EUR без ДДС и предупреждения (изключени цени, „вече поръчано“, голямо количество). При няколко възможни материала връща material_ambiguous с кандидати — питай Данко с бутони. orders групира редовете по доставчик: по една чернова (create_purchase_order_draft) на доставчик.",
+  inputSchema: { type: "object", required: ["items"], properties: {
+    items: { type: "array", description: "Редове: {text, qty, unit?} — unit „кг“ по подразбиране; „т“/„тона“ се обръща в кг", items: { type: "object", properties: { text: { type: "string" }, qty: { type: "number" }, unit: { type: "string" } } } },
+  } },
+  run: async (a) => {
+    const items = Array.isArray(a.items) ? a.items.slice(0, 30) : [];
+    if (!items.length) return errOut("bad_input", "Подай поне един ред в items: [{text, qty}].");
+    const ctx = await poLoad(sofiaToday());
+    const lines = items.map((it: any) => poSuggestOne(ctx, it));
+    const orders = new Map<string, any>();
+    lines.forEach((l: any, i: number) => {
+      if (!l.suggested) return;
+      const k = ctx.keyer.group(l.suggested.supplier);
+      const o = orders.get(k) || { supplier: l.suggested.supplier, email: l.suggested.email, items: [] as number[], estimate: 0 };
+      o.items.push(i);
+      o.estimate = r2(o.estimate + (l.estimate || 0));
+      orders.set(k, o);
+    });
+    const ol = [...orders.values()];
+    return {
+      items: lines, orders: ol, maxOrderEur: ctx.s.maxOrderEur,
+      ...(ol.some((o) => o.estimate > ctx.s.maxOrderEur) ? { warning: `Поне една поръчка е над тавана ${moneyFmt(ctx.s.maxOrderEur)} € — ще бъде отказана (over_limit); поръчай ръчно или раздели.` } : {}),
+      next: "Покажи на Данко доставчик, позиции, цена и сума. После create_purchase_order_draft по един доставчик.",
+    };
+  },
+};
+TOOLS.push(SUGGEST_TOOL);
+
+/* ---------- Черновите (app_config mat_po_drafts) ---------- */
+async function poCfgRead(id: string): Promise<{ data: any; list: any[]; updatedAt: string | null; exists: boolean }> {
+  const rows = await dbFetch(`app_config?id=eq.${id}&select=data,updated_at`);
+  const data = (rows[0] && rows[0].data) || {};
+  return { data, list: Array.isArray(data.list) ? data.list : [], updatedAt: rows[0] ? rows[0].updated_at || null : null, exists: !!rows[0] };
+}
+// Условен запис: true = записано; false = някой писа междувременно (чети наново).
+async function poCfgWrite(id: string, cur: { data: any; updatedAt: string | null; exists: boolean }, list: any[]): Promise<boolean> {
+  const nowIso = new Date().toISOString();
+  if (!cur.exists) {
+    const url = ENV("SUPABASE_URL").replace(/\/$/, "") + "/rest/v1/app_config";
+    const res = await fetch(url, { method: "POST", headers: dbHeaders({ Prefer: "return=minimal" }), body: JSON.stringify({ id, data: { ...(cur.data || {}), list }, updated_at: nowIso }) });
+    if (res.status === 409) return false;   // създаден междувременно
+    if (!res.ok) throw new Error(`База: HTTP ${res.status} за app_config/${id}: ${(await res.text()).slice(0, 200)}`);
+    return true;
+  }
+  const cond = cur.updatedAt ? `updated_at=eq.${encodeURIComponent(cur.updatedAt)}` : "updated_at=is.null";
+  const wrote = await dbWrite("PATCH", `app_config?id=eq.${id}&${cond}`, { data: { ...(cur.data || {}), list }, updated_at: nowIso });
+  return wrote.length > 0;
+}
+// Промяна на една чернова с повторни опити; fn връща новата чернова или грешка.
+async function poDraftUpdate(draftId: string, fn: (d: any) => any): Promise<any> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const cur = await poCfgRead("mat_po_drafts");
+    const idx = cur.list.findIndex((d: any) => d && d.draftId === draftId);
+    if (idx < 0) return errOut("not_found", "Няма такава чернова (изтекла или грешен номер) — направи нова с create_purchase_order_draft.");
+    const nd = fn(cur.list[idx]);
+    if (nd && nd.error) return nd;
+    const list = cur.list.slice();
+    list[idx] = nd;
+    if (await poCfgWrite("mat_po_drafts", cur, list)) return nd;
+  }
+  return errOut("conflict", "Черновите се записват в момента и от другаде — опитай пак след малко.");
+}
+function poDraftHashSrc(d: any): string {
+  return JSON.stringify([d.draftId, d.supplier, d.email, d.subject, d.body, d.estimate, d.expected || "", d.note || "", d.orderRef || "",
+    (d.items || []).map((i: any) => [i.code || "", i.name, i.qty, i.unit || "", i.format || "", i.unitPrice == null ? null : i.unitPrice])]);
+}
+async function poTokenMake(draftId: string, h: string, exp: number): Promise<string | null> {
+  const key = ENV("MCP_WRITE_KEY");
+  if (!key) return null;
+  const body = b64u(JSON.stringify({ k: "po", id: draftId, h, e: exp }));
+  return body + "." + await hmacHex(key, "po|" + body);
+}
+async function poTokenCheck(token: string): Promise<{ pl?: any; err?: any }> {
+  const key = ENV("MCP_WRITE_KEY");
+  const [body, sig] = String(token || "").split(".");
+  if (!key || !body || !sig) return { err: errOut("token_invalid", "Липсва или е грешен кодът за потвърждение — първо create_purchase_order_draft.") };
+  if (!tokenEq(await hmacHex(key, "po|" + body), sig)) return { err: errOut("token_invalid", "Грешен код за потвърждение — първо create_purchase_order_draft.") };
+  let pl: any = null;
+  try { pl = JSON.parse(unb64u(body)); } catch { /* долу */ }
+  if (!pl || pl.k !== "po") return { err: errOut("token_invalid", "Грешен код за потвърждение.") };
+  if (Date.now() > Number(pl.e || 0)) return { err: errOut("token_expired", "Кодът за потвърждение е изтекъл (важи 30 минути) — направи черновата отново.") };
+  return { pl };
+}
+function poBody(items: any[], expected: string): string {
+  const bullet = (i: any) => `• ${i.code ? i.code + " " : ""}${i.name} — ${qtyFmt(i.qty)} ${i.unit || ""}`.trimEnd() + (i.format ? ` (формат ${i.format})` : "");
+  return "Здравейте,\n\nМолим за потвърждение и доставка на следните материали:\n\n"
+    + items.map(bullet).join("\n")
+    + (expected ? `\n\nЖелана дата на доставка: ${fmtDMY(expected)}.` : "")
+    + "\n\nМоля, потвърдете наличност, единични цени и срок на доставка.\n\nПоздрави,\nДанко Системс";
+}
+
+WRITE_TOOLS.push({
+  name: "create_purchase_order_draft",
+  description: "ЗАПИС (стъпка 2): прави ЧЕРНОВА на поръчка към ЕДИН доставчик — нищо не се праща. Сървърът сглобява писмото по шаблона на Системата (без цени) и връща текста, оценката и confirmToken (30 мин). Покажи на Данко доставчик, позиции, количества, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“. Имейлът се взима от профила/предишна заявка; нов адрес от Данко минава с предупреждение. Над maxOrderEur (по подразбиране 15 000 € без ДДС) → over_limit. Доставчик с бележка „не вземаме“ → supplier_blocked.",
+  inputSchema: { type: "object", required: ["supplier", "items"], properties: {
+    supplier: { type: "string", description: "Доставчикът (от suggest_material_supplier)" },
+    email: { type: "string", description: "По избор: имейл; без него — известният от профила/заявките" },
+    items: { type: "array", description: "[{code, name, qty, unit, format?, unitPrice?, priceSource?}]", items: { type: "object", properties: {
+      code: { type: "string" }, name: { type: "string" }, qty: { type: "number" }, unit: { type: "string" }, format: { type: "string" }, unitPrice: { type: "number" }, priceSource: { type: "string" } } } },
+    expected: { type: "string", description: "По избор: желана дата на доставка ГГГГ-ММ-ДД" },
+    note: { type: "string", description: "По избор: вътрешна бележка (не влиза в писмото)" },
+    orderRef: { type: "string", description: "По избор: за коя заявка, напр. „за №387“ (вътрешно)" },
+  } },
+  run: async (a) => {
+    const logIn = { supplier: a.supplier, email: a.email, items: a.items, expected: a.expected, orderRef: a.orderRef };
+    const fail = async (r: any) => { await mcpAudit("create_purchase_order_draft", logIn, r, null, null, false); return r; };
+    const supIn = String(a.supplier || "").trim();
+    const itemsIn = Array.isArray(a.items) ? a.items.slice(0, 30) : [];
+    if (!supIn) return fail(errOut("bad_input", "Липсва доставчик."));
+    if (!itemsIn.length) return fail(errOut("bad_input", "Липсват позиции."));
+    const expected = String(a.expected || "").trim();
+    if (expected && !/^\d{4}-\d{2}-\d{2}$/.test(expected)) return fail(errOut("bad_input", "Датата на доставка трябва да е ГГГГ-ММ-ДД."));
+    const ctx = await poLoad(sofiaToday());
+    const warnings: string[] = [];
+    const ownKey = ctx.keyer.own(supIn), grp = ctx.keyer.group(supIn);
+    if (ctx.blocked.has(ownKey) || ctx.blocked.has(grp)) {
+      return fail(errOut("supplier_blocked", `Данко е отбелязал за ${supIn}: „${ctx.blocked.get(ownKey) || ctx.blocked.get(grp)}“ — не поръчвам там. Избери друг доставчик.`));
+    }
+    const info = poSupplierInfo(ctx, grp);
+    if (grp !== ownKey) warnings.push(`${supIn} е свързана фирма — поръчката отива към ${info.name || "основната фирма"}.`);
+    const supplier = info.name || supIn;
+    // Имейл: известен (профил/заявки) или нов от Данко с предупреждение.
+    const emailIn = String(a.email || "").trim();
+    let email = info.email, emailNew = false;
+    if (emailIn) {
+      if (!PO_EMAIL_RX.test(emailIn)) return fail(errOut("bad_input", `„${emailIn}“ не е валиден имейл.`));
+      email = emailIn;
+      if (!info.known.includes(emailIn.toLowerCase())) { emailNew = true; warnings.push(`НОВ АДРЕС: ${emailIn} не е в профила на ${supplier}, нито в предишни заявки — провери го с Данко преди „Поръчай“.`); }
+    }
+    if (!email) return fail(errOut("supplier_email_missing", `Няма имейл за ${supplier} нито в профила, нито в предишни заявки — поискай го от Данко и го подай в email.`));
+    // Позициите: имената/единиците от каталога по код; цена — подадена или от историята.
+    const items: any[] = [];
+    let estimate = 0, limitBase = 0;
+    for (const it of itemsIn) {
+      const qty = num(it && it.qty);
+      if (!(qty > 0)) return fail(errOut("bad_input", `Позицията „${(it && (it.name || it.code)) || "?"}“ е без количество.`));
+      const m = it && it.code ? ctx.byCode.get(String(it.code).trim()) : null;
+      if (it && it.code && !m) return fail(errOut("material_not_found", `Няма материал с код ${it.code} в каталога.`));
+      const name = m ? m.name : String((it && it.name) || "").trim();
+      if (!name) return fail(errOut("bad_input", "Позиция без име и без код."));
+      if (!m) warnings.push(`„${name}“ е без код от каталога — записва се само с името.`);
+      let hist: number | null = null;
+      if (m) {
+        const an = poAnalyze(ctx, String(m.code));
+        const g = an.groups.get(grp);
+        if (g && g.last) hist = g.last.price;
+        else if (an.med > 0) hist = an.med;
+        if (an.maxQty > 0 && qty > 3 * an.maxQty) warnings.push(`${name}: ${qtyFmt(qty)} е над 3× най-голямата покупка за 180 дни (${qtyFmt(an.maxQty)}) — потвърди количеството.`);
+        poOpenOrders(ctx, String(m.code), m.name).forEach((w) => warnings.push(`${name}: ${w}`));
+      }
+      const given = it && it.unitPrice != null && num(it.unitPrice) > 0 ? num(it.unitPrice) : null;
+      const unitPrice = given != null ? given : hist;
+      if (given != null && hist && Math.abs(given - hist) / hist > 0.25) warnings.push(`${name}: подадената цена ${poPrice(given)} се различава с над 25% от историята (${poPrice(hist)}).`);
+      if (unitPrice == null) warnings.push(`${name}: няма цена — не влиза в оценката.`);
+      const row: any = { code: m ? String(m.code) : "", name, qty, unit: m ? (m.unit || "кг.") : String((it && it.unit) || "").trim() };
+      const fmt = String((it && it.format) || "").trim().replace(/\s*[xх*]\s*/gi, "×");
+      if (fmt) row.format = fmt.slice(0, 30);
+      row.unitPrice = unitPrice == null ? null : +unitPrice.toFixed(4);
+      row.priceSource = given != null ? String((it && it.priceSource) || "подадена").slice(0, 80) : (hist != null ? "по историята на покупките" : "");
+      items.push(row);
+      estimate += qty * (unitPrice || 0);
+      limitBase += qty * Math.max(unitPrice || 0, hist || 0);
+    }
+    estimate = r2(estimate);
+    if (limitBase > ctx.s.maxOrderEur + 0.004) {
+      return fail(errOut("over_limit", `Поръчката е за около ${moneyFmt(r2(limitBase))} € без ДДС — над тавана ${moneyFmt(ctx.s.maxOrderEur)} €. Поръчай ръчно от Системата или я раздели.`));
+    }
+    const draftId = "PO" + ctx.today.replace(/-/g, "").slice(2) + "-" + randToken().slice(0, 6);
+    const draft: any = {
+      draftId, status: "чернова", createdAt: new Date().toISOString(), supplier, supplierKey: grp, email, emailNew,
+      items, estimate, expected, note: String(a.note || "").slice(0, 300), orderRef: String(a.orderRef || "").slice(0, 80),
+      subject: PO_SUBJECT, body: poBody(items, expected), warnings,
+    };
+    draft.hash = (await sha256hex(poDraftHashSrc(draft))).slice(0, 32);
+    // Запис + чистка (черновите над 2 дни, изпратените над 14).
+    let saved = false;
+    for (let attempt = 0; attempt < 4 && !saved; attempt++) {
+      const cur = await poCfgRead("mat_po_drafts");
+      const now = Date.now();
+      const keep = cur.list.filter((d: any) => d && (d.status === "изпратена" ? now - Date.parse(d.sentAt || d.createdAt) < 14 * PO_DAY : now - Date.parse(d.createdAt) < 2 * PO_DAY));
+      saved = await poCfgWrite("mat_po_drafts", cur, [...keep, draft]);
+    }
+    if (!saved) return fail(errOut("conflict", "Черновите се записват в момента и от другаде — опитай пак."));
+    const exp = Date.now() + 30 * 60000;
+    const confirmToken = await poTokenMake(draftId, draft.hash, exp);
+    const result = { draftId, supplier, email, emailNew, items, estimate, subject: draft.subject, body: draft.body, warnings,
+      confirmToken, confirmExpiresAt: new Date(exp).toISOString(), cc: ctx.s.officeCc || null,
+      ...(ctx.s.testRecipient ? { testMode: `ТЕСТ: писмото ще отиде до ${ctx.s.testRecipient}, не до доставчика` } : {}),
+      next: "Покажи всичко на Данко с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“. send_purchase_order САМО след „Поръчай“." };
+    await mcpAudit("create_purchase_order_draft", logIn, { ...result, confirmToken: undefined }, null, draftId, true);
+    return result;
+  },
+});
+
+WRITE_TOOLS.push({
+  name: "send_purchase_order",
+  description: "ЗАПИС (стъпка 3): САМО след „Поръчай“ от Данко. Праща писмото от черновата на доставчика (от адреса на Системата, с копие до офиса) и ЕДВА след успешен имейл записва поръчката в Заявки за материали (status „поръчано“, sentBy „Claude (по нареждане на Данко)“). Имейлът не тръгна → email_failed, нищо не е записано. Повторно → already_sent. Променена чернова → draft_changed.",
+  inputSchema: { type: "object", required: ["draftId", "confirmToken"], properties: {
+    draftId: { type: "string" }, confirmToken: { type: "string", description: "Кодът от create_purchase_order_draft (30 мин)" },
+    cc: { type: "string", description: "По избор: още едно копие" },
+  } },
+  run: async (a) => {
+    const draftId = String(a.draftId || "").trim();
+    const logIn = { draftId, cc: a.cc };
+    const fail = async (r: any) => { await mcpAudit("send_purchase_order", logIn, r, null, draftId || null, false); return r; };
+    const tk = await poTokenCheck(String(a.confirmToken || ""));
+    if (tk.err) return fail(tk.err);
+    if (tk.pl.id !== draftId) return fail(errOut("token_invalid", "Кодът е за друга чернова."));
+    const s = await poSettings();
+    const ccExtra = String(a.cc || "").trim();
+    if (ccExtra && !PO_EMAIL_RX.test(ccExtra)) return fail(errOut("bad_input", `„${ccExtra}“ не е валиден имейл за копие.`));
+    // 1) Заемане на черновата (никой друг не може да я прати паралелно).
+    let draft: any = null;
+    const claimed = await poDraftUpdate(draftId, (d) => {
+      if (d.status === "изпратена") return errOut("already_sent", `Тази поръчка вече е изпратена (${fmtDMY(String(d.sentAt || "").slice(0, 10))}${d.requestId ? ", заявка №" + d.requestId : ""}).`);
+      if (d.status === "изпраща се" && Date.now() - Date.parse(d.sendingAt || 0) < 3 * 60000) return errOut("already_sent", "Тази поръчка се изпраща в момента.");
+      if (d.status === "отказана") return errOut("not_found", "Черновата е отказана — направи нова.");
+      draft = d;
+      return { ...d, status: "изпраща се", sendingAt: new Date().toISOString() };
+    });
+    if (claimed.error) return fail(claimed);
+    const release = () => poDraftUpdate(draftId, (d) => ({ ...d, status: "чернова", sendingAt: undefined }));
+    // 2) Непроменена ли е (кодът е подписан за точното съдържание)?
+    const h = (await sha256hex(poDraftHashSrc(draft))).slice(0, 32);
+    if (h !== tk.pl.h || h !== draft.hash) { await release(); return fail(errOut("draft_changed", "Черновата е променена след кода — направи я отново и покажи на Данко.")); }
+    // 3) Таванът и блокировката — наново (настройките може да са сменени).
+    const limitBase = r2((draft.items || []).reduce((sum: number, i: any) => sum + num(i.qty) * num(i.unitPrice), 0));
+    if (limitBase > s.maxOrderEur + 0.004) { await release(); return fail(errOut("over_limit", `Поръчката (${moneyFmt(limitBase)} €) е над тавана ${moneyFmt(s.maxOrderEur)} €.`)); }
+    // 4) Имейлът.
+    const to = s.testRecipient || draft.email;
+    const cc = [s.officeCc, ccExtra].filter((e, i, arr) => e && PO_EMAIL_RX.test(e) && e.toLowerCase() !== to.toLowerCase() && arr.findIndex((x) => x && x.toLowerCase() === e.toLowerCase()) === i);
+    const subject = (s.testRecipient ? `[ТЕСТ — за ${draft.supplier} <${draft.email}>] ` : "") + draft.subject;
+    try {
+      await brevoSendDoc([to], cc, subject, draft.body, null, s.replyTo);
+    } catch (e: any) {
+      await release();
+      return fail(errOut("email_failed", "Имейлът не тръгна: " + String(e && e.message || e) + " — нищо не е записано."));
+    }
+    const sentAt = new Date().toISOString();
+    // 5) Запис в регистъра (условен, с повторни опити — офисът може да пише едновременно).
+    let requestId: number | null = null;
+    for (let attempt = 0; attempt < 5 && requestId == null; attempt++) {
+      const cur = await poCfgRead("mat_requests");
+      const dup = cur.list.find((r: any) => r && r.draftId === draftId);
+      if (dup) { requestId = Number(dup.id); break; }
+      const id = cur.list.reduce((m: number, r: any) => Math.max(m, Number(r && r.id) || 0), 0) + 1;
+      const rec: any = {
+        id, date: sofiaToday(), supplier: draft.supplier, supplierEmail: draft.email,
+        items: (draft.items || []).map((i: any) => ({ qty: i.qty, code: i.code || "", name: i.name, unit: i.unit || "", ...(i.format ? { format: i.format } : {}), unitPrice: i.unitPrice, priceSource: i.priceSource || "" })),
+        msg: draft.body, status: "поръчано", expected: draft.expected || "", arrivedAt: "",
+        emailSent: true, sentAt, sentBy: PO_SENT_BY, createdVia: "mcp", draftId, estimate: draft.estimate,
+        note: [draft.orderRef, draft.note].filter(Boolean).join(" · ") + (s.testRecipient ? (draft.orderRef || draft.note ? " · " : "") + `🧪 ТЕСТ: писмото отиде до ${s.testRecipient}, не до доставчика` : ""),
+        ...(s.testRecipient ? { test: true } : {}),
+      };
+      if (await poCfgWrite("mat_requests", cur, [...cur.list, rec])) requestId = id;
+    }
+    await poDraftUpdate(draftId, (d) => ({ ...d, status: "изпратена", sendingAt: undefined, sentAt, sentTo: to, requestId }));
+    if (requestId == null) {
+      return fail(errOut("record_failed", `Имейлът ТРЪГНА към ${to} (копие ${cc.join(", ") || "—"}), но записът в Заявки за материали не стана — запишете го ръчно в Системата.`));
+    }
+    const result: any = { ok: true, requestId, supplier: draft.supplier, sentTo: to, cc, sentAt, estimate: draft.estimate,
+      ...(s.testRecipient ? { testMode: `ТЕСТ: писмото отиде до ${s.testRecipient}, не до ${draft.email}` } : {}) };
+    await mcpAudit("send_purchase_order", logIn, result, requestId, draftId, true);
+    return result;
+  },
+});
+
+WRITE_TOOLS.push({
+  name: "cancel_purchase_order_draft",
+  description: "ЗАПИС: отказва чернова на поръчка (бутон „Откажи“ / „Друг доставчик“ от Данко). Нищо не се праща; остава следа в одита.",
+  inputSchema: { type: "object", required: ["draftId"], properties: { draftId: { type: "string" }, reason: { type: "string" } } },
+  run: async (a) => {
+    const draftId = String(a.draftId || "").trim();
+    const r = await poDraftUpdate(draftId, (d) => {
+      if (d.status === "изпратена") return errOut("already_sent", "Тази поръчка вече е изпратена — не може да се откаже оттук.");
+      if (d.status === "изпраща се") return errOut("already_sent", "Тази поръчка се изпраща в момента.");
+      return { ...d, status: "отказана", cancelledAt: new Date().toISOString(), cancelReason: String(a.reason || "").slice(0, 120) };
+    });
+    const ok = !r.error;
+    const out = ok ? { ok: true, draftId, status: "отказана" } : r;
+    await mcpAudit("cancel_purchase_order_draft", { draftId, reason: a.reason }, out, null, draftId, ok);
+    return out;
+  },
+});
+
+TOOLS.push({
+  name: "purchase_orders_list",
+  description: "ЗАЯВКИ ЗА МАТЕРИАЛИ (регистърът на поръчките към доставчици): дата, доставчик, позиции, статус (запитване / поръчано / доставено), очаквана дата, пристигнала ли е, от кого е пусната. За „какво сме поръчали от Акселис и не е дошло“ и да не се поръча двойно. Филтри: status („отворени“ = всички без доставено), supplier (част от името), days (по подразбиране 30).",
+  inputSchema: { type: "object", properties: {
+    status: { type: "string", description: "запитване | поръчано | доставено | отворени" },
+    supplier: { type: "string", description: "Част от името на доставчика" },
+    days: { type: "number", description: "Колко дни назад (по подразбиране 30, до 365)" },
+  } },
+  run: async (a) => {
+    const today = sofiaToday();
+    const days = Math.min(365, Math.max(1, Number(a.days) || 30));
+    const from = addDays(today, -days);
+    const st = String(a.status || "").trim().toLowerCase();
+    const supQ = String(a.supplier || "").trim();
+    const reqCfg = await cfg("mat_requests");
+    const keyer = poMakeKeyer({}, PO_LINKS_DEFAULT);
+    const supKey = supQ ? poRawKey(supQ) : "";
+    const rows = ((reqCfg && reqCfg.list) || []).filter((r: any) => {
+      if (!r || String(r.date || "") < from) return false;
+      const s0 = r.status || "запитване";
+      if (st === "отворени" || st === "open") { if (s0 === "доставено") return false; }
+      else if (st && s0 !== st) return false;
+      if (supKey && !(keyer.own(r.supplier || "").includes(supKey) || String(r.supplier || "").toLowerCase().includes(supQ.toLowerCase()))) return false;
+      return true;
+    }).sort((x: any, y: any) => String(y.date || "").localeCompare(String(x.date || "")) || (Number(y.id) - Number(x.id)));
+    return {
+      from, count: rows.length,
+      orders: rows.map((r: any) => ({
+        id: r.id, date: r.date, supplier: r.supplier || "", status: r.status || "запитване", arrived: r.status === "доставено",
+        arrivedAt: r.arrivedAt || null, expected: r.expected || null, emailSent: !!r.emailSent, sentBy: r.sentBy || "",
+        createdVia: r.createdVia || "office", estimate: r.estimate == null ? null : r.estimate, note: r.note || "",
+        items: (r.items || []).map((i: any) => ({ code: i.code || "", name: i.name, qty: num(i.qty), unit: i.unit || "", ...(i.format ? { format: i.format } : {}), ...(i.unitPrice != null ? { unitPrice: i.unitPrice } : {}) })),
+        ...(r.test ? { test: true } : {}),
+      })),
+    };
+  },
+});
+export const _poTest = { poNorm, poTokens, poMatch, poRawKey, poSplitFormat };   // само за тестовете
+
+const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft"]);
 
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.6.0" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.7.0" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }
@@ -2285,7 +2982,7 @@ async function handleRpc(msg: any, access: Access): Promise<any | null> {
       serverInfo: SERVER_INFO,
       instructions: "Справки от ERP-то на Данко Системс (металообработка, Пловдив). Суми: EUR без ДДС, освен където е казано друго. Отговаряй на български."
         + (writeOn
-          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true)."
+          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft."
           : " Само четене — никакъв запис."),
     });
   }

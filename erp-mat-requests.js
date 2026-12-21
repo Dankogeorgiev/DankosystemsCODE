@@ -13,15 +13,99 @@
 
 let MATREQ = null;
 
+/* Безопасен запис (21.12.2026): Claude вече също пише в регистъра (поръчки
+   по нареждане на Данко). Пазим снимка на заредения регистър и при запис
+   сливаме по ред (основа / наши / сървърни) с условен запис по updated_at —
+   отворен от сутринта екран не трие поръчка, записана междувременно. */
+let MATREQ_BASE = null;      // Map id → JSON на реда, както е зареден
+let MATREQ_BASE_AT = null;   // updated_at на заредения регистър
+function matreqJson(o) {
+  if (Array.isArray(o)) return "[" + o.map(matreqJson).join(",") + "]";
+  if (o && typeof o === "object") return "{" + Object.keys(o).sort().filter(k => o[k] !== undefined).map(k => JSON.stringify(k) + ":" + matreqJson(o[k])).join(",") + "}";
+  return JSON.stringify(o === undefined ? null : o);
+}
+function matreqSnap(list, at) {
+  MATREQ_BASE = new Map();
+  (list || []).forEach(p => { if (p && p.id != null) MATREQ_BASE.set(String(p.id), matreqJson(p)); });
+  MATREQ_BASE_AT = at || null;
+}
 async function matreqLoad(force) {
   if (MATREQ && !force) return;   // чистата навигация из папките не тегли наново
-  try { const { data } = await sb.from("app_config").select("data").eq("id", "mat_requests").maybeSingle(); MATREQ = (data && data.data && data.data.list) || []; }
-  catch (e) { MATREQ = []; }
+  try {
+    const { data } = await sb.from("app_config").select("data,updated_at").eq("id", "mat_requests").maybeSingle();
+    MATREQ = (data && data.data && data.data.list) || [];
+    matreqSnap(MATREQ, data && data.updated_at);
+  } catch (e) { MATREQ = []; MATREQ_BASE = null; MATREQ_BASE_AT = null; }
+}
+// Сливане по ред. null = един и същ ред е променен и тук, и оттатък.
+function matreqMerge(local, server) {
+  const base = MATREQ_BASE || new Map();
+  const srv = new Map(), loc = new Map();
+  server.forEach(p => { if (p && p.id != null) srv.set(String(p.id), p); });
+  local.forEach(p => { if (p && p.id != null) loc.set(String(p.id), p); });
+  let maxId = 0;
+  [...server, ...local].forEach(p => { const n = Number(p && p.id) || 0; if (n > maxId) maxId = n; });
+  const out = [], used = new Set();
+  for (const L of local) {
+    if (!L || L.id == null) { out.push(L); continue; }
+    const k = String(L.id), B = base.get(k), S = srv.get(k), jL = matreqJson(L);
+    if (B === undefined) {                       // наш нов ред
+      if (S && matreqJson(S) !== jL) { out.push(S); used.add(k); L.id = ++maxId; }   // id-то е заето оттатък → ново
+      else if (S) used.add(k);
+      out.push(L); continue;
+    }
+    if (!S) { if (jL !== B) out.push(L); continue; }   // изтрит оттатък: пазим само ако ние сме го пипнали
+    used.add(k);
+    const jS = matreqJson(S);
+    if (jL === B || jL === jS) out.push(S);
+    else if (jS === B) out.push(L);
+    else return null;
+  }
+  for (const [k, S] of srv) {
+    if (used.has(k) || loc.has(k)) continue;
+    const B = base.get(k);
+    if (B === undefined) out.push(S);             // нов ред оттатък (напр. поръчка от Claude)
+    else if (matreqJson(S) !== B) return null;   // ние го изтрихме, а оттатък е променен
+  }
+  return out;
 }
 async function matreqSave() {
-  const { error } = await sb.from("app_config").upsert({ id: "mat_requests", data: { list: MATREQ || [] }, updated_at: new Date().toISOString() });
-  if (error) { alert("Грешка при запис: " + error.message); return false; }
-  return true;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let cur;
+    try {
+      const r = await sb.from("app_config").select("data,updated_at").eq("id", "mat_requests").maybeSingle();
+      if (r.error) throw r.error;
+      cur = r.data;
+    } catch (e) { cur = undefined; }
+    const nowIso = new Date().toISOString();
+    if (cur === undefined || cur === null || !MATREQ_BASE) {     // няма ред / няма основа → както досега
+      const { error } = await sb.from("app_config").upsert({ id: "mat_requests", data: { list: MATREQ || [] }, updated_at: nowIso });
+      if (error) { alert("Грешка при запис: " + error.message); return false; }
+      matreqSnap(MATREQ, nowIso);
+      return true;
+    }
+    let list = MATREQ || [];
+    if ((cur.updated_at || null) !== MATREQ_BASE_AT) {
+      const merged = matreqMerge(list, (cur.data && cur.data.list) || []);
+      if (!merged) {
+        await matreqLoad(true);
+        alert("⚠ Тази заявка е променена междувременно от другаде (напр. поръчка, пусната от Claude).\nНищо не записах — презаредих регистъра. Повтори действието.");
+        if (typeof ERP !== "undefined" && ERP.tab === "matreq" && typeof erpRenderMatRequests === "function") erpRenderMatRequests();
+        return false;
+      }
+      list = merged;
+    }
+    let q = sb.from("app_config").update({ data: { ...(cur.data || {}), list }, updated_at: nowIso }).eq("id", "mat_requests");
+    q = cur.updated_at ? q.eq("updated_at", cur.updated_at) : q.is("updated_at", null);
+    const { data: wrote, error } = await q.select("updated_at");
+    if (error) { alert("Грешка при запис: " + error.message); return false; }
+    if (!wrote || !wrote.length) continue;       // някой писа между прочита и записа → наново
+    if (list !== MATREQ) MATREQ = list;
+    matreqSnap(MATREQ, wrote[0].updated_at || nowIso);
+    return true;
+  }
+  alert("⚠ Регистърът се записва в момента и от другаде — опитай пак след малко.");
+  return false;
 }
 function matreqNextId() { let m = 0; (MATREQ || []).forEach(p => { if ((Number(p.id) || 0) > m) m = Number(p.id); }); return m + 1; }
 function matreqToday() { return new Date().toISOString().slice(0, 10); }
@@ -1449,7 +1533,7 @@ function matreqRenderRegister(box) {
     const overdue = !isDone && r.expected && r.expected < today;
     return `<tr class="erp-clickable ${overdue ? "pay-overdue" : ""}" data-mr-open="${r.id}" title="Клик = отвори за редакция">
       <td>${matreqFmt(r.date)}</td>
-      <td><b>${escapeHtml(r.supplier || "—")}</b>${r.sentBy ? `<div class="erp-muted" style="font-size:11px">от ${escapeHtml(r.sentBy)}</div>` : ""}</td>
+      <td><b>${escapeHtml(r.supplier || "—")}</b>${r.createdVia === "mcp" ? ' <span title="Поръчано през Claude по нареждане на Данко">🤖</span>' : ""}${r.test ? ' <span class="erp-warn" title="Тестово писмо — не е отишло до доставчика">🧪 тест</span>' : ""}${r.sentBy ? `<div class="erp-muted" style="font-size:11px">от ${escapeHtml(r.sentBy)}</div>` : ""}</td>
       <td>${itemsCell(r)}</td>
       <td>${stBadge(r)}${r.emailSent ? ' <span title="Изпратен е имейл">✉</span>' : ""}</td>
       <td>${isDone ? matreqFmt(r.arrivedAt) : (r.expected ? `<b>${matreqFmt(r.expected)}</b>${overdue ? ' <span class="pay-neg">⚠ закъснява</span>' : ""}` : '<span class="erp-muted">—</span>')}</td>
