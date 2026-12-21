@@ -270,8 +270,33 @@ function erpInvMonthCards() {
     <div class="pay-card pay-card-total"><div class="pay-card-l">Σ Фактурирано С ДДС · ${lbl}</div><div class="pay-card-v">${money(net + vat)} EUR</div><div class="pay-card-n">&nbsp;</div></div>`;
 }
 
+/* Фирменият профил за MCP документите (app_config → company_profile):
+   попълва се ВЕДНЪЖ от данните, които Системата печата (ERP_SELLER /
+   ERP_SELLER_EN), за да не стоят IBAN-и и имена втори път в кода на
+   сървъра. Съществуващ запис не се пипа. Тихо — нищо не блокира. */
+let INV_PROFILE_SEEDED = false;
+async function invSeedCompanyProfile() {
+  if (INV_PROFILE_SEEDED || typeof ERP_SELLER === "undefined") return;
+  INV_PROFILE_SEEDED = true;
+  try {
+    const { data } = await sb.from("app_config").select("id").eq("id", "company_profile").maybeSingle();
+    if (data) return;
+    const s = ERP_SELLER, e = (typeof ERP_SELLER_EN !== "undefined" && ERP_SELLER_EN) || {};
+    const prof = {
+      name: s.name || "", nameEn: e.name || "", eik: s.eik || "", vat: s.vat || "",
+      street: s.address || "", streetEn: e.address || "", city: s.city || "", cityEn: e.city || "",
+      country: s.country || "България", countryEn: e.country || "Bulgaria",
+      mol: s.mol || "", molEn: e.manager || "", iban: s.iban || "", ibanEur: e.iban || "",
+      bic: s.bic || e.bic || "", bank: s.bank || "", bankEn: e.bank || "",
+      phone: s.phone || "", email: s.email || "", web: "dankosystems.com",
+    };
+    await sb.from("app_config").upsert({ id: "company_profile", data: prof, updated_at: new Date().toISOString() }, { onConflict: "id", ignoreDuplicates: true });
+  } catch (err) { console.warn("company_profile:", err); }
+}
+
 async function erpRenderInvoices() {
   const v = erpView();
+  invSeedCompanyProfile();
   if (!erpInvoices) { v.innerHTML = `<p class="erp-loading">Зареждане…</p>`; try { await erpLoadInvoices(); await erpInvLoadSeries(); } catch (e) {
     v.innerHTML = `<div class="erp-error"><h3>Не мога да заредя фактурите</h3><p>${escapeHtml(e.message || String(e))}</p><p class="hint">Пусни <code>invoices-setup.sql</code> в Supabase.</p></div>`; return; } }
   const q = (erpInvQuery || "").toLowerCase().trim();

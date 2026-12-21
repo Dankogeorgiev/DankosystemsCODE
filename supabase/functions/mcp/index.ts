@@ -1,13 +1,22 @@
-// Данко Системс — Edge функция „mcp": MCP сървър на «СИСТЕМАТА» (етап 1 — САМО ЧЕТЕНЕ).
+// Данко Системс — Edge функция „mcp": MCP сървър на «СИСТЕМАТА».
 // Данко и Григор я добавят като конектор в claude.ai и питат Claude на български
 // за реалните данни: заявки, склад, фактури, вземания/задължения, Пулс, Таблица ЕРП.
+// Етап 2 (21.12.2026, по техническото задание на Данко): и ЗАПИС — проформи и
+// фактури (чернова → потвърждение → издаване → PDF → имейл), САМО с отделния
+// ключ MCP_WRITE_KEY.
 //
 // СИГУРНОСТ:
-//   • Достъп само с таен ключ (секрета MCP_TOKEN) — идва в адреса: .../mcp/<ключ>.
-//     Без верен ключ — 401, нищо не се чете. Ключът НЕ стои в кода, нито в репото.
-//   • Само четене: фиксирани справки, НЯМА инструмент за произволна заявка/запис.
-//   • Заплати по хора, отпуски, IBAN-и и всякакви лични данни — ИЗВЪН обхвата.
-//     (Месечните „Заплати" в Пулса са само фирмен сбор, без имена.)
+//   • Достъп само с таен ключ — идва в адреса: .../mcp/<ключ>. Без верен ключ —
+//     401, нищо не се чете. Ключовете НЕ стоят в кода, нито в репото.
+//   • Три ключа: MCP_TOKEN (пълно четене), MCP_TOKEN_LIMITED (четене без
+//     чувствителните справки), MCP_WRITE_KEY (всичко + записващите инструменти).
+//     Без зададен MCP_WRITE_KEY сървърът е САМО ЗА ЧЕТЕНЕ, както досега.
+//   • Записът е ограничен: само проформи и данъчни фактури, чернова →
+//     еднократен код за потвърждение (30 мин) → издаване; номерът се взима
+//     АТОМАРНО в базата (mcp_issue_document, mcp-write-setup.sql); таван по
+//     сума (app_config mcp_write_settings.maxAutoTotalEur, по подразбиране
+//     10 000 € с ДДС); издаденото НЕ се трие и не се променя оттук; всяко
+//     записващо извикване (и отказаното) се пише в mcp_audit_log.
 //
 // Качване (еднократно, от Данко):
 //   1) Supabase Dashboard → Edge Functions → Deploy a new function → име: mcp
@@ -15,6 +24,8 @@
 //      (Verify JWT = OFF) — конекторът на Claude не носи Supabase JWT; пази ни MCP_TOKEN.
 //   2) Project Settings → Edge Functions → Secrets → MCP_TOKEN = дълъг случаен низ
 //      (40+ знака, от генератор на пароли; само букви и цифри).
+//      За записа (по избор): MCP_WRITE_KEY = ДРУГ дълъг случаен низ + пусни
+//      mcp-write-setup.sql в SQL Editor (одит, атомарно издаване, фирмен профил).
 //   3) В claude.ai: Settings → Connectors → Add custom connector →
 //      URL: https://<проект>.supabase.co/functions/v1/mcp/<ключа от т.2>
 //   (SUPABASE_URL и SERVICE_ROLE ключът ги дава самата платформа — нищо не се попълва.)
@@ -786,9 +797,1003 @@ const TOOLS: Tool[] = [
   },
 ];
 
+/* ================================================================
+   ЗАПИС (етап 2): проформи и фактури — по техническото задание на
+   Данко (21.12.2026). Чернова → потвърждение → издаване → PDF → имейл.
+   Инструментите по-долу са видими и работят САМО с ключа MCP_WRITE_KEY.
+   ================================================================ */
+
+/* ---------- Писане в базата (PostgREST) ---------- */
+function dbHeaders(extra?: any) {
+  const key = ENV("SUPABASE_SERVICE_ROLE_KEY");
+  return { apikey: key, Authorization: "Bearer " + key, "Content-Type": "application/json", ...(extra || {}) };
+}
+async function dbWrite(method: string, path: string, body: any): Promise<any[]> {
+  const url = ENV("SUPABASE_URL").replace(/\/$/, "") + "/rest/v1/" + path;
+  const res = await fetch(url, {
+    method,
+    headers: dbHeaders({ Prefer: "return=representation" }),
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const txt = await res.text();
+  if (!res.ok) throw new Error(`База: HTTP ${res.status} за ${path.split("?")[0]}: ${txt.slice(0, 300)}`);
+  try { const j = JSON.parse(txt); return Array.isArray(j) ? j : [j]; } catch { return []; }
+}
+/* Запис на регистър в app_config: истински upsert (PATCH към липсващ ред
+   връща 200 с [] и нищо не пише — затова не се ползва за създаване). */
+async function cfgSave(id: string, data: any): Promise<void> {
+  const url = ENV("SUPABASE_URL").replace(/\/$/, "") + "/rest/v1/app_config";
+  const res = await fetch(url, {
+    method: "POST",
+    headers: dbHeaders({ Prefer: "resolution=merge-duplicates,return=minimal" }),
+    body: JSON.stringify({ id, data, updated_at: new Date().toISOString() }),
+  });
+  if (!res.ok) throw new Error(`База: HTTP ${res.status} за app_config/${id}: ${(await res.text()).slice(0, 200)}`);
+}
+async function dbRpc(fn: string, args: any): Promise<any> {
+  const url = ENV("SUPABASE_URL").replace(/\/$/, "") + "/rest/v1/rpc/" + fn;
+  const res = await fetch(url, { method: "POST", headers: dbHeaders(), body: JSON.stringify(args || {}) });
+  const txt = await res.text();
+  if (!res.ok) throw new Error(`База (${fn}): HTTP ${res.status}: ${txt.slice(0, 300)}`);
+  try { return JSON.parse(txt); } catch { return null; }
+}
+
+/* ---------- Одит: всяко записващо извикване, и отказаното ----------
+   В одита НЕ влизат пълни имейл тела (само получател/тема) и лични данни
+   извън нужното. Провал на одита не спира операцията — пише се в лога. */
+async function mcpAudit(tool: string, input: any, result: any, docId: any, docNo: any, ok: boolean) {
+  try {
+    const slim = (x: any) => {
+      try {
+        const c = JSON.parse(JSON.stringify(x || {}));
+        if (c && typeof c === "object") { if (c.body) c.body = `(текст, ${String(c.body).length} знака)`; delete c.pdfBase64; }
+        return c;
+      } catch { return {}; }
+    };
+    await dbWrite("POST", "mcp_audit_log", {
+      tool, input: slim(input), result: slim(result),
+      doc_id: docId == null ? null : Number(docId) || null, doc_no: docNo == null ? null : String(docNo), ok: !!ok,
+    });
+  } catch (e) { console.error("mcp_audit_log:", (e as any)?.message || e); }
+}
+
+/* ---------- Дребни помощници ---------- */
+async function sha256hex(s: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function randToken(): string {
+  const a = new Uint8Array(24);
+  crypto.getRandomValues(a);
+  return [...a].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function sofiaToday(): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Sofia", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+}
+function addDays(iso: string, days: number): string {
+  const d = new Date(iso + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + Math.floor(days));
+  return d.toISOString().slice(0, 10);
+}
+const errOut = (code: string, message: string) => ({ error: { code, message } });
+const fmtDMY = (d: string) => { const m = String(d || "").match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}.${m[2]}.${m[1]}` : (d || ""); };
+function moneyFmt(n: number): string {
+  const neg = n < 0;
+  const s = (Math.round(Math.abs(Number(n) || 0) * 100) / 100).toFixed(2);
+  const [i, d] = s.split(".");
+  return (neg ? "-" : "") + i.replace(/\B(?=(\d{3})+(?!\d))/g, " ") + "," + d;
+}
+function qtyFmt(q: number): string {
+  return String(+(Number(q) || 0).toFixed(3)).replace(".", ",");
+}
+
+/* ---------- Словом (1:1 с invBgWords/invEnWords от erp-invoices.js) ---------- */
+function wBg(n0: number): string {
+  let n = Math.floor(Math.abs(Number(n0)) || 0);
+  if (n === 0) return "нула";
+  const ones = ["", "един", "два", "три", "четири", "пет", "шест", "седем", "осем", "девет"];
+  const onesFem = ["", "една", "две", "три", "четири", "пет", "шест", "седем", "осем", "девет"];
+  const teens = ["десет", "единадесет", "дванадесет", "тринадесет", "четиринадесет", "петнадесет", "шестнадесет", "седемнадесет", "осемнадесет", "деветнадесет"];
+  const tens = ["", "", "двадесет", "тридесет", "четиридесет", "петдесет", "шестдесет", "седемдесет", "осемдесет", "деветдесет"];
+  const hundreds = ["", "сто", "двеста", "триста", "четиристотин", "петстотин", "шестстотин", "седемстотин", "осемстотин", "деветстотин"];
+  const triple = (num: number, fem: boolean) => {
+    const parts: string[] = [], h = Math.floor(num / 100), t = Math.floor((num % 100) / 10), o = num % 10;
+    if (h) parts.push(hundreds[h]);
+    if (t === 1) parts.push(teens[o]);
+    else { if (t >= 2) parts.push(tens[t]); if (o) parts.push((fem ? onesFem : ones)[o]); }
+    return parts;
+  };
+  const joinI = (parts: string[]) => parts.length <= 1 ? parts.join(" ") : parts.slice(0, -1).join(" ") + " и " + parts[parts.length - 1];
+  const mil = Math.floor(n / 1000000), th = Math.floor((n % 1000000) / 1000), un = n % 1000;
+  const segs: { text: string; small: boolean }[] = [];
+  if (mil) segs.push({ text: joinI(triple(mil, false)) + " " + (mil === 1 ? "милион" : "милиона"), small: false });
+  if (th) segs.push({ text: joinI(triple(th, true)) + " " + (th === 1 ? "хиляда" : "хиляди"), small: false });
+  if (un) segs.push({ text: joinI(triple(un, false)), small: un < 100 });
+  if (segs.length === 1) return segs[0].text;
+  const last = segs.pop()!;
+  return segs.map((s) => s.text).join(" ") + (last.small ? " и " : " ") + last.text;
+}
+function wEn(n0: number): string {
+  let n = Math.floor(Math.abs(Number(n0)) || 0);
+  if (n === 0) return "zero";
+  const a = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+  const b = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+  const tri = (num: number) => {
+    let s = "";
+    const h = Math.floor(num / 100), r = num % 100;
+    if (h) s += a[h] + " hundred" + (r ? " " : "");
+    if (r < 20) s += a[r];
+    else s += b[Math.floor(r / 10)] + (r % 10 ? "-" + a[r % 10] : "");
+    return s.trim();
+  };
+  const mil = Math.floor(n / 1000000), th = Math.floor((n % 1000000) / 1000), un = n % 1000;
+  const out: string[] = [];
+  if (mil) out.push(tri(mil) + " million");
+  if (th) out.push(tri(th) + " thousand");
+  if (un) out.push(tri(un));
+  return out.join(" ").trim();
+}
+function amountWords(total: number, lang: string): string {
+  const whole = Math.floor(Math.abs(total));
+  const cents = Math.round((Math.abs(total) - whole) * 100);
+  if (lang === "en") return wEn(whole) + " EUR" + (cents ? " and " + cents + " cents" : "");
+  return wBg(whole) + " EUR" + (cents ? " и " + cents + " цента" : "");
+}
+
+/* ---------- ЕС / основание за 0% ДДС (1:1 с erp-invoice-docs.js) ---------- */
+const MCP_EU_RX = /\b(BG|RO|GR|EL|DE|IT|FR|ES|PT|NL|BE|AT|PL|CZ|SK|HU|SI|HR|DK|SE|FI|EE|LV|LT|IE|LU|MT|CY)\b|бълга|bulgaria|romania|румън|greece|гърц|german|герман|ital|итал|france|french|франц|spain|испан|portugal|португ|netherland|holland|нидерл|холанд|belgium|белги|austria|австри|poland|полша|czech|чехи|slovak|словаш|hungar|унгар|sloven|словен|croat|хърват|denmark|дани|sweden|швеци|finland|финланд|estonia|естон|latvia|латви|lithuania|литва|ireland|ирланд|luxembourg|люксемб|malta|малта|cyprus|кипър/i;
+const MCP_VAT_EU = "Non VAT reason:Article 53, para.1 of the Bulgarian VAT Act.";
+const MCP_VAT_3RD = "Non VAT reason:Article 28 of the Bulgarian VAT Act.";
+const isBG = (country: string) => /^(bg|бълга|bulgaria)/i.test(String(country || "").trim()) || /\bBG\b/.test(String(country || ""));
+const vatBasisFor = (country: string) => MCP_EU_RX.test(String(country || "")) ? MCP_VAT_EU : MCP_VAT_3RD;
+
+/* ---------- Фирменият профил (app_config → company_profile) ----------
+   IBAN и имена НЕ стоят в кода: записът се попълва от самата Системата
+   (invSeedCompanyProfile, erp-invoices.js) при първото отваряне на
+   Фактуриране. Без него документ не се прави — по-добре отказ, отколкото
+   фактура с празна банкова сметка. */
+async function sellerProfile(): Promise<any> {
+  const d = await cfg("company_profile");
+  if (d && d.name && d.eik && d.iban) return d;
+  throw new Error("Фирменият профил (company_profile) липсва — отвори веднъж ЕРП → Фактуриране в Системата, тя ще го попълни сама.");
+}
+
+/* ---------- Настройки на записа ---------- */
+async function writeSettings(): Promise<{ maxAutoTotalEur: number }> {
+  let max = 10000;
+  try { const d = await cfg("mcp_write_settings"); if (d && Number(d.maxAutoTotalEur) > 0) max = Number(d.maxAutoTotalEur); } catch (_e) { /* по подразбиране */ }
+  return { maxAutoTotalEur: max };
+}
+
+/* ---------- Сметките (сървърът смята, Claude само подава) ----------
+   Ред = qty × unitPrice, закръглено до 0,01; отстъпката на ред става
+   ОТДЕЛЕН ред с минус (печатният шаблон на Системата няма колона
+   „отстъпка" — така документът излиза еднакво и от офиса, и оттук). */
+function buildLines(rawLines: any[], lang: string): { lines: any[]; gross: number; discount: number } | { error: any } {
+  const lines: any[] = [];
+  let gross = 0, discount = 0;
+  for (let i = 0; i < rawLines.length; i++) {
+    const l = rawLines[i] || {};
+    const qty = num(l.qty), price = num(l.unitPrice);
+    const dPct = l.discountPct == null || l.discountPct === "" ? 0 : Number(l.discountPct);
+    if (!(qty > 0)) return { error: errOut("invalid_line", `Ред ${i + 1}: количеството трябва да е над 0.`) };
+    if (price < 0) return { error: errOut("invalid_line", `Ред ${i + 1}: цената не може да е отрицателна.`) };
+    if (isNaN(dPct) || dPct < 0 || dPct > 100) return { error: errOut("invalid_line", `Ред ${i + 1}: отстъпката трябва да е между 0 и 100.`) };
+    if (!String(l.name || "").trim()) return { error: errOut("invalid_line", `Ред ${i + 1}: липсва наименование.`) };
+    const amt = r2(qty * price);
+    gross = r2(gross + amt);
+    lines.push({
+      qty, code: String(l.code || ""), name: String(l.name).trim(), unit: String(l.unit || (lang === "en" ? "pcs" : "бр.")),
+      unitPrice: price, clientCode: String(l.clientCode || ""), productId: l.productId || null, orderRef: String(l.orderRef || ""),
+    });
+    if (dPct > 0) {
+      const dVal = r2(qty * price * dPct / 100);
+      discount = r2(discount + dVal);
+      lines.push({
+        qty: 1, code: "", unit: "",
+        name: (lang === "en" ? `Discount ${+dPct.toFixed(2)}%` : `Отстъпка ${String(+dPct.toFixed(2)).replace(".", ",")}%`) + (rawLines.length > 1 ? ` — ${String(l.name).trim().slice(0, 60)}` : ""),
+        unitPrice: -dVal, clientCode: "", productId: null, orderRef: String(l.orderRef || ""),
+      });
+    }
+  }
+  return { lines, gross, discount };
+}
+// 1:1 с erpInvTotals (erp-invoices.js) + вземането (erpRecvSyncFromInvoice):
+// сумира се НЕзакръглено и чак после се закръгля — така офисът и MCP дават
+// една и съща сума до стотинка за един и същ документ.
+function draftTotals(lines: any[], vatRate: number) {
+  const base = lines.reduce((s, l) => s + num(l.qty) * num(l.unitPrice), 0);
+  const rate = Number(vatRate) || 0;
+  return { net: r2(base), vat: r2(base * rate / 100), total: r2(base * (1 + rate / 100)) };
+}
+
+/* ---------- PDF (pdf-lib, по образеца на печатната фактура) ----------
+   Supabase Edge (Deno) няма браузър, затова PDF-ът не е снимка на HTML
+   шаблона, а се чертае наново със същото съдържание и подредба.
+   Библиотеките и шрифтовете се зареждат МЪРЗЕЛИВО — четенето работи и
+   без мрежа до npm/Pages. Шрифтове: vendor-fonts/ от сайта на Системата. */
+let PDF_LIBP: Promise<any> | null = null;
+function pdfLib(): Promise<any> {
+  if (!PDF_LIBP) PDF_LIBP = (async () => {
+    let lib: any, fk: any;
+    try {
+      lib = await import("npm:pdf-lib@1.17.1");
+      fk = (await import("npm:@pdf-lib/fontkit@1.1.1")).default;
+    } catch (_e) {   // локалните тестове (Node/Deno без npm: резолвер)
+      lib = await import("pdf-lib");
+      fk = (await import("@pdf-lib/fontkit")).default;
+    }
+    return { ...lib, fontkit: fk };
+  })();
+  return PDF_LIBP;
+}
+const PAGES_BASE = "https://dankogeorgiev.github.io/DankosystemsCODE/";
+let ASSETSP: Promise<any> | null = null;
+function pdfAssets(): Promise<{ fontReg: Uint8Array; fontBold: Uint8Array; logo: Uint8Array | null; iso: Uint8Array | null }> {
+  if (!ASSETSP) ASSETSP = (async () => {
+    const get = async (p: string, must: boolean) => {
+      const res = await fetch(PAGES_BASE + p).catch(() => null);
+      if (!res || !res.ok) { if (must) throw new Error("Не мога да изтегля " + p + " от сайта на Системата."); return null; }
+      return new Uint8Array(await res.arrayBuffer());
+    };
+    const [fontReg, fontBold, logo, iso] = await Promise.all([
+      get("vendor-fonts/DejaVuSans.ttf", true), get("vendor-fonts/DejaVuSans-Bold.ttf", true),
+      get("welcome.png", false), get("iso-cert.png", false),
+    ]);
+    return { fontReg, fontBold, logo, iso };
+  })();
+  ASSETSP.catch(() => { ASSETSP = null; });   // неуспехът не се кешира
+  return ASSETSP;
+}
+// Позволява на тестовете да подадат локални шрифтове/лого без мрежа.
+export function _setPdfAssets(a: any) { ASSETSP = Promise.resolve(a); }
+
+const PDF_TITLES: any = {
+  invoice: { bg: "ФАКТУРА", en: "INVOICE" },
+  proforma: { bg: "ПРОФОРМА ФАКТУРА", en: "PROFORMA INVOICE" },
+};
+function pdfLabels(en: boolean) {
+  return en ? {
+    orig: "ORIGINAL", draft: "DRAFT", no: "No", date: "Date", order: "Order No and date", tel: "tel.",
+    recipient: "Recipient", supplier: "Supplier", nn: "No", nameCol: "Description of goods and services",
+    ordCol: "Order No/ date", code: "Code", qty: "Qty / UoM", price: "Unit price", amount: "Amount",
+    totalQty: "Total qty", words: "In words", pay: "Payment", due: "Due date", base: "Tax base",
+    vatL: "VAT", total: "Total", bankL: "Bank", ibanL: "IBAN", bicL: "BIC/SWIFT",
+    received: "Recipient", suppSign: "Supplier", issuedBy: "Issued by", eik: "UIC", docWord: "Invoice",
+  } : {
+    orig: "ОРИГИНАЛ", draft: "ЧЕРНОВА", no: "№", date: "Дата", order: "Номер и дата на поръчка", tel: "тел.",
+    recipient: "Получател", supplier: "Доставчик", nn: "№", nameCol: "Наименование на стоките и услугите",
+    ordCol: "№ и дата на Поръчка", code: "Код", qty: "Кол. / МЕ", price: "Ед. цена", amount: "Стойност",
+    totalQty: "Общо кол.", words: "Словом", pay: "Начин на плащане", due: "Падеж", base: "Данъчна основа",
+    vatL: "ДДС", total: "Обща стойност", bankL: "Банка", ibanL: "IBAN", bicL: "BIC/SWIFT",
+    received: "Получател", suppSign: "Доставчик", issuedBy: "Изготвил фактурата", eik: "ЕИК", docWord: "Фактура",
+  };
+}
+function wrapText(text: string, font: any, size: number, width: number): string[] {
+  const words = String(text || "").split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  let cur = "";
+  const w = (s: string) => font.widthOfTextAtSize(s, size);
+  for (let word of words) {
+    while (w(word) > width && word.length > 2) {   // непобираща се дума — твърдо рязане
+      let k = word.length - 1;
+      while (k > 1 && w(word.slice(0, k)) > width) k--;
+      out.push((cur ? cur + " " : "") + word.slice(0, k));
+      cur = ""; word = word.slice(k);
+    }
+    const tryS = cur ? cur + " " + word : word;
+    if (w(tryS) <= width) cur = tryS;
+    else { if (cur) out.push(cur); cur = word; }
+  }
+  if (cur) out.push(cur);
+  return out.length ? out : [""];
+}
+
+async function buildDocumentPdf(o: any, seller: any, draft: boolean): Promise<Uint8Array> {
+  const { PDFDocument, rgb, degrees, fontkit } = await pdfLib();
+  const assets = await pdfAssets();
+  const en = String(o.lang || ((o.seriesKey || "2") === "1" ? "en" : "bg")) === "en";
+  const L = pdfLabels(en);
+  const title = (PDF_TITLES[o.kind] || PDF_TITLES.invoice)[en ? "en" : "bg"];
+  const s = en ? {
+    name: seller.nameEn || seller.name, eik: seller.eik, vat: seller.vat, street: seller.streetEn || seller.street,
+    city: seller.cityEn || seller.city, country: seller.countryEn || "Bulgaria", mol: seller.molEn || seller.mol,
+    iban: seller.iban, bic: seller.bic, bank: seller.bankEn || seller.bank, phone: seller.phone, email: seller.email,
+  } : seller;
+  const c = o.client || {};
+  const doc = await PDFDocument.create();
+  doc.registerFontkit(fontkit);
+  const F = await doc.embedFont(assets.fontReg, { subset: true });
+  const B = await doc.embedFont(assets.fontBold, { subset: true });
+  const logoImg = assets.logo ? await doc.embedPng(assets.logo) : null;
+  const isoImg = assets.iso ? await doc.embedPng(assets.iso) : null;
+  const W = 595.28, H = 841.89, M = 40, CW = W - 2 * M;
+  const black = rgb(0.07, 0.07, 0.07), grey = rgb(0.45, 0.45, 0.45), lineC = rgb(0.75, 0.75, 0.78);
+  let page = doc.addPage([W, H]);
+  let y = H - M;
+  const text = (t: string, x: number, yy: number, size: number, opt?: any) =>
+    page.drawText(String(t == null ? "" : t), { x, y: yy, size, font: opt?.bold ? B : F, color: opt?.color || black });
+  const right = (t: string, xr: number, yy: number, size: number, opt?: any) => {
+    const f = opt?.bold ? B : F;
+    page.drawText(String(t == null ? "" : t), { x: xr - f.widthOfTextAtSize(String(t == null ? "" : t), size), y: yy, size, font: f, color: opt?.color || black });
+  };
+  const hline = (yy: number, th = 1.2) => page.drawLine({ start: { x: M, y: yy }, end: { x: W - M, y: yy }, thickness: th, color: black });
+  const watermark = () => {
+    if (!draft) return;
+    page.drawText(en ? "DRAFT" : "ЧЕРНОВА", { x: en ? 160 : 110, y: 230, size: en ? 120 : 90, font: B, color: rgb(0.85, 0.25, 0.2), opacity: 0.12, rotate: degrees(40) });
+  };
+  watermark();
+
+  // Глава: лого + заглавие
+  if (logoImg) {
+    const lh = 42, lw = lh * logoImg.width / logoImg.height;
+    page.drawImage(logoImg, { x: M, y: y - lh, width: lw, height: lh });
+  } else text("ДАНКО СИСТЕМС", M, y - 20, 16, { bold: true });
+  y -= 52; hline(y);
+  y -= 24;
+  const tw = B.widthOfTextAtSize(title, 15);
+  text(title, (W - tw) / 2, y, 15, { bold: true });
+  right(draft ? L.draft : L.orig, W - M, y, 9, { color: draft ? rgb(0.75, 0.2, 0.15) : grey });
+  y -= 10; hline(y);
+
+  // Мета: № / дата / поръчка — вляво; тел/имейл — вдясно
+  y -= 16;
+  const docWord = en ? ((PDF_TITLES[o.kind] || {}).en || "Invoice").charAt(0) + ((PDF_TITLES[o.kind] || {}).en || "Invoice").slice(1).toLowerCase() : (o.kind === "proforma" ? "Проформа фактура" : "Фактура");
+  text(`${docWord} ${L.no}: `, M, y, 9);
+  text(o.docNo || "____", M + F.widthOfTextAtSize(`${docWord} ${L.no}: `, 9), y, 9, { bold: true });
+  if (s.phone) right(`${L.tel} ${s.phone}`, W - M, y, 9);
+  y -= 13;
+  text(`${L.date}: `, M, y, 9);
+  text(fmtDMY(o.issueDate), M + F.widthOfTextAtSize(`${L.date}: `, 9), y, 9, { bold: true });
+  if (s.email) right(`e-mail: ${s.email}`, W - M, y, 9);
+  y -= 13;
+  text(`${L.order}: `, M, y, 9, { color: grey });
+  text(o.orderRef || "/", M + F.widthOfTextAtSize(`${L.order}: `, 9) + 2, y, 9, { bold: true });
+  if (Number(o.vatRate) === 0 && o.vatBasis) { y -= 13; text(String(o.vatBasis), M, y, 8, { color: grey }); }
+
+  // Страните: Получател | Доставчик
+  y -= 14;
+  const bw = (CW - 10) / 2, bh = 108, by = y - bh;
+  const party = (x0: number, head: string, rows: { t: string; bold?: boolean }[]) => {
+    page.drawRectangle({ x: x0, y: by, width: bw, height: bh, borderColor: lineC, borderWidth: 0.8 });
+    text(head, x0 + 8, y - 13, 8.5, { color: grey });
+    let yy = y - 27;
+    rows.forEach((r) => {
+      if (!r.t) return;
+      wrapText(r.t, r.bold ? B : F, 9, bw - 16).forEach((ln) => { text(ln, x0 + 8, yy, 9, { bold: r.bold }); yy -= 11.5; });
+    });
+  };
+  party(M, L.recipient + ":", [
+    { t: String(c.name || "").toUpperCase(), bold: true },
+    { t: c.eik ? `${L.eik} ${c.eik}` : "", bold: true },
+    { t: c.vat || "", bold: true },
+    { t: [c.street, c.city].filter(Boolean).join(", ") },
+    { t: c.country || "" },
+    { t: c.person ? String(c.person).toUpperCase() : "" },
+  ]);
+  party(M + bw + 10, L.supplier + ":", [
+    { t: String(s.name || "").toUpperCase(), bold: true },
+    { t: `${L.eik} ${s.eik || ""}`, bold: true },
+    { t: s.vat || "", bold: true },
+    { t: [s.street, s.city].filter(Boolean).join(", ") },
+    { t: s.country || (en ? "Bulgaria" : "България") },
+    { t: s.mol || "" },
+  ]);
+  y = by - 16;
+
+  // Таблицата с редовете
+  const cols = [
+    { w: 24, h: L.nn, align: "c" }, { w: 170, h: L.nameCol, align: "l" }, { w: 70, h: L.ordCol, align: "c" },
+    { w: 55, h: L.code, align: "c" }, { w: 62, h: L.qty, align: "r" }, { w: 60, h: `${L.price} EUR`, align: "r" }, { w: 74, h: `${L.amount} EUR`, align: "r" },
+  ];
+  const colX: number[] = []; let xx = M;
+  cols.forEach((col) => { colX.push(xx); xx += col.w; });
+  const header = () => {
+    page.drawRectangle({ x: M, y: y - 24, width: CW, height: 24, color: rgb(0.93, 0.94, 0.96) });
+    cols.forEach((col, i) => {
+      const lines = wrapText(col.h, B, 7.2, col.w - 6);
+      let hy = y - 10 - (lines.length === 1 ? 4 : 0);
+      lines.slice(0, 2).forEach((ln) => {
+        const lw2 = B.widthOfTextAtSize(ln, 7.2);
+        const cx = col.align === "l" ? colX[i] + 4 : colX[i] + (col.w - lw2) / 2;
+        page.drawText(ln, { x: cx, y: hy, size: 7.2, font: B, color: black });
+        hy -= 8;
+      });
+    });
+    y -= 24;
+    page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 0.8, color: lineC });
+  };
+  const newPage = () => {
+    page = doc.addPage([W, H]);
+    y = H - M;
+    watermark();
+    text(`${title} ${L.no} ${o.docNo || "____"} — ${fmtDMY(o.issueDate)}`, M, y - 10, 9, { color: grey });
+    y -= 26;
+    header();
+  };
+  header();
+  let totQty = 0;
+  const lines = o.lines || [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    const isDiscount = num(l.unitPrice) < 0;   // отстъпка (отделен ред с минус)
+    if (!isDiscount) totQty += num(l.qty);
+    const nameLines = wrapText(l.name || "", F, 8.5, cols[1].w - 8).slice(0, 6);
+    const extra = l.clientCode ? wrapText((en ? "client code: " : "клиент: ") + l.clientCode, F, 7.5, cols[1].w - 8).slice(0, 2) : [];
+    const rh = Math.max(16, (nameLines.length + extra.length) * 10 + 7);
+    if (y - rh < 170) newPage();
+    const cellTop = y - 11;
+    const cell = (ci: number, t: string, opt?: any) => {
+      const col = cols[ci], f = opt?.bold ? B : F, size = opt?.size || 8.5;
+      const cw2 = f.widthOfTextAtSize(t, size);
+      const cx = col.align === "l" ? colX[ci] + 4 : col.align === "r" ? colX[ci] + col.w - 4 - cw2 : colX[ci] + (col.w - cw2) / 2;
+      page.drawText(t, { x: cx, y: opt?.y == null ? cellTop : opt.y, size, font: f, color: opt?.color || black });
+    };
+    cell(0, String(i + 1));
+    let ny = cellTop;
+    nameLines.forEach((ln) => { page.drawText(ln, { x: colX[1] + 4, y: ny, size: 8.5, font: B, color: black }); ny -= 10; });
+    extra.forEach((ln) => { page.drawText(ln, { x: colX[1] + 4, y: ny, size: 7.5, font: F, color: grey }); ny -= 10; });
+    cell(2, l.orderRef || o.orderRef || "- /", { size: 8 });
+    cell(3, l.code || "");
+    if (!isDiscount) cell(4, `${qtyFmt(num(l.qty))} ${l.unit || ""}`.trim());
+    cell(5, moneyFmt(num(l.unitPrice)));
+    cell(6, moneyFmt(r2(num(l.qty) * num(l.unitPrice))));
+    y -= rh;
+    page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 0.5, color: lineC });
+  }
+  // Общо количество
+  if (y - 16 < 170) newPage();
+  right(`${L.totalQty}:`, colX[4] - 6, y - 11, 8.5, { bold: true });
+  right(qtyFmt(totQty), colX[4] + cols[4].w - 4, y - 11, 8.5, { bold: true });
+  y -= 36;
+
+  // Сборове + словом
+  if (y < 250) newPage();
+  const t = draftTotals(lines, o.vatRate);   // винаги от редовете (офисът може да е редактирал)
+  const rxX = W - M, labX = W - M - 200;
+  const totRow = (lab: string, val: string, bold?: boolean, size = 9.5) => {
+    text(lab, labX, y, size, { bold });
+    right(val, rxX, y, size, { bold });
+    y -= 14;
+  };
+  const leftYStart = y;
+  totRow(`${L.base}:`, `${moneyFmt(t.net)} EUR`);
+  totRow(`${L.vatL} ${Number(o.vatRate) || 0}%:`, `${moneyFmt(t.vat)} EUR`);
+  totRow(`${L.total}:`, `${moneyFmt(t.total)} EUR`, true, 11);
+  let ly = leftYStart;
+  const leftW = labX - M - 14;
+  wrapText(`${L.words}: ${amountWords(t.total, en ? "en" : "bg")}`, F, 8.5, leftW).slice(0, 3).forEach((ln) => { text(ln, M, ly, 8.5); ly -= 11; });
+  if (o.paymentMethod) { text(`${L.pay}: ${o.paymentMethod}`, M, ly, 8.5); ly -= 11; }
+  if (o.dueDate || Number(o.termDays) > 0) {
+    text(`${L.due}: ${fmtDMY(o.dueDate || o.issueDate)}${Number(o.termDays) > 0 ? ` (${o.termDays} ${en ? "days" : "дни"})` : ""}`, M, ly, 8.5);
+    ly -= 11;
+  }
+  y = Math.min(y, ly) - 8;
+  if (o.note) { wrapText(String(o.note), F, 8.5, CW).slice(0, 3).forEach((ln) => { text(ln, M, y, 8.5, { color: grey }); y -= 11; }); y -= 2; }
+
+  // Банковата кутия + подписи
+  if (y < 150) newPage();
+  const bkh = 64;
+  page.drawRectangle({ x: M, y: y - bkh, width: CW, height: bkh, borderColor: lineC, borderWidth: 0.8 });
+  text(`${L.ibanL}: `, M + 8, y - 16, 9); text(s.iban || "", M + 8 + F.widthOfTextAtSize(`${L.ibanL}: `, 9), y - 16, 9, { bold: true });
+  text(`${L.bicL}: `, M + 8, y - 30, 9); text(s.bic || "", M + 8 + F.widthOfTextAtSize(`${L.bicL}: `, 9), y - 30, 9, { bold: true });
+  text(`${L.bankL}: `, M + 8, y - 44, 9); text(String(s.bank || "").toUpperCase(), M + 8 + F.widthOfTextAtSize(`${L.bankL}: `, 9), y - 44, 9, { bold: true });
+  right(`${L.date}: ${fmtDMY(o.issueDate)}`, W - M - 8, y - 16, 9);
+  right(`${L.suppSign}: ${String(s.name || "").toUpperCase()}`, W - M - 8, y - 30, 9);
+  y -= bkh + 18;
+  text(`${L.received}: ................................`, M, y, 9);
+  right(`${L.issuedBy}: ................................`, W - M, y, 9);
+  if (o.compiledBy) right(String(o.compiledBy), W - M - 30, y - 12, 8, { color: grey });
+  y -= 30;
+  if (isoImg) {
+    const ih = 34, iw = ih * isoImg.width / isoImg.height;
+    page.drawImage(isoImg, { x: W - M - iw, y: Math.max(26, y - ih), width: iw, height: ih });
+  }
+  text("The Systems", M, 28, 7, { color: lineC });
+
+  return await doc.save();
+}
+
+/* ---------- Supabase Storage: PDF-ът като временен (24 ч) линк ---------- */
+const MCP_BUCKET = "mcp-docs";
+let BUCKET_OK = false;
+async function storageEnsureBucket() {
+  if (BUCKET_OK) return;
+  const base = ENV("SUPABASE_URL").replace(/\/$/, "") + "/storage/v1";
+  const res = await fetch(`${base}/bucket/${MCP_BUCKET}`, { headers: dbHeaders() });
+  if (res.ok) { BUCKET_OK = true; return; }
+  const mk = await fetch(`${base}/bucket`, {
+    method: "POST", headers: dbHeaders(),
+    body: JSON.stringify({ id: MCP_BUCKET, name: MCP_BUCKET, public: false }),
+  });
+  if (!mk.ok && mk.status !== 409) throw new Error("Storage: не мога да създам кофата " + MCP_BUCKET + " (HTTP " + mk.status + ").");
+  BUCKET_OK = true;
+}
+function pdfFileName(o: any): string {
+  const en = (o.seriesKey || "2") === "1";
+  const kindW = o.kind === "proforma" ? "Proforma" : (en ? "Invoice" : "Faktura");
+  // „ПФ-000012" → „PF-000012": името на файла е латиница (имейл/Storage).
+  const no = String(o.docNo || "chernova").replace(/^ПФ-/, "PF-").replace(/[^0-9A-Za-z_-]+/g, "_");
+  return `${kindW}-${no}.pdf`;
+}
+async function storagePdfUrl(docId: any, o: any, pdf: Uint8Array): Promise<{ pdfUrl: string; fileName: string; expiresAt: string }> {
+  await storageEnsureBucket();
+  const base = ENV("SUPABASE_URL").replace(/\/$/, "") + "/storage/v1";
+  const fileName = pdfFileName(o);
+  const path = `${docId}/${fileName}`;
+  const up = await fetch(`${base}/object/${MCP_BUCKET}/${path}`, {
+    method: "POST",
+    headers: { ...dbHeaders(), "Content-Type": "application/pdf", "x-upsert": "true" },
+    body: pdf as any,
+  });
+  if (!up.ok) throw new Error("Storage: качването на PDF не мина (HTTP " + up.status + ").");
+  const sg = await fetch(`${base}/object/sign/${MCP_BUCKET}/${path}`, {
+    method: "POST", headers: dbHeaders(), body: JSON.stringify({ expiresIn: 86400 }),
+  });
+  if (!sg.ok) throw new Error("Storage: подписаният линк не се получи (HTTP " + sg.status + ").");
+  const j = await sg.json();
+  const rel = String((j && (j.signedURL || j.signedUrl)) || "");
+  return {
+    pdfUrl: rel.startsWith("http") ? rel : base + (rel.startsWith("/") ? rel : "/" + rel),
+    fileName,
+    expiresAt: new Date(Date.now() + 86400 * 1000).toISOString(),
+  };
+}
+
+/* ---------- Имейл (Brevo — същият подател като Системата) ---------- */
+async function brevoSendDoc(to: string[], cc: string[], subject: string, textBody: string, att: { name: string; content: string } | null): Promise<void> {
+  const apiKey = ENV("BREVO_API_KEY").trim();
+  const fromEmail = ENV("FROM_EMAIL").trim();
+  const fromName = (ENV("FROM_NAME") || "Данко Системс").trim();
+  if (!apiKey || !fromEmail) throw new Error("Имейлът не е настроен (липсва BREVO_API_KEY или FROM_EMAIL в секретите).");
+  const body: any = {
+    sender: { email: fromEmail, name: fromName },
+    to: to.map((e) => ({ email: e })),
+    subject, textContent: textBody || subject,
+  };
+  if (cc.length) body.cc = cc.map((e) => ({ email: e }));
+  if (att) body.attachment = [att];
+  const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: { "api-key": apiKey, "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) {
+    const data = await resp.json().catch(() => ({} as any));
+    throw new Error("Brevo отказа (" + resp.status + "): " + ((data as any).message || JSON.stringify(data)).slice(0, 200));
+  }
+}
+function b64(bytes: Uint8Array): string {
+  let bin = "";
+  const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) bin += String.fromCharCode(...bytes.subarray(i, i + CH));
+  // btoa има го и в Deno, и в Node 22
+  return btoa(bin);
+}
+
+/* ---------- Четене на документ + проверка на кода за потвърждение ---------- */
+async function loadDoc(id: any): Promise<any | null> {
+  if (id == null || isNaN(Number(id))) return null;
+  const rows = await dbFetch(`invoices?select=id,doc_no,kind,posted,data,updated_at&id=eq.${Number(id)}`);
+  if (!rows.length) return null;
+  const r = rows[0];
+  return { id: r.id, docNo: r.doc_no, kindDb: r.kind, posted: r.posted, updatedAt: r.updated_at, ...(r.data || {}) };
+}
+async function checkToken(doc: any, token: string): Promise<{ ok: true } | { ok: false; err: any }> {
+  const mcp = doc.mcp || {};
+  if (!token || !mcp.tokenHash) return { ok: false, err: errOut("token_invalid", "Грешен или липсващ код за потвърждение.") };
+  if ((await sha256hex(String(token))) !== mcp.tokenHash) return { ok: false, err: errOut("token_invalid", "Грешен код за потвърждение.") };
+  if (!mcp.expiresAt || new Date(mcp.expiresAt).getTime() < Date.now()) {
+    return { ok: false, err: errOut("token_expired", "Кодът за потвърждение е изтекъл (важи 30 минути). Направи нова чернова.") };
+  }
+  return { ok: true };
+}
+
+/* ---------- Вземания: издадената фактура става вземане ----------
+   Огледало на erpRecvSyncFromInvoice (erp-receivables.js), без диалозите.
+   Проформа НЕ прави вземане. */
+async function recvAddForInvoice(doc: any): Promise<boolean> {
+  if (doc.kind !== "invoice") return false;
+  const d = (await cfg("receivables")) || {};
+  const list = Array.isArray(d.list) ? d.list : [];
+  if (list.some((p: any) => String(p.srcInvoiceId || "") === String(doc.id))) return false;
+  let maxId = 0;
+  list.forEach((p: any) => { const n = Number(p.id) || 0; if (n > maxId) maxId = n; });
+  const t = draftTotals(doc.lines || [], doc.vatRate);   // винаги от редовете
+  list.push({
+    id: maxId + 1, paid: false, paidDate: "",
+    client: (doc.client && doc.client.name) || "",
+    invoiceNo: doc.docNo || "", docType: "Фактура", docDate: doc.issueDate || "",
+    dueDate: doc.dueDate || "", termDays: Number(doc.termDays) || 0,
+    amount: r2(t.total), currency: "EUR",
+    payMethod: /каса|брой|cash/i.test(doc.paymentMethod || "") ? "Каса" : "Банка",
+    srcInvoiceId: doc.id,
+  });
+  await cfgSave("receivables", { ...d, list });
+  return true;
+}
+
+/* ---------- Нов клиент → указателя (partners), като erpPartnerSaveSafe ---------- */
+async function partnerEnsure(doc: any): Promise<string | null> {
+  try {
+    if (doc.clientId) return null;
+    const c = doc.client || {};
+    if (!c.name) return null;
+    const existing = await dbFetch(`partners?select=id,name&kind=eq.customer&name=ilike.${encodeURIComponent(String(c.name).trim())}`);
+    if (existing.length) return null;
+    const payload: any = {
+      kind: "customer", name: String(c.name).trim(), vat: c.vat || "", city: c.city || "",
+      street: c.street || "", country: c.country || "", eik: c.eik || "", mol: c.person || "",
+    };
+    try { await dbWrite("POST", "partners", payload); }
+    catch (_e) {   // базата може да няма колони eik/mol — пробва без тях (като Системата)
+      const p2 = { ...payload }; delete p2.eik; delete p2.mol;
+      const ins = await dbWrite("POST", "partners", p2);
+      const newId = ins[0] && ins[0].id;
+      if (newId && (payload.eik || payload.mol)) {
+        const extra = (await cfg("partners_extra")) || {};
+        const byId = extra.byId || {};
+        byId[String(newId)] = { eik: payload.eik || "", mol: payload.mol || "" };
+        await cfgSave("partners_extra", { ...extra, byId });
+      }
+    }
+    return `Клиентът „${c.name}“ е записан като нов в указателя Клиенти.`;
+  } catch (e) {
+    return "Клиентът не се записа в указателя (" + ((e as any)?.message || e) + ") — документът не е засегнат.";
+  }
+}
+
+/* ---------- Запомненият фактурен имейл на клиента (extra_mails) ---------- */
+async function rememberClientMail(clientName: string, to: string) {
+  try {
+    const key = String(clientName || "").trim().toLowerCase();
+    if (!key || !to) return;
+    const d = (await cfg("extra_mails")) || {};
+    const lastTo = d.lastTo || {};
+    lastTo[key] = to;
+    await cfgSave("extra_mails", { ...d, lastTo });
+  } catch (_e) { /* не е критично */ }
+}
+
+/* ---------- Записващите инструменти ---------- */
+const WRITE_TOOLS: Tool[] = [
+  {
+    name: "company_profile",
+    description: "ЗАПИС-ПАКЕТ: фирмените данни на Данко Системс за документите (име, ЕИК, ДДС №, адрес, МОЛ, IBAN, банка, контакти). Четат се от app_config → company_profile; редактират се само от Системата.",
+    inputSchema: { type: "object", properties: {} },
+    run: async () => {
+      const s = await sellerProfile();
+      return {
+        name: s.name, nameEn: s.nameEn || null, eik: s.eik, vat: s.vat, street: s.street, city: s.city,
+        country: s.country || "България", mol: s.mol, iban: s.iban, ibanEur: s.ibanEur || null, bic: s.bic,
+        bank: s.bank, phone: s.phone || null, email: s.email || null, web: s.web || null,
+      };
+    },
+  },
+  {
+    name: "find_client",
+    description: "ЗАПИС-ПАКЕТ: търси клиент за фактуриране в указателя (име, ЕИК или ДДС номер). Връща до 10 съвпадения с данните за документа + запомнения фактурен имейл и предложена серия (2 = България, 1 = износ).",
+    inputSchema: { type: "object", required: ["q"], properties: {
+      q: { type: "string", description: "Част от име, ЕИК или ДДС номер" },
+    } },
+    run: async (a) => {
+      const qq = String(a.q || "").trim().toLowerCase();
+      if (!qq) return errOut("client_not_found", "Подай част от име, ЕИК или ДДС номер.");
+      const [rows, extra, mails, cons] = await Promise.all([
+        dbFetch("partners?select=*&kind=eq.customer"),
+        cfg("partners_extra").catch(() => null),
+        cfg("extra_mails").catch(() => null),
+        dbFetch("contacts?select=id,data").catch(() => [] as any[]),
+      ]);
+      const byId = (extra && extra.byId) || {};
+      const lastTo: any = { ...((mails && mails.lastTo) || {}) };
+      // Резерв: имейлът от указателя Контакти (по точно име на фирмата).
+      cons.forEach((r: any) => {
+        const c = r.data || {};
+        const k = String(c.company || "").trim().toLowerCase();
+        if (k && c.email && !lastTo[k]) lastTo[k] = String(c.email).split(/[;,\s]+/)[0];
+      });
+      const list = rows.map((p: any) => {
+        const x = byId[String(p.id)] || {};
+        return { ...p, eik: p.eik || x.eik || "", mol: p.mol || x.mol || "" };
+      }).filter((p: any) => `${p.name || ""} ${p.eik || ""} ${p.vat || ""}`.toLowerCase().includes(qq));
+      list.sort((x: any, y: any) => String(x.name || "").localeCompare(String(y.name || ""), "bg"));
+      return {
+        count: list.length,
+        clients: list.slice(0, 10).map((p: any) => ({
+          clientId: p.id, name: p.name || "", eik: p.eik || null, vat: p.vat || null,
+          street: p.street || null, city: p.city || null, country: p.country || null, person: p.mol || null,
+          email: lastTo[String(p.name || "").trim().toLowerCase()] || null,
+          seriesKey: isBG(p.country || "България") ? "2" : "1",
+        })),
+      };
+    },
+  },
+  {
+    name: "create_document_draft",
+    description: "ЗАПИС: създава ЧЕРНОВА на проформа или фактура — без номер, нищо не е окончателно. Сървърът смята сумите и връща draftId, предварителен номер, сборовете и еднократен код за потвърждение (30 мин). Издаването става отделно с issue_document СЛЕД изрично „ОК“ от Данко. kind: proforma | invoice. Редове: {name, qty, unitPrice, unit?, code?, discountPct?, clientCode?, orderRef?}. Суми в EUR.",
+    inputSchema: { type: "object", required: ["kind", "lines"], properties: {
+      kind: { type: "string", description: "proforma | invoice" },
+      seriesKey: { type: "string", description: "Серия: 2 = вътрешен пазар (BG), 1 = износ (EN). По подразбиране по държавата на клиента." },
+      clientId: { type: "number", description: "Клиент от указателя (find_client). Или подай client." },
+      client: { type: "object", description: "{name, eik, vat, street, city, postCode?, country, person?} — допълва/замества данните от указателя" },
+      lines: { type: "array", description: "Редовете: {name, qty, unitPrice, unit?, code?, discountPct?, clientCode?, orderRef?}" },
+      vatRate: { type: "number", description: "ДДС % (по подразбиране 20 за BG, 0 за износ)" },
+      vatBasis: { type: "string", description: "Основание при 0% ДДС (задължително при vatRate 0)" },
+      issueDate: { type: "string", description: "Дата на издаване ГГГГ-ММ-ДД (по подразбиране днес)" },
+      termDays: { type: "number", description: "Дни до падежа (0 = без)" },
+      payCond: { type: "string", description: "Условия на плащане (напр. advanced payment, 14 days)" },
+      paymentMethod: { type: "string", description: "Начин на плащане (по подразбиране „по банка“)" },
+      note: { type: "string", description: "Бележка на документа" },
+      orderRef: { type: "string", description: "№ и дата на поръчката на клиента" },
+      emailTo: { type: "string", description: "Имейл, на който после да се изпрати (за email_document без ново потвърждение)" },
+    } },
+    run: async (a) => {
+      const kind = String(a.kind || "").trim();
+      if (kind !== "proforma" && kind !== "invoice") {
+        return errOut("invalid_kind", "kind може да е само proforma или invoice. Кредитни/дебитни известия се правят ръчно в Системата.");
+      }
+      // Клиентът: от указателя и/или подаден.
+      let client: any = {};
+      let clientId: any = null;
+      const warnings: string[] = [];
+      if (a.clientId != null) {
+        const rows = await dbFetch(`partners?select=*&kind=eq.customer&id=eq.${Number(a.clientId) || 0}`);
+        if (!rows.length) return errOut("client_not_found", `Няма клиент с id ${a.clientId} в указателя — провери с find_client.`);
+        const p = rows[0];
+        const extra = await cfg("partners_extra").catch(() => null);
+        const x = (extra && extra.byId && extra.byId[String(p.id)]) || {};
+        client = { name: p.name || "", eik: p.eik || x.eik || "", vat: p.vat || "", street: p.street || "", city: p.city || "", country: p.country || "", person: p.mol || x.mol || "" };
+        clientId = p.id;
+      }
+      if (a.client && typeof a.client === "object") {
+        for (const k of ["name", "eik", "vat", "street", "city", "postCode", "country", "person"]) {
+          if (a.client[k] != null && String(a.client[k]).trim() !== "") client[k] = String(a.client[k]).trim();
+        }
+      }
+      if (client.postCode && client.city && !String(client.city).includes(String(client.postCode))) client.city = `${client.postCode} ${client.city}`;
+      delete client.postCode;
+      if (!client.country) client.country = "България";
+      if (!String(client.name || "").trim()) return errOut("client_incomplete", "Липсва името на клиента.");
+      if (!String(client.eik || "").trim() && !String(client.vat || "").trim()) {
+        return errOut("client_incomplete", "Липсва ЕИК или ДДС номер на клиента.");
+      }
+      if (!String(client.city || "").trim() && !String(client.street || "").trim()) {
+        return errOut("client_incomplete", "Липсва адрес (град/улица) на клиента.");
+      }
+      if (!clientId) warnings.push("Клиентът не е в указателя — при издаване ще се запише като нов в Клиенти.");
+
+      const bg = isBG(client.country);
+      const seriesKey = ["1", "2", "3"].includes(String(a.seriesKey)) ? String(a.seriesKey) : (bg ? "2" : "1");
+      const lang = seriesKey === "1" ? "en" : "bg";
+      const vatRate = a.vatRate == null || a.vatRate === "" ? (bg ? 20 : 0) : Number(a.vatRate);
+      if (isNaN(vatRate) || vatRate < 0 || vatRate > 45) return errOut("invalid_line", "Невалидна ДДС ставка.");
+      let vatBasis = String(a.vatBasis || "").trim();
+      if (vatRate === 0 && !vatBasis) {
+        const suggested = vatBasisFor(client.country);
+        return errOut("vat_basis_required", `При 0% ДДС основанието е задължително. За ${client.country} стандартното е: „${suggested}“ — подай го като vatBasis, ако е вярното.`);
+      }
+      if (vatRate !== 0) vatBasis = "";
+
+      if (!Array.isArray(a.lines) || !a.lines.length) return errOut("invalid_line", "Няма редове.");
+      const built = buildLines(a.lines, lang);
+      if ((built as any).error) return (built as any).error;
+      const { lines, gross, discount } = built as any;
+      const t = draftTotals(lines, vatRate);
+      const issueDate = /^\d{4}-\d{2}-\d{2}$/.test(String(a.issueDate || "")) ? String(a.issueDate) : sofiaToday();
+      const termDays = Math.max(0, Math.floor(Number(a.termDays) || 0));
+      const dueDate = termDays > 0 ? addDays(issueDate, termDays) : "";
+
+      // Кодът за потвърждение: връща се ЕДИН път; в базата стои само хешът му.
+      const token = randToken();
+      const nowIso = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+      const data: any = {
+        kind, seriesKey, status: "чернова", createdVia: "mcp",
+        compiledBy: "Claude (по нареждане на Данко Георгиев)",
+        issueDate, taxDate: issueDate, dueDate, termDays,
+        payCond: String(a.payCond || ""), paymentMethod: String(a.paymentMethod || (lang === "en" ? "Bank transfer" : "по банка")),
+        client, clientId, lines, vatRate, vatBasis, currency: "EUR",
+        note: String(a.note || ""), orderRef: String(a.orderRef || ""),
+        emailTo: String(a.emailTo || "").trim(),
+        totals: { gross, discount, net: t.net, vat: t.vat, total: t.total, totalEur: t.total },
+        mcp: { tokenHash: await sha256hex(token), expiresAt, draftTs: nowIso },
+      };
+      const ins = await dbWrite("POST", "invoices", { doc_no: null, kind, posted: false, data, updated_at: nowIso });
+      const draftId = ins[0] && ins[0].id;
+
+      // Предварителният номер — само за показване, не се взима.
+      let previewNo = "";
+      try {
+        const serCfg = await cfg("invoice_series");
+        const ser = ((serCfg && serCfg.series) || {})[seriesKey] || {};
+        previewNo = kind === "proforma"
+          ? (ser.pfPrefix != null ? String(ser.pfPrefix) : (ser.lang === "en" ? "PF-" : "ПФ-")) + String(Math.max(1, Math.floor(Number(ser.pfNext) || 1))).padStart(6, "0")
+          : String(ser.next || "");
+      } catch (_e) { /* не е критично */ }
+
+      const result = {
+        draftId, status: "чернова", previewNo: previewNo || null,
+        totals: { gross, discount, net: t.net, vat: t.vat, total: t.total },
+        warnings, confirmToken: token, confirmExpiresAt: expiresAt,
+        note: "Номерът НЕ е взет — взима се чак при issue_document, след изрично „ОК“ от Данко. previewNo може да мръдне, ако междувременно офисът издаде документ.",
+      };
+      await mcpAudit("create_document_draft", a, { draftId, totals: result.totals, warnings }, draftId, null, true);
+      return result;
+    },
+  },
+  {
+    name: "issue_document",
+    description: "ЗАПИС: ИЗДАВА чернова — взима номер от серията (атомарно, в една транзакция с базата) и заключва документа. Изисква draftId и валидния confirmToken от черновата, СЛЕД изрично „ОК“ от Данко в чата. Над тавана по сума отказва (ръчно издаване в Системата). Издадена фактура става и вземане от клиента.",
+    inputSchema: { type: "object", required: ["draftId", "confirmToken"], properties: {
+      draftId: { type: "number", description: "Id на черновата от create_document_draft" },
+      confirmToken: { type: "string", description: "Кодът за потвърждение от черновата" },
+    } },
+    run: async (a) => {
+      const doc = await loadDoc(a.draftId);
+      if (!doc) {
+        const r = errOut("draft_not_found", `Няма чернова с draftId ${a.draftId}.`);
+        await mcpAudit("issue_document", a, r, a.draftId, null, false);
+        return r;
+      }
+      if (doc.posted || doc.docNo) {
+        const r = errOut("already_issued", `Документът вече е издаден с № ${doc.docNo || "?"} — повторно издаване няма.`);
+        await mcpAudit("issue_document", a, r, doc.id, doc.docNo, false);
+        return r;
+      }
+      const tk = await checkToken(doc, String(a.confirmToken || ""));
+      if (!tk.ok) { await mcpAudit("issue_document", a, (tk as any).err, doc.id, null, false); return (tk as any).err; }
+      const st = await writeSettings();
+      const issued = await dbRpc("mcp_issue_document", { p_draft_id: Number(doc.id), p_max_total: st.maxAutoTotalEur });
+      if (!issued || issued.ok !== true) {
+        const code = (issued && issued.error) || "issue_failed";
+        const msg: any = {
+          draft_not_found: "Черновата я няма вече.",
+          already_issued: "Документът междувременно е издаден.",
+          draft_changed: "Черновата е променяна след кода за потвърждение — прегледай я наново (create_document_draft) и поискай ново „ОК“.",
+          over_limit: `Сумата е над тавана от ${moneyFmt(st.maxAutoTotalEur)} € с ДДС — този документ се издава ръчно в Системата.`,
+          series_missing: "Серията липсва в invoice_series — провери настройките на Фактуриране.",
+        };
+        const r = errOut(code, msg[code] || "Издаването не мина.");
+        await mcpAudit("issue_document", a, r, doc.id, null, false);
+        return r;
+      }
+      const docNo = issued.docNo;
+      const fresh = await loadDoc(doc.id);
+      const warnings: string[] = [];
+      // Фактурата става вземане (проформата — не), клиентът влиза в указателя.
+      try { if (await recvAddForInvoice(fresh)) warnings.push("Фактурата е добавена във Вземания."); }
+      catch (e) { warnings.push("Вземането не се записа само: " + ((e as any)?.message || e) + " — добави го ръчно във Вземания."); }
+      const pw = await partnerEnsure(fresh);
+      if (pw) warnings.push(pw);
+      let pdfUrl: string | null = null;
+      try {
+        const seller = await sellerProfile();
+        const pdf = await buildDocumentPdf(fresh, seller, false);
+        pdfUrl = (await storagePdfUrl(fresh.id, fresh, pdf)).pdfUrl;
+      } catch (e) { warnings.push("PDF-ът не се генерира (" + ((e as any)?.message || e) + ") — опитай пак с document_pdf."); }
+      const result = { id: fresh.id, docNo, status: "издадена", totals: fresh.totals || null, pdfUrl, warnings };
+      await mcpAudit("issue_document", a, { docNo, pdf: !!pdfUrl, warnings }, fresh.id, docNo, true);
+      return result;
+    },
+  },
+  {
+    name: "document_pdf",
+    description: "ЗАПИС-ПАКЕТ: връща PDF на документ (чернова или издаден) като временен линк за 24 часа. Черновата излиза с воден знак ЧЕРНОВА и без номер. Подай id (издаден) или draftId (чернова) от този сървър.",
+    inputSchema: { type: "object", properties: {
+      id: { type: "number", description: "Id на издаден документ" },
+      draftId: { type: "number", description: "Id на чернова" },
+    } },
+    run: async (a) => {
+      const id = a.id != null ? a.id : a.draftId;
+      const doc = await loadDoc(id);
+      if (!doc) return errOut("draft_not_found", `Няма документ с id ${id}.`);
+      if (doc.kind !== "proforma" && doc.kind !== "invoice") return errOut("invalid_kind", "PDF оттук има само за проформи и фактури.");
+      const seller = await sellerProfile();
+      const draft = !doc.posted;
+      const pdf = await buildDocumentPdf(doc, seller, draft);
+      const out = await storagePdfUrl(doc.id, doc, pdf);
+      return { ...out, draft, docNo: doc.docNo || null };
+    },
+  },
+  {
+    name: "email_document",
+    description: "ЗАПИС: изпраща ИЗДАДЕН документ по имейл с прикачен PDF — от адреса, от който Системата праща документи. Ако получателят е различен от emailTo на черновата, иска валиден confirmToken (ново потвърждение от Данко). Попълва emailedAt/emailedTo.",
+    inputSchema: { type: "object", required: ["id", "to"], properties: {
+      id: { type: "number", description: "Id на издадения документ" },
+      to: { type: "string", description: "Имейл на получателя" },
+      cc: { type: "string", description: "Копие до (по избор)" },
+      subject: { type: "string", description: "Тема (по подразбиране: вид + № + Данко Системс)" },
+      body: { type: "string", description: "Текст на писмото (по избор, кратък стандартен ако липсва)" },
+      confirmToken: { type: "string", description: "Кодът от черновата — нужен само при получател, РАЗЛИЧЕН от emailTo на черновата" },
+    } },
+    run: async (a) => {
+      const doc = await loadDoc(a.id);
+      if (!doc) { const r = errOut("draft_not_found", `Няма документ с id ${a.id}.`); await mcpAudit("email_document", { id: a.id, to: a.to, subject: a.subject }, r, a.id, null, false); return r; }
+      if (!doc.posted || !doc.docNo) {
+        const r = errOut("not_issued", "Изпращат се само ИЗДАДЕНИ документи — първо issue_document.");
+        await mcpAudit("email_document", { id: a.id, to: a.to, subject: a.subject }, r, doc.id, doc.docNo, false);
+        return r;
+      }
+      const to = String(a.to || "").trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+        const r = errOut("email_failed", "Невалиден имейл на получателя.");
+        await mcpAudit("email_document", { id: a.id, to, subject: a.subject }, r, doc.id, doc.docNo, false);
+        return r;
+      }
+      // Полученият при черновата emailTo е предварително потвърденият адрес.
+      if (to.toLowerCase() !== String(doc.emailTo || "").trim().toLowerCase()) {
+        const tk = await checkToken(doc, String(a.confirmToken || ""));
+        if (!tk.ok) {
+          const base = (tk as any).err;
+          const r = errOut(base.error.code, `Получателят е различен от потвърдения в черновата (${doc.emailTo || "няма"}). ${base.error.message}`);
+          await mcpAudit("email_document", { id: a.id, to, subject: a.subject }, r, doc.id, doc.docNo, false);
+          return r;
+        }
+      }
+      const en = (doc.seriesKey || "2") === "1";
+      const kindW = doc.kind === "proforma" ? (en ? "Proforma invoice" : "Проформа фактура") : (en ? "Invoice" : "Фактура");
+      const subject = String(a.subject || "").trim() || `${kindW} ${en ? "No" : "№"} ${doc.docNo} — ${en ? "DANKO SYSTEMS Ltd." : "Данко Системс ООД"}`;
+      const textBody = String(a.body || "").trim() || (en
+        ? `Dear colleagues,\n\nPlease find attached ${kindW.toLowerCase()} No ${doc.docNo} dated ${fmtDMY(doc.issueDate)}.\n\nBest regards,\nDANKO SYSTEMS Ltd.`
+        : `Здравейте,\n\nПриложено изпращаме ${kindW.toLowerCase()} № ${doc.docNo} от ${fmtDMY(doc.issueDate)}.\n\nПоздрави,\nДанко Системс ООД`);
+      try {
+        const seller = await sellerProfile();
+        const pdf = await buildDocumentPdf(doc, seller, false);
+        const cc = String(a.cc || "").trim();
+        await brevoSendDoc([to], cc && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cc) ? [cc] : [], subject, textBody, { name: pdfFileName(doc), content: b64(pdf) });
+      } catch (e) {
+        const r = errOut("email_failed", "Имейлът не тръгна: " + ((e as any)?.message || e) + " Документът си остава издаден.");
+        await mcpAudit("email_document", { id: a.id, to, subject }, r, doc.id, doc.docNo, false);
+        return r;
+      }
+      const emailedAt = new Date().toISOString();
+      try {
+        const freshRows = await dbFetch(`invoices?select=id,data&id=eq.${Number(doc.id)}`);
+        const curData = (freshRows[0] && freshRows[0].data) || {};
+        await dbWrite("PATCH", `invoices?id=eq.${Number(doc.id)}`, { data: { ...curData, emailedAt, emailedTo: to }, updated_at: emailedAt });
+      } catch (e) {
+        const r = { ok: true, warning: "Писмото Е изпратено, но отметката emailedAt не се записа: " + ((e as any)?.message || e) };
+        await mcpAudit("email_document", { id: a.id, to, subject }, r, doc.id, doc.docNo, true);
+        return r;
+      }
+      await rememberClientMail((doc.client && doc.client.name) || "", to);
+      const result = { ok: true, docNo: doc.docNo, emailedAt, emailedTo: to };
+      await mcpAudit("email_document", { id: a.id, to, subject }, result, doc.id, doc.docNo, true);
+      return result;
+    },
+  },
+  {
+    name: "discard_draft",
+    description: "ЗАПИС: изтрива ЧЕРНОВА, направена през MCP (status „чернова“, без номер). Издадени документи и чернови на офиса не се пипат.",
+    inputSchema: { type: "object", required: ["draftId"], properties: {
+      draftId: { type: "number", description: "Id на черновата" },
+    } },
+    run: async (a) => {
+      const doc = await loadDoc(a.draftId);
+      if (!doc) { const r = errOut("draft_not_found", `Няма чернова с draftId ${a.draftId}.`); await mcpAudit("discard_draft", a, r, a.draftId, null, false); return r; }
+      if (doc.posted || doc.docNo) {
+        const r = errOut("already_issued", `Документ № ${doc.docNo} е ИЗДАДЕН — не се трие оттук (анулиране/кредитно само ръчно в Системата).`);
+        await mcpAudit("discard_draft", a, r, doc.id, doc.docNo, false);
+        return r;
+      }
+      if (doc.createdVia !== "mcp") {
+        const r = errOut("not_mcp_draft", "Тази чернова е правена от офиса в Системата — изтрий я оттам, не оттук.");
+        await mcpAudit("discard_draft", a, r, doc.id, null, false);
+        return r;
+      }
+      await dbWrite("DELETE", `invoices?id=eq.${Number(doc.id)}&posted=eq.false&doc_no=is.null`, undefined);
+      const result = { ok: true, deleted: doc.id };
+      await mcpAudit("discard_draft", a, result, doc.id, null, true);
+      return result;
+    },
+  },
+];
+const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft"]);
+
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.4.0" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.5.0" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }
@@ -799,20 +1804,24 @@ function tokenEq(want: string, got: string): boolean {
   for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ got.charCodeAt(i);
   return diff === 0;
 }
-/* Два ключа: MCP_TOKEN = ПЪЛЕН достъп (вкл. заплатите);
-   MCP_TOKEN_LIMITED (по избор) = всичко БЕЗ чувствителните справки.
-   Данко решава кой ключ на кого да даде. */
-function tokenAccess(req: Request): "full" | "limited" | null {
+/* Три ключа: MCP_WRITE_KEY = четене + ЗАПИС (проформи/фактури — само Данко);
+   MCP_TOKEN = ПЪЛНО четене (вкл. заплатите); MCP_TOKEN_LIMITED (по избор) =
+   четене БЕЗ чувствителните справки. Данко решава кой ключ на кого да даде. */
+type Access = "write" | "full" | "limited";
+function tokenAccess(req: Request): Access | null {
   const u = new URL(req.url);
   const parts = u.pathname.split("/").filter(Boolean);
   const got = parts[parts.length - 1] !== "mcp" ? parts[parts.length - 1] : (req.headers.get("x-mcp-token") || "");
+  if (tokenEq(ENV("MCP_WRITE_KEY"), got)) return "write";
   if (tokenEq(ENV("MCP_TOKEN"), got)) return "full";
   if (tokenEq(ENV("MCP_TOKEN_LIMITED"), got)) return "limited";
   return null;
 }
 
-async function handleRpc(msg: any, access: "full" | "limited"): Promise<any | null> {
+async function handleRpc(msg: any, access: Access): Promise<any | null> {
   const { id, method, params } = msg || {};
+  // Записът е достъпен само с MCP_WRITE_KEY, И САМО ако секретът е зададен.
+  const writeOn = access === "write" && !!ENV("MCP_WRITE_KEY");
   if (typeof method !== "string" || !method) return rpcError(id, -32600, "Invalid Request.");
   if (method === "initialize") {
     const asked = params && params.protocolVersion;
@@ -820,26 +1829,39 @@ async function handleRpc(msg: any, access: "full" | "limited"): Promise<any | nu
       protocolVersion: PROTOCOLS.has(asked) ? asked : "2025-06-18",
       capabilities: { tools: {} },
       serverInfo: SERVER_INFO,
-      instructions: "Справки само за четене от ERP-то на Данко Системс (металообработка, Пловдив). Суми: EUR без ДДС, освен където е казано друго. Отговаряй на български.",
+      instructions: "Справки от ERP-то на Данко Системс (металообработка, Пловдив). Суми: EUR без ДДС, освен където е казано друго. Отговаряй на български."
+        + (writeOn
+          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“."
+          : " Само четене — никакъв запис."),
     });
   }
   if (method === "notifications/initialized" || String(method || "").startsWith("notifications/")) return null;   // без отговор
   if (method === "ping") return rpcResult(id, {});
   if (method === "tools/list") {
-    const visible = TOOLS.filter((t) => !(t as any).sensitive || access === "full");
-    return rpcResult(id, { tools: visible.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) });
+    const visible = TOOLS.filter((t) => !(t as any).sensitive || access === "full" || access === "write");
+    const all = writeOn ? [...visible, ...WRITE_TOOLS] : visible;
+    return rpcResult(id, { tools: all.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) });
   }
   if (method === "tools/call") {
     const name = params && params.name;
-    const tool = TOOLS.find((t) => t.name === name);
-    if (!tool) return rpcError(id, -32602, `Няма инструмент „${name}".`);
-    if ((tool as any).sensitive && access !== "full") {
+    const tool = TOOLS.find((t) => t.name === name) || (writeOn ? WRITE_TOOLS.find((t) => t.name === name) : undefined);
+    if (!tool) {
+      // Опит за записващ инструмент без ключа за запис → отказ + одит.
+      if (WRITE_TOOLS.some((t) => t.name === name)) {
+        if (WRITE_TOOL_NAMES.has(String(name))) await mcpAudit(String(name), (params && params.arguments) || {}, { denied: "няма ключ за запис" }, null, null, false);
+        return rpcResult(id, { content: [{ type: "text", text: "Този ключ няма достъп до записващите инструменти." }], isError: true });
+      }
+      return rpcError(id, -32602, `Няма инструмент „${name}“.`);
+    }
+    if ((tool as any).sensitive && access === "limited") {
       return rpcResult(id, { content: [{ type: "text", text: "Този ключ няма достъп до тази справка." }], isError: true });
     }
     try {
       const res = await tool.run((params && params.arguments) || {});
-      return rpcResult(id, { content: [{ type: "text", text: JSON.stringify(res) }], isError: false });
+      const isErr = !!(res && (res as any).error);
+      return rpcResult(id, { content: [{ type: "text", text: JSON.stringify(res) }], isError: isErr });
     } catch (e: any) {
+      if (WRITE_TOOL_NAMES.has(String(name))) await mcpAudit(String(name), (params && params.arguments) || {}, { thrown: String(e && e.message || e) }, null, null, false);
       return rpcResult(id, { content: [{ type: "text", text: "Грешка: " + (e && e.message || String(e)) }], isError: true });
     }
   }
