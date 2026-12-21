@@ -1939,7 +1939,7 @@ const recvBrief = (p: any) => ({
    НЕ записваме (по заданието — от офиса). Номерата често са само последните
    цифри; отрязаното („..“) се допълва с до 3 фактури на клиента, които
    довършват сбора точно. */
-function multiInvoiceMatch(sms: SmsParsed, positive: any[], parsed: any, warnings: string[]): any {
+async function multiInvoiceMatch(sms: SmsParsed, positive: any[], parsed: any, warnings: string[], writeOn: boolean): Promise<any> {
   const mine = positive.filter((p: any) => payerMatches(sms.payer, p.client));
   const pool = mine.length ? mine : positive;
   const owed = (p: any) => (p.paid ? r2(num(p.amount)) : recvLeft(p));
@@ -1973,22 +1973,43 @@ function multiInvoiceMatch(sms: SmsParsed, positive: any[], parsed: any, warning
   if (missing.length) warnings.push(`Не намерих фактура за: ${missing.join(", ")}.`);
   if (added.length) warnings.push(`Банката е отрязала част от номерата — сборът се допълва точно с ${added.map((p: any) => p.invoiceNo).join(", ")} (провери).`);
   if (!complete) warnings.push(`Сборът на намерените фактури е ${moneyFmt(sum)} €, а преводът е ${moneyFmt(sms.amount)} € (разлика ${moneyFmt(rest)} €).`);
-  return {
+  const somePaid = all.some((p: any) => p.paid);
+  if (somePaid && !allPaid) warnings.push("Част от фактурите вече са отбелязани като платени — такъв превод се отбелязва от офиса.");
+  const badCur = all.some((p: any) => String(p.currency || "EUR").toUpperCase() !== sms.currency);
+  if (badCur) warnings.push(`Част от фактурите не са в ${sms.currency} — такъв превод се отбелязва от офиса.`);
+  const out: any = {
     parsed: { ...parsed, invoiceList: sms.multi, listCut: sms.multiCut },
     result: "multi_invoice",
     invoices: all.map((p: any) => ({ ...recvBrief(p), paid: !!p.paid, paidDate: p.paidDate || null, guessed: added.includes(p) })),
     sumInvoices: sum, complete, allPaid,
     checks: complete ? ["сборът на фактурите съвпада с превода"] : [],
     warnings: allPaid ? [...warnings, "Всички тези фактури вече са отбелязани като платени — нищо не записвам."] : warnings,
-    nextStep: allPaid
-      ? "Кажи на Данко, че преводът покрива тези фактури и те вече са отбелязани като платени."
-      : "Превод за няколко фактури — Claude не го записва (по заданието). Покажи на Данко списъка и сбора; отбелязва се от офиса (Вземания → ✓ Платено за всяка).",
   };
+  const recordable = complete && !somePaid && !badCur && all.length >= 2 && all.length <= 20 && missing.length === 0;
+  if (allPaid) out.nextStep = "Кажи на Данко, че преводът покрива тези фактури и те вече са отбелязани като платени.";
+  else if (!recordable) out.nextStep = "Покажи на Данко какво е намерено и защо не може да се запише наведнъж; отбелязва се от офиса (Вземания).";
+  else if (!writeOn) out.nextStep = "Този ключ е само за четене — плащането се отбелязва от офиса (или с ключа за запис).";
+  else {
+    // Всяка фактура взема остатъка си; закръглянето (до 0,01) отива на последната.
+    const amounts = all.map((p: any) => recvLeft(p));
+    amounts[amounts.length - 1] = r2(amounts[amounts.length - 1] + rest);
+    const expMs = Date.now() + 30 * 60 * 1000;
+    const m: any[] = [];
+    for (let i = 0; i < all.length; i++) m.push([all[i].id, amounts[i], (await sha256hex(JSON.stringify(all[i]))).slice(0, 32)]);
+    const confirmToken = await payTokenMake({ m, d: sms.date, c: sms.currency, e: expMs });
+    const ref = `UBB ${fmtDMY(sms.date)}${sms.time ? " " + sms.time : ""}`;
+    out.confirmToken = confirmToken;
+    out.confirmExpiresAt = new Date(expMs).toISOString();
+    out.recordWith = { items: all.map((p: any, i: number) => ({ receivableId: p.id, amount: amounts[i] })), date: sms.date, source: "sms", ref, confirmToken };
+    out.autoConfirm = false;
+    out.nextStep = "Покажи на Данко списъка фактури (номер, клиент, сума), сбора и отбелязаните с „провери“; записвай с record_payment (полетата от recordWith) САМО след неговото „Да“ — едно „Да“ за всички, записват се наведнъж.";
+  }
+  return out;
 }
 
 const MATCH_TOOL: Tool = {
   name: "match_bank_payment",
-  description: "ВЗЕМАНИЯ — ПЛАЩАНЕ ПО СМС: подаваш суровия текст на СМС от ОББ за входящ превод („UBB: Poluchen e prevod …“). Разпознава сума, наредител, № фактура и дата и намира фактурата във Вземания: result full / partial / overpaid / already_paid, или грешка not_found с до 5 кандидата. Плащане по ПРОФОРМА (PF-…): ако по нея е издадена фактура — съпоставя с нея; иначе result proforma_no_invoice (нищо за запис — предложи да се издаде фактурата). НИЩО НЕ ЗАПИСВА. Покажи на Данко фактура, клиент, сума и остатък и чакай „Да“; после record_payment с полетата от recordWith (само с ключа за запис). Ако Данко избере кандидат — пусни пак с receivableId.",
+  description: "ВЗЕМАНИЯ — ПЛАЩАНЕ ПО СМС: подаваш суровия текст на СМС от ОББ за входящ превод („UBB: Poluchen e prevod …“). Разпознава сума, наредител, № фактура и дата и намира фактурата във Вземания: result full / partial / overpaid / already_paid, или грешка not_found с до 5 кандидата. Превод за НЯКОЛКО фактури („INV. 3099+3104+..“): result multi_invoice със списъка; ако сборът излиза точно и никоя не е платена — recordWith с items за едно общо „Да“. Плащане по ПРОФОРМА (PF-…): ако по нея е издадена фактура — съпоставя с нея; иначе result proforma_no_invoice (нищо за запис — предложи да се издаде фактурата). НИЩО НЕ ЗАПИСВА. Покажи на Данко фактура, клиент, сума и остатък и чакай „Да“; после record_payment с полетата от recordWith (само с ключа за запис). Ако Данко избере кандидат — пусни пак с receivableId.",
   inputSchema: { type: "object", required: ["text"], properties: {
     text: { type: "string", description: "Суровият текст на СМС-а от банката" },
     receivableId: { type: "number", description: "По избор: id на реда, избран от Данко измежду кандидатите" },
@@ -2035,8 +2056,9 @@ const MATCH_TOOL: Tool = {
     // фактура (fromProformaId) — съпоставяме с нейното вземане; иначе само казваме.
     let proforma: any = null;
     if (!row && !proforma && sms!.multi.length >= 2) {
-      const r = multiInvoiceMatch(sms!, positive, parsed, warnings);
-      await mcpAudit("match_bank_payment", logIn, r, null, null, true);
+      const r = await multiInvoiceMatch(sms!, positive, parsed, warnings, !!(ctx && ctx.writeOn));
+      const { confirmToken: _t, recordWith: _w, ...forLog } = r;
+      await mcpAudit("match_bank_payment", logIn, forLog, null, null, true);
       return r;
     }
     if (!row && sms!.proformaNo) {
@@ -2143,60 +2165,79 @@ export const _payTest = { payerMatches, parseBankSms, payerKey };   // само 
 
 WRITE_TOOLS.push({
   name: "record_payment",
-  description: "ЗАПИС: отбелязва плащане по фактура във Вземания — САМО след „Да“ от Данко (или при autoConfirm от match_bank_payment). Подавай полетата от recordWith на match_bank_payment. Добавя {date, amount, source, ref} в плащанията на реда; при покрита сума фактурата става платена. Отказва повторен запис на същото плащане и промяна на реда от офиса междувременно (conflict).",
-  inputSchema: { type: "object", required: ["receivableId", "amount", "date", "confirmToken"], properties: {
-    receivableId: { type: "number", description: "id на реда във Вземания (от match_bank_payment)" },
-    amount: { type: "number", description: "Сумата на превода" },
+  description: "ЗАПИС: отбелязва плащане във Вземания — САМО след „Да“ от Данко (или при autoConfirm от match_bank_payment). Подавай ТОЧНО полетата от recordWith на match_bank_payment. Една фактура: receivableId + amount. Превод за НЯКОЛКО фактури: items [{receivableId, amount}] — едно „Да“ за всички, записват се наведнъж (всички или нито една). Добавя {date, amount, source, ref} в плащанията на реда; при покрита сума фактурата става платена. Отказва повторен запис на същото плащане и промяна на реда от офиса междувременно (conflict).",
+  inputSchema: { type: "object", required: ["date", "confirmToken"], properties: {
+    receivableId: { type: "number", description: "Една фактура: id на реда във Вземания (от match_bank_payment)" },
+    amount: { type: "number", description: "Една фактура: сумата на превода" },
+    items: { type: "array", description: "Няколко фактури: [{receivableId, amount}] от recordWith", items: { type: "object", properties: { receivableId: { type: "number" }, amount: { type: "number" } } } },
     date: { type: "string", description: "Дата на плащането ГГГГ-ММ-ДД" },
     confirmToken: { type: "string", description: "Кодът от match_bank_payment (важи 30 минути)" },
     source: { type: "string", description: "Източник, по подразбиране „sms“" },
     ref: { type: "string", description: "Препратка, напр. „UBB 21.12.2026 11:00“" },
   } },
   run: async (a) => {
-    const amt = r2(num(a.amount));
     const date = String(a.date || "").trim();
     const source = String(a.source || "sms").slice(0, 20);
     const ref = String(a.ref || "").slice(0, 80);
-    const logIn = { receivableId: a.receivableId, amount: amt, date, source, ref };
+    const multi = Array.isArray(a.items) && a.items.length > 0;
+    const req = multi
+      ? a.items.slice(0, 20).map((x: any) => ({ id: Number(x && x.receivableId), amount: r2(num(x && x.amount)) }))
+      : [{ id: Number(a.receivableId), amount: r2(num(a.amount)) }];
+    const logIn = multi ? { items: req, date, source, ref } : { receivableId: a.receivableId, amount: req[0].amount, date, source, ref };
     const fail = async (r: any, no: any = null) => { await mcpAudit("record_payment", logIn, r, null, no, false); return r; };
     const tk = await payTokenCheck(String(a.confirmToken || ""));
     if (tk.err) return fail(tk.err);
     const pl = tk.pl;
-    if (Number(pl.r) !== Number(a.receivableId) || Math.abs(Number(pl.a) - amt) > 0.004 || pl.d !== date) {
-      return fail(errOut("token_invalid", "Кодът за потвърждение е за друго плащане (ред, сума или дата се различават) — пусни match_bank_payment отново."));
+    // Кодът е подписан за точно тези редове и суми (и тази дата).
+    const tok: any[] = Array.isArray(pl.m) ? pl.m.map((x: any) => ({ id: Number(x[0]), amount: Number(x[1]), h: String(x[2]) })) : [{ id: Number(pl.r), amount: Number(pl.a), h: String(pl.h) }];
+    const same = tok.length === req.length && tok.every((t, i) => t.id === req[i].id && Math.abs(t.amount - req[i].amount) <= 0.004) && pl.d === date;
+    if (!same || req.some((x: any) => !(x.amount > 0) || !x.id)) {
+      return fail(errOut("token_invalid", "Кодът за потвърждение е за друго плащане (редове, суми или дата се различават) — пусни match_bank_payment отново."));
     }
     for (let attempt = 0; attempt < 4; attempt++) {
       const { data, list, updatedAt } = await recvRead();
-      const idx = list.findIndex((p: any) => Number(p.id) === Number(a.receivableId));
-      if (idx < 0) return fail(errOut("not_found", `Редът ${a.receivableId} вече го няма във Вземания.`));
-      const row = list[idx];
-      const pays = Array.isArray(row.payments) ? row.payments : [];
-      if (pays.some((x: any) => String(x.date || "") === date && Math.abs(num(x.amount) - amt) < 0.005)) {
-        return fail(errOut("duplicate_payment", `Това плащане (${moneyFmt(amt)} € на ${fmtDMY(date)}) вече е записано по фактура ${row.invoiceNo || ""}.`), row.invoiceNo);
-      }
-      if (row.paid) return fail(errOut("already_paid", `Фактура ${row.invoiceNo || ""} вече е отбелязана като платена — нищо не записах.`), row.invoiceNo);
-      if (String(row.currency || "EUR").toUpperCase() !== String(pl.c || "EUR")) {
-        return fail(errOut("currency_mismatch", "Валутата на превода е различна от тази на фактурата."), row.invoiceNo);
-      }
-      if (await sha256hex(JSON.stringify(row)) !== pl.h) {
-        return fail(errOut("conflict", "Редът във Вземания е променен след проверката (вероятно от офиса) — нищо не записах. Пусни match_bank_payment отново и питай Данко."), row.invoiceNo);
-      }
-      const newPays = [...pays, { date, amount: amt, source, ref }];
-      const paidTotal = r2(newPays.reduce((s: number, x: any) => s + num(x.amount), 0));
-      const full = paidTotal >= num(row.amount) - 0.01;
-      const newRow = { ...row, payments: newPays, ...(full ? { paid: true, paidDate: date } : {}) };
       const newList = list.slice();
-      newList[idx] = newRow;
+      const done: any[] = [];
+      for (let i = 0; i < tok.length; i++) {
+        const t = tok[i];
+        const idx = list.findIndex((p: any) => Number(p.id) === t.id);
+        if (idx < 0) return fail(errOut("not_found", `Редът ${t.id} вече го няма във Вземания — нищо не записах.`));
+        const row = list[idx];
+        const amt = req[i].amount;
+        const pays = Array.isArray(row.payments) ? row.payments : [];
+        if (pays.some((x: any) => String(x.date || "") === date && Math.abs(num(x.amount) - amt) < 0.005)) {
+          return fail(errOut("duplicate_payment", `Това плащане (${moneyFmt(amt)} € на ${fmtDMY(date)}) вече е записано по фактура ${row.invoiceNo || ""}${multi ? " — нищо не записах" : ""}.`), row.invoiceNo);
+        }
+        if (row.paid) return fail(errOut("already_paid", `Фактура ${row.invoiceNo || ""} вече е отбелязана като платена — нищо не записах.`), row.invoiceNo);
+        if (String(row.currency || "EUR").toUpperCase() !== String(pl.c || "EUR")) {
+          return fail(errOut("currency_mismatch", "Валутата на превода е различна от тази на фактурата."), row.invoiceNo);
+        }
+        if (!(await sha256hex(JSON.stringify(row))).startsWith(t.h) || t.h.length < 24) {
+          return fail(errOut("conflict", `Редът на фактура ${row.invoiceNo || ""} е променен след проверката (вероятно от офиса) — нищо не записах. Пусни match_bank_payment отново и питай Данко.`), row.invoiceNo);
+        }
+        const newPays = [...pays, { date, amount: amt, source, ref }];
+        const paidTotal = r2(newPays.reduce((s: number, x: any) => s + num(x.amount), 0));
+        const full = paidTotal >= num(row.amount) - 0.01;
+        const newRow = { ...row, payments: newPays, ...(full ? { paid: true, paidDate: date } : {}) };
+        newList[idx] = newRow;
+        done.push({ row, newRow, paidTotal });
+      }
       const nowIso = new Date().toISOString();
       const cond = updatedAt ? `updated_at=eq.${encodeURIComponent(updatedAt)}` : "updated_at=is.null";
       const wrote = await dbWrite("PATCH", `app_config?id=eq.receivables&${cond}`, { data: { ...data, list: newList }, updated_at: nowIso });
-      if (!wrote.length) continue;   // някой писа междувременно — чета наново и проверявам реда
-      const left = r2(num(row.amount) - paidTotal);
+      if (!wrote.length) continue;   // някой писа междувременно — чета наново и проверявам редовете
       const unpaidCount = newList.filter((p: any) => !p.paid && (p.docType || "Фактура") !== "Стокова" && recvLeft(p) > 0.005).length;
-      const result: any = { ok: true, receivableId: row.id, invoiceNo: row.invoiceNo || null, client: row.client || "",
-        paid: !!newRow.paid, paidDate: newRow.paid ? (newRow.paidDate || date) : null, paidTotal, left: Math.max(0, left), unpaidCount };
-      if (left < -0.01) result.overpaid = r2(-left);
-      await mcpAudit("record_payment", logIn, result, null, row.invoiceNo || null, true);
+      const one = (d: any) => {
+        const left = r2(num(d.row.amount) - d.paidTotal);
+        const o: any = { receivableId: d.row.id, invoiceNo: d.row.invoiceNo || null, client: d.row.client || "",
+          paid: !!d.newRow.paid, paidDate: d.newRow.paid ? (d.newRow.paidDate || date) : null, paidTotal: d.paidTotal, left: Math.max(0, left) };
+        if (left < -0.01) o.overpaid = r2(-left);
+        return o;
+      };
+      const result: any = multi
+        ? { ok: true, items: done.map(one), total: r2(req.reduce((s: number, x: any) => s + x.amount, 0)), unpaidCount }
+        : { ok: true, ...one(done[0]), unpaidCount };
+      await mcpAudit("record_payment", logIn, result, null, done.map((d) => d.row.invoiceNo || "").join(",").slice(0, 200) || null, true);
       return result;
     }
     return fail(errOut("conflict", "Вземанията се записват в момента и от другаде — нищо не записах. Опитай пак след малко."));
