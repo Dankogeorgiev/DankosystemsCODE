@@ -3700,6 +3700,7 @@ WRITE_TOOLS.push({
       total: draft.total, deadline: draft.deadline || null, status: "нова",
       ...(res.renumbered ? { note: "Офисът записа заявка в същия момент — тази получи следващия свободен номер." } : {}),
       message: `Създадена заявка №${res.ourNo} за ${draft.clientName}, ${moneyFmt(draft.total)} €, статус „нова“.`,
+      next: "Кажи на Данко номера и го попитай (бутони „Потвърди на клиента“ / „Без писмо“) дали да се прати на клиента потвърждение, че заявката е получена и планирана. При „Потвърди на клиента“: order_confirmation_draft с orderId = id → покажи писмото → send_order_confirmation САМО след „Изпрати потвърждението“.",
     };
     await mcpAudit("confirm_order", logIn, result, null, res.ourNo, true);
     return result;
@@ -4422,13 +4423,251 @@ TOOLS.push({
 });
 export const _pcTest = { pcNewName, pcCommonRun };
 
+/* ============ ПОТВЪРЖДЕНИЕ КЪМ КЛИЕНТА: „заявката е получена и планирана“ ============
+   Огледало на бутона в Системата (erpMailOrderAckTpl, erp-email-auto.js): нашият и
+   клиентският №, изделията с бройките и срокът — БЕЗ цени. Език по държавата на
+   клиента (България → български, останалите → английски). Нищо не тръгва само:
+   order_confirmation_draft показва писмото, send_order_confirmation го праща
+   едва след „Изпрати потвърждението“ от Данко. Изпращането се отбелязва на
+   заявката (ackMail) — същото поле, което чете и Системата. */
+const OA_EMAIL_RX = /^[A-Za-z0-9._%+'\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/;
+const oaNum = (x: any): string => {
+  const v = Math.round(num(x) * 1000) / 1000;
+  const [i, f] = String(Math.abs(v)).split(".");
+  return (v < 0 ? "-" : "") + (i.length > 4 ? i.replace(/\B(?=(\d{3})+(?!\d))/g, " ") : i) + (f ? "," + f : "");
+};
+function oaIsBg(clientName: string, country: string): boolean {
+  const c = String(country || "").trim().toLowerCase().replace(/\./g, "");
+  if (c) return /^(bg|bgr|bulgaria|българия|р българия|република българия)$/.test(c);
+  return /[а-яё]/i.test(String(clientName || ""));
+}
+function oaLetter(o: any, person: string, bg: boolean, cnames: Record<string, string> | null): { subject: string; text: string } {
+  const no = String(o.ourNo || "").trim(), cno = String(o.clientNo || "").trim();
+  const due = fmtDMY(String(o.deadline || "").slice(0, 10));
+  const unitEn = (u: any) => { const x = String(u || "").trim().toLowerCase().replace(/\./g, ""); return (!x || x === "бр") ? "pcs" : (x === "кг" ? "kg" : (x === "м" ? "m" : (x === "к-т" || x === "компл" ? "set" : String(u)))); };
+  const rows = (Array.isArray(o.lines) ? o.lines : []).map((l: any) => {
+    const q = l.qty !== "" && l.qty != null && num(l.qty) ? oaNum(l.qty) : "";
+    if (bg) {
+      const nm = String(l.name || l.code || "").trim();
+      return nm ? `• ${nm}${q ? " — " + q + " " + (l.unit || "бр.") : ""}` : "";
+    }
+    const nm = String(l.clientName || (cnames && l.productId != null && cnames[String(l.productId)]) || l.name || l.code || "").trim();
+    const cc = String(l.clientCode || "").trim();
+    return nm ? `• ${cc && !nm.includes(cc) ? cc + " " : ""}${nm}${q ? " — " + q + " " + unitEn(l.unit) : ""}` : "";
+  }).filter(Boolean).join("\n");
+  if (bg) return {
+    subject: "Потвърждение на поръчка" + (no ? " №" + no : "") + (cno ? " (Ваш № " + cno + ")" : ""),
+    text: `Здравейте${person ? " " + person : ""},\n\nБлагодарим Ви за поръчката. Получихме я и я включихме в производствения си план.\n\n${no ? "Наш № на поръчката: " + no + "\n" : ""}${cno ? "Ваш №: " + cno + "\n" : ""}Очаквана дата на готовност: ${due}\n${rows ? "\nПоръчани изделия:\n" + rows + "\n" : ""}\nАко забележите неточност в изделията или количествата, моля, отговорете на това писмо.\nЩе Ви уведомим, щом поръчката бъде готова за експедиция.\n\nПоздрави,\nекип Данко Системс`,
+  };
+  return {
+    subject: "Order confirmation" + (no ? " No. " + no : "") + (cno ? " (your ref. " + cno + ")" : "") + " — DANKO Systems",
+    text: `Hello${person ? " " + person : ""},\n\nThank you for your order. We have received it and scheduled it for production.\n\n${no ? "Our order No.: " + no + "\n" : ""}${cno ? "Your reference: " + cno + "\n" : ""}Expected readiness date: ${due}\n${rows ? "\nItems ordered:\n" + rows + "\n" : ""}\nIf anything in the items or quantities is not correct, please reply to this e-mail.\nWe will let you know as soon as the order is ready for dispatch.\n\nBest regards,\nDANKO Systems team`,
+  };
+}
+async function oaSettings(): Promise<{ cc: string; replyTo: string; testRecipient: string }> {
+  let d: any = null;
+  try { d = await cfg("mcp_write_settings"); } catch (_e) { /* по подразбиране */ }
+  d = d || {};
+  const mail = (x: any) => (typeof x === "string" && OA_EMAIL_RX.test(x.trim()) ? x.trim() : "");
+  const po = await poSettings();
+  return {
+    cc: d.orderAckCc === "" ? "" : (mail(d.orderAckCc) || po.officeCc),
+    replyTo: mail(d.orderAckReplyTo) || mail(d.orderAckCc) || po.replyTo,
+    testRecipient: po.testRecipient,
+  };
+}
+async function oaLoadOrder(a: any): Promise<{ row?: any; err?: any }> {
+  const id = String(a.orderId || "").trim(), no = String(a.orderNo ?? "").trim().replace(/^№\s*/, "");
+  if (!id && !no) return { err: errOut("bad_input", "Подай orderId (от confirm_order) или orderNo — нашия № на заявката.") };
+  const rows = id
+    ? await dbFetch(`customer_orders?select=id,created_at,updated_at,data&id=eq.${encodeURIComponent(id)}`)
+    : await dbFetch(`customer_orders?select=id,created_at,updated_at,data&data->>ourNo=eq.${encodeURIComponent(no)}`);
+  if (!rows.length) return { err: errOut("not_found", id ? "Няма такава заявка." : `Няма заявка с наш № ${no}.`) };
+  if (rows.length > 1) return { err: errOut("ambiguous", `Има ${rows.length} заявки с № ${no} — подай orderId (виж orders_list).`) };
+  return { row: rows[0] };
+}
+// Имейл и лице: Контакти (по името на фирмата) → картонът на клиента; държавата е от картона.
+async function oaClient(o: any): Promise<{ person: string; email: string; country: string; source: string }> {
+  const cn = String(o.clientName || "").trim().toLowerCase();
+  let con: any = null;
+  try {
+    const cs = (await dbFetch("contacts?select=id,data")).map((r: any) => r.data || {}).filter((c: any) => String(c.company || "").trim());
+    if (cn) {
+      con = cs.find((c: any) => String(c.company).trim().toLowerCase() === cn)
+        || cs.find((c: any) => String(c.company).toLowerCase().includes(cn))
+        || cs.find((c: any) => cn.includes(String(c.company).trim().toLowerCase())) || null;
+    }
+  } catch (_e) { /* без Контакти — остава картонът */ }
+  let rec: any = null;
+  try {
+    const ps = await dbFetch("partners?select=id,name,email,person,country&kind=eq.customer");
+    if (o.clientId != null && String(o.clientId) !== "") rec = ps.find((p: any) => Number(p.id) === Number(o.clientId)) || null;
+    if (!rec && cn) rec = ps.find((p: any) => String(p.name || "").trim().toLowerCase() === cn) || null;
+  } catch (_e) { /* без картон */ }
+  const pick = (x: any) => { const m = String(x || "").split(/[,;\s]+/).map((s) => s.trim()).find((s) => OA_EMAIL_RX.test(s)); return m || ""; };
+  const ce = con ? (pick(con.email) || pick(con.invoice_email)) : "";
+  const re = rec ? pick(rec.email) : "";
+  return {
+    person: String((con && con.contact_person) || (rec && rec.person) || "").trim(),
+    email: ce || re, country: String((rec && rec.country) || "").trim(),
+    source: ce ? "Контакти" : (re ? "картона на клиента" : ""),
+  };
+}
+async function oaBuild(o: any, toIn: string, lang: string): Promise<{ err?: any; to: string; lang: string; subject: string; text: string; person: string; source: string }> {
+  const empty = { to: "", lang: "", subject: "", text: "", person: "", source: "" };
+  if (!String(o.deadline || "").trim()) return { ...empty, err: errOut("no_deadline", "Заявката няма срок — попълни го в Системата; без дата не се обещава нищо на клиента.") };
+  if (!(Array.isArray(o.lines) ? o.lines : []).some((l: any) => String((l && (l.name || l.code)) || "").trim())) return { ...empty, err: errOut("bad_input", "Заявката няма редове с изделия.") };
+  const cl = await oaClient(o);
+  const to = String(toIn || "").trim() || cl.email;
+  if (!to) return { ...empty, err: errOut("no_email", `За „${o.clientName || "клиента"}“ няма имейл нито в Контакти, нито в картона — попитай Данко за адреса и го подай в to.`) };
+  if (!OA_EMAIL_RX.test(to)) return { ...empty, err: errOut("bad_input", `„${to}“ не е валиден имейл.`) };
+  const lg = lang === "bg" || lang === "en" ? lang : (oaIsBg(o.clientName, cl.country) ? "bg" : "en");
+  let cnames: Record<string, string> | null = null;
+  if (lg === "en" && o.clientId != null && String(o.clientId) !== "") {
+    try {
+      const pl = await cfg("pricelist_" + o.clientId);
+      const en = (pl && pl.entries) || {};
+      cnames = {};
+      Object.keys(en).forEach((pid) => { const c = String((en[pid] || {}).cname || "").trim(); if (c) cnames![pid] = c; });
+    } catch (_e) { cnames = null; }
+  }
+  const L = oaLetter(o, cl.person, lg === "bg", cnames);
+  return { to, lang: lg, subject: L.subject, text: L.text, person: cl.person, source: toIn ? "подаден от Данко" : cl.source };
+}
+const oaHash = async (id: string, b: { to: string; subject: string; text: string }) => (await sha256hex(String(id) + "|" + canonJson({ to: b.to.toLowerCase(), subject: b.subject, text: b.text }))).slice(0, 32);
+async function oaTokenMake(pl: any): Promise<string | null> {
+  const key = ENV("MCP_WRITE_KEY");
+  if (!key) return null;
+  const body = b64u(JSON.stringify({ k: "oa", ...pl }));
+  return body + "." + await hmacHex(key, "oa|" + body);
+}
+async function oaTokenCheck(token: string): Promise<{ pl?: any; err?: any }> {
+  const key = ENV("MCP_WRITE_KEY");
+  const [body, sig] = String(token || "").split(".");
+  if (!key || !body || !sig) return { err: errOut("token_invalid", "Липсва или е грешен кодът за потвърждение — първо order_confirmation_draft.") };
+  if (!tokenEq(await hmacHex(key, "oa|" + body), sig)) return { err: errOut("token_invalid", "Грешен код за потвърждение — първо order_confirmation_draft.") };
+  let pl: any = null;
+  try { pl = JSON.parse(unb64u(body)); } catch { /* долу */ }
+  if (!pl || pl.k !== "oa") return { err: errOut("token_invalid", "Грешен код за потвърждение.") };
+  if (Date.now() > Number(pl.e || 0)) return { err: errOut("token_expired", "Кодът е изтекъл (важи 30 минути) — покажи писмото отново с order_confirmation_draft.") };
+  return { pl };
+}
+/* Условна промяна по заявката (само подадените ключове; офисът може да пише
+   едновременно — при разминаване се чете наново и се опитва пак). */
+async function oaPatch(id: string, fn: (d: any) => any): Promise<any> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const rows = await dbFetch(`customer_orders?select=id,updated_at,data&id=eq.${encodeURIComponent(id)}`);
+    if (!rows.length) return errOut("not_found", "Заявката вече я няма.");
+    const nd = fn(rows[0].data || {});
+    if (nd && nd.error) return nd;
+    const cond = rows[0].updated_at ? `updated_at=eq.${encodeURIComponent(rows[0].updated_at)}` : "updated_at=is.null";
+    const wrote = await dbWrite("PATCH", `customer_orders?id=eq.${encodeURIComponent(id)}&${cond}`, { data: nd, updated_at: new Date().toISOString() });
+    if (wrote.length) return nd;
+  }
+  return errOut("conflict", "Заявката се записва в момента и от другаде — опитай пак след малко.");
+}
+
+WRITE_TOOLS.push({
+  name: "order_confirmation_draft",
+  description: "ЗАПИС (стъпка 1): приготвя писмото до клиента „заявката е получена и планирана“ за вече създадена заявка — нищо не се праща. Вход: orderId (от confirm_order) или orderNo (нашият №); по избор to (друг имейл) и language (bg | en). Писмото носи нашия и клиентския №, изделията с бройките и очакваната дата на готовност, БЕЗ цени; езикът е по държавата на клиента (България → български, останалите → английски). Имейлът и лицето идват от Контакти, иначе от картона на клиента. Връща получател, копие, тема, пълния текст и код (30 мин). Праща се със send_order_confirmation САМО след „Изпрати потвърждението“ от Данко.",
+  inputSchema: { type: "object", properties: {
+    orderId: { type: "string", description: "Id на заявката (от confirm_order)" },
+    orderNo: { type: "string", description: "Нашият № на заявката, ако нямаш orderId" },
+    to: { type: "string", description: "По избор: имейл на получателя, ако е различен от записания или няма записан" },
+    language: { type: "string", description: "По избор: bg или en (иначе по държавата на клиента)" },
+  } },
+  run: async (a) => {
+    const logIn = { orderId: a.orderId, orderNo: a.orderNo, to: a.to, language: a.language };
+    const fail = async (r: any) => { await mcpAudit("order_confirmation_draft", logIn, r, null, String(a.orderNo || a.orderId || "") || null, false); return r; };
+    const L = await oaLoadOrder(a);
+    if (L.err) return fail(L.err);
+    const o = L.row.data || {}, id = String(L.row.id);
+    const B = await oaBuild(o, String(a.to || ""), String(a.language || "").trim().toLowerCase());
+    if (B.err) return fail(B.err);
+    const s = await oaSettings();
+    const warnings: string[] = [];
+    const prev = o.ackMail && o.ackMail.at ? o.ackMail : null;
+    if (prev) warnings.push(`Потвърждение за тази заявка ВЕЧЕ е изпращано на ${fmtDMY(String(prev.at).slice(0, 10))}${prev.to ? " до " + prev.to : ""} — прати пак само ако Данко изрично иска.`);
+    if (String(o.status || "") === "завършена") warnings.push("Заявката е със статус „завършена“ — потвърждение за получаване вероятно не е нужно.");
+    if (!B.person) warnings.push("Няма записано лице за контакт — писмото започва само със „Здравейте“ / „Hello“.");
+    if (s.testRecipient) warnings.push(`🧪 ТЕСТОВ РЕЖИМ: писмото ще отиде до ${s.testRecipient}, НЕ до клиента.`);
+    const exp = Date.now() + 30 * 60 * 1000;
+    const confirmToken = await oaTokenMake({ id, to: B.to, lg: B.lang, a: prev ? String(prev.at) : "", h: await oaHash(id, B), e: exp });
+    const cc = s.cc && s.cc.toLowerCase() !== B.to.toLowerCase() ? s.cc : "";
+    const result = {
+      orderId: id, ourNo: String(o.ourNo || ""), clientName: o.clientName || "", clientNo: o.clientNo || "",
+      to: B.to, toSource: B.source, cc: cc || null, replyTo: s.replyTo || null, language: B.lang,
+      subject: B.subject, text: B.text, ...(prev ? { alreadySent: { at: prev.at, to: prev.to || "" } } : {}),
+      warnings, confirmToken, confirmExpiresAt: new Date(exp).toISOString(),
+      next: "Покажи на Данко получателя, темата и ЦЕЛИЯ текст с бутони „Изпрати потвърждението“ / „Не пращай“. send_order_confirmation САМО след „Изпрати потвърждението“. За друг имейл или език — извикай отново с to / language. Текстът е стандартен; ако Данко иска друго съдържание, писмото се праща от Системата (заявката → „✉ Съобщи на клиента“).",
+    };
+    await mcpAudit("order_confirmation_draft", logIn, { orderId: id, ourNo: result.ourNo, to: B.to, language: B.lang, subject: B.subject, warnings }, null, result.ourNo || null, true);
+    return result;
+  },
+});
+
+WRITE_TOOLS.push({
+  name: "send_order_confirmation",
+  description: "ЗАПИС (стъпка 2): праща на клиента писмото от order_confirmation_draft („заявката е получена и планирана“) — от адреса на Системата, с копие до офиса — и отбелязва на заявката, че е потвърдена. САМО след „Изпрати потвърждението“ от Данко. Вход: orderId, confirmToken. Ако заявката е променена след черновата или вече е потвърдена междувременно — отказва и иска нова чернова.",
+  inputSchema: { type: "object", required: ["orderId", "confirmToken"], properties: { orderId: { type: "string" }, confirmToken: { type: "string" } } },
+  run: async (a) => {
+    const id = String(a.orderId || "").trim();
+    const logIn = { orderId: id };
+    let ourNo: string | null = null;
+    const fail = async (r: any) => { await mcpAudit("send_order_confirmation", logIn, r, null, ourNo || id || null, false); return r; };
+    const tk = await oaTokenCheck(String(a.confirmToken || ""));
+    if (tk.err) return fail(tk.err);
+    if (String(tk.pl.id) !== id) return fail(errOut("token_invalid", "Кодът е за друга заявка."));
+    const L = await oaLoadOrder({ orderId: id });
+    if (L.err) return fail(L.err);
+    const o = L.row.data || {};
+    ourNo = String(o.ourNo || "") || null;
+    const B = await oaBuild(o, String(tk.pl.to || ""), String(tk.pl.lg || ""));
+    if (B.err) return fail(B.err);
+    if (await oaHash(id, B) !== tk.pl.h) return fail(errOut("draft_changed", "Заявката (или данните на клиента) е променена, след като Данко видя писмото — покажи го отново с order_confirmation_draft."));
+    // 1) Заемане: никой друг (нито втори опит със същия код) не може да прати паралелно.
+    const claimAt = new Date().toISOString();
+    const claimed = await oaPatch(id, (d) => {
+      const cur = d.ackMail && d.ackMail.at ? String(d.ackMail.at) : "";
+      if (cur !== String(tk.pl.a || "")) return errOut("token_used", `Потвърждението вече е изпратено (${fmtDMY(cur.slice(0, 10))}${d.ackMail && d.ackMail.to ? " до " + d.ackMail.to : ""}) — второ писмо не е пратено.`);
+      if (d.ackSending && Date.now() - Date.parse(d.ackSending) < 3 * 60000) return errOut("in_progress", "Писмото се изпраща в момента.");
+      return { ...d, ackSending: claimAt };
+    });
+    if (claimed.error) return fail(claimed);
+    const release = () => oaPatch(id, (d) => { const n = { ...d }; if (n.ackSending === claimAt) delete n.ackSending; return n; }).catch(() => null);
+    // 2) Имейлът.
+    const s = await oaSettings();
+    const to = s.testRecipient || B.to;
+    const cc = [s.cc].filter((e) => e && OA_EMAIL_RX.test(e) && e.toLowerCase() !== to.toLowerCase());
+    const subject = (s.testRecipient ? `[ТЕСТ — за ${o.clientName || ""} <${B.to}>] ` : "") + B.subject;
+    try {
+      await brevoSendDoc([to], cc, subject, B.text, null, s.replyTo || undefined);
+    } catch (e: any) {
+      await release();
+      return fail(errOut("email_failed", "Имейлът не тръгна: " + String((e && e.message) || e) + " — нищо не е отбелязано по заявката."));
+    }
+    // 3) Отбелязване на заявката (същото поле ackMail, което чете и Системата).
+    const mark = { at: new Date().toISOString(), to: B.to, via: "mcp", ...(s.testRecipient ? { test: true } : {}) };
+    const marked = await oaPatch(id, (d) => { const n = { ...d, ackMail: mark }; delete n.ackSending; delete n.ackPending; return n; }).catch((e: any) => errOut("record_failed", String((e && e.message) || e)));
+    const result = {
+      ok: true, orderId: id, ourNo: ourNo || "", sentTo: to, cc: cc[0] || null, language: B.lang, subject,
+      ...(marked && marked.error ? { warning: "Писмото Е изпратено, но отбелязването по заявката не мина — не го пращай втори път; кажи на Данко." } : {}),
+      ...(s.testRecipient ? { test: true } : {}),
+      message: `Потвърждението за заявка №${ourNo || "?"} е изпратено до ${to}${cc[0] ? " (копие: " + cc[0] + ")" : ""}.`,
+    };
+    await mcpAudit("send_order_confirmation", logIn, { ok: true, ourNo, to, cc: cc[0] || null, subject, ...(marked && marked.error ? { markFailed: true } : {}) }, null, ourNo, true);
+    return result;
+  },
+});
+export const _oaTest = { oaLetter, oaIsBg, oaNum };
+
 export const _coTest = { coTok, coScore, coNoShape, coWordEq };
 
-const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft", "create_order_draft", "confirm_order", "clone_product_draft", "confirm_product_clone"]);
+const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft", "create_order_draft", "confirm_order", "clone_product_draft", "confirm_product_clone", "order_confirmation_draft", "send_order_confirmation"]);
 
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.9.0" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.10.0" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }
@@ -4466,7 +4705,7 @@ async function handleRpc(msg: any, access: Access): Promise<any | null> {
       serverInfo: SERVER_INFO,
       instructions: "Справки от ERP-то на Данко Системс (металообработка, Пловдив). Суми: EUR без ДДС, освен където е казано друго. Отговаряй на български."
         + (writeOn
-          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft. Клиентски заявки: find_client → match_order_lines → изясняваш с Данко неясните изделия и цени (с бутони) → create_order_draft → показваш клиент, адрес, редове, цени, сума, срок и предупрежденията с бутони „Създай заявката“ / „Поправи“ / „Откажи“ → confirm_order САМО след „Създай заявката“; при „Откажи“ — discard_draft с orderDraftId. Никога не пускай заявка в производство и не променяй съществуващи заявки. Ново изделие по образец („като X, но с други …“): product_tree на образеца → изясняваш с Данко кои вложени детайли са различни и суфикса на варианта → clone_product_draft → показваш новото дърво (нови/общи), имената, себестойността преди/след и кои чакат чертеж с бутони „Създай изделието“ / „Поправи“ / „Откажи“ → confirm_product_clone САМО след „Създай изделието“; при „Откажи“ — discard_draft с cloneDraftId. Старото изделие и рецептата му никога не се променят; чертежите на новите детайли ги качва офисът."
+          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft. Клиентски заявки: find_client → match_order_lines → изясняваш с Данко неясните изделия и цени (с бутони) → create_order_draft → показваш клиент, адрес, редове, цени, сума, срок и предупрежденията с бутони „Създай заявката“ / „Поправи“ / „Откажи“ → confirm_order САМО след „Създай заявката“; при „Откажи“ — discard_draft с orderDraftId. След създадена заявка предложи потвърждение към клиента („получена и планирана“): order_confirmation_draft → показваш получателя, темата и целия текст с бутони „Изпрати потвърждението“ / „Не пращай“ → send_order_confirmation САМО след „Изпрати потвърждението“. Никога не пускай заявка в производство и не променяй съществуващи заявки. Ново изделие по образец („като X, но с други …“): product_tree на образеца → изясняваш с Данко кои вложени детайли са различни и суфикса на варианта → clone_product_draft → показваш новото дърво (нови/общи), имената, себестойността преди/след и кои чакат чертеж с бутони „Създай изделието“ / „Поправи“ / „Откажи“ → confirm_product_clone САМО след „Създай изделието“; при „Откажи“ — discard_draft с cloneDraftId. Старото изделие и рецептата му никога не се променят; чертежите на новите детайли ги качва офисът."
           : " Само четене — никакъв запис."),
     });
   }
