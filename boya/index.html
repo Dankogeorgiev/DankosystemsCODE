@@ -507,7 +507,7 @@ function buildDayReport(){const totalsByHanger={},totalsByHangerPc={},paints=new
     Object.entries(bt.byHangerPc||{}).forEach(([k,v])=>{totalsByHangerPc[k]=(totalsByHangerPc[k]||0)+v;total+=v;});});
   const now=new Date();
   // totalsByDetail оставяме празно (вече не отчитаме по детайли); брой детайли е в total и по подвеска.
-  return{id:'r'+Date.now().toString(36),date:now.toISOString().slice(0,10),endedAt:now.toISOString(),by:(window.PAINT_USER||''),batches:batches.slice(),totalsByDetail:{},totalsByHanger,totalsByHangerPc,paints:[...paints],total,runSec:Math.round(runSec)};}
+  return{id:'r'+Date.now().toString(36),date:dankoToday(now),endedAt:now.toISOString(),by:(window.PAINT_USER||''),batches:batches.slice(),totalsByDetail:{},totalsByHanger,totalsByHangerPc,paints:[...paints],total,runSec:Math.round(runSec)};}
 $('endDayBtn').onclick=async()=>{
   if(!confirm('Край на работния ден?\n\nЩе те питам на кой номер подвеска спираш, после отчетът се записва за админите във „Времена" и броячите за деня се нулират.'))return;
   const L0=L();
@@ -539,7 +539,7 @@ refresh();requestAnimationFrame(tick);
 <script src="../draw-preview.js?v=2"></script>
 <script src="loop3d.js?v=2"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="../config.js?v=137"></script>
+<script src="../config.js?v=140"></script>
 <script src="../quality.js?v=3"></script>
 <script src="sync.js?v=157"></script>
 </body>

@@ -128,7 +128,7 @@ async function palLearn(client, orig, fin) {
   try {
     if (!client || !String(fin || "").trim()) return;
     if (String(orig || "").trim() === String(fin || "").trim()) return;   // няма корекции
-    const today = new Date().toISOString().slice(0, 10);
+    const today = dankoToday();
     await sb.from("packing_archive").insert({ client, doc_date: today, source: "СИСТЕМАТА — коригиран от човек", body: String(fin).slice(0, 8000) });
     const note = palDiffNote(orig, fin);
     if (note) {
@@ -234,7 +234,7 @@ async function erpPalletAI(opts) {
     </div>
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
       <label>Фирма (излиза на печата): <input type="text" id="palfirm" value="${escapeAttr(opts.clientName || "")}" placeholder="името на клиента върху описа" style="width:220px" /></label>
-      <label>Дата: <input type="date" id="pald" value="${escapeAttr(new Date().toISOString().slice(0, 10))}" /></label>
+      <label>Дата: <input type="date" id="pald" value="${escapeAttr(dankoToday())}" /></label>
       <label>№ заявка: <input type="text" id="palo" value="${escapeAttr(opts.orderNo || "")}" placeholder="напр. 1042 / PO 587" style="width:130px" /></label>
     </div>
     <label style="display:block">Какво пращаме (изделие — бройка, по ред на изделие):

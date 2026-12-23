@@ -189,7 +189,7 @@ const pal=r=>PALETTES[r.pal]||PALETTES.gray;
 const robotById=id=>robots.find(r=>r.id===id);
 const num=n=>Number(n||0).toLocaleString('bg');
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
-function todayStr(){return new Date().toISOString().slice(0,10);}
+function todayStr(){return dankoToday();}   // българска дата (от config.js), не по Гринуич
 
 /* Различни изделия от заваръчните задачи + поръчано количество (сбор). */
 function weldingProducts(){
@@ -515,12 +515,12 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 else loadWeldingTasks();
 </script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="../config.js?v=137"></script>
+<script src="../config.js?v=140"></script>
 <script src="../auto-update.js?v=1"></script>
 <script src="../draw-preview.js?v=2"></script>
 <script src="../ui-guards.js?v=1"></script>
 <script src="../quality.js?v=3"></script>
-<script src="../flow-credit.js?v=9"></script>
+<script src="../flow-credit.js?v=10"></script>
 <script src="sync.js?v=1"></script>
 </body>
 </html>

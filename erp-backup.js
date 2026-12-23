@@ -20,7 +20,7 @@ function bkBytes(n) {
   while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
   return (Math.round(x * 10) / 10) + " " + u[i];
 }
-function bkToday() { return new Date().toISOString().slice(0, 10); }
+function bkToday() { return dankoToday(); }
 
 /* Кога е правено последното копие (пази се в app_config → backup_log). */
 async function erpBackupLastInfo() {

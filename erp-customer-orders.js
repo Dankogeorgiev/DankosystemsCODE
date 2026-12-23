@@ -255,7 +255,7 @@ function erpCODoneish(o) {
   if (qtyLeft > 0.004) return false;
   // Нищо не е ПОРЪЧВАНО (празна/чернова без количества) + е от ДНЕС → видима.
   const everOrdered = lines.some(l => (erpToNum(l.qty) || 0) > 0);
-  if (!everOrdered && String(o.date || "") >= new Date().toISOString().slice(0, 10)) return false;
+  if (!everOrdered && String(o.date || "") >= dankoToday()) return false;
   return true;
 }
 function erpCOValueCell(o) {
@@ -1119,7 +1119,7 @@ function erpCOMissingRequired(o) {
   return out;
 }
 function erpNewCO(nonstd) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   erpRenderCOForm({ ourNo: erpNextOrderNo(), clientNo: "", clientName: "", clientId: null, date: today, deadline: erpCOPlus14Workdays(), note: "", status: "нова", lines: [], nonstd: nonstd === true });
 }
 // Нестандартна поръчка: белязана при създаването или с поне едно бързо изделие.

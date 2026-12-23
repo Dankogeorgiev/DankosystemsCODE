@@ -235,7 +235,7 @@ async function erpInvAIPreview(parsed) {
     }
 
     // 2) Фактурата — стандартната форма, предварително попълнена.
-    const today = new Date().toISOString().slice(0, 10);
+    const today = dankoToday();
     const o = {
       kind: "invoice", seriesKey: isExport ? "1" : "2",
       issueDate: today, taxDate: today,

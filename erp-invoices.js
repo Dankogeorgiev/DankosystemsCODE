@@ -250,7 +250,7 @@ function erpDocAutoRows(o) {
 let erpInvMonth = "";
 function erpInvMonthCards() {
   const host = document.getElementById("inv-month-cards"); if (!host) return;
-  const m = erpInvMonth || new Date().toISOString().slice(0, 7);
+  const m = erpInvMonth || dankoToday().slice(0, 7);
   const RATE = 1.95583;
   let net = 0, vat = 0, n = 0;
   (erpInvoices || []).forEach(o => {
@@ -326,7 +326,7 @@ async function erpRenderInvoices() {
       <button class="btn btn-small btn-primary" id="inv-new-invoice">+ Фактура</button>
     </div>
     <div class="erp-toolbar" style="margin:0 0 6px">
-      <label class="erp-inline">📅 Месец <input type="month" id="inv-month" value="${erpInvMonth || new Date().toISOString().slice(0, 7)}" /></label>
+      <label class="erp-inline">📅 Месец <input type="month" id="inv-month" value="${erpInvMonth || dankoToday().slice(0, 7)}" /></label>
     </div>
     <div class="pay-cards" id="inv-month-cards"></div>
     <table class="report-table erp-table">
@@ -455,7 +455,7 @@ function erpOpenInvoice(id) {
   if (o) erpInvForm(JSON.parse(JSON.stringify(o)));
 }
 function erpNewInvoice(kind) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   erpInvForm({
     kind, seriesKey: "2",   // по подразбиране: вътрешен пазар (серия 2)
     issueDate: today, taxDate: today, orderRef: "",
@@ -490,7 +490,7 @@ async function erpInvOpenFromSales(salesArr, kindOverride) {
       || (c.name || "").trim().toLowerCase() === (s0.clientName || "").trim().toLowerCase());
     if (hit) cl = { name: hit.name || cl.name, eik: hit.eik || "", vat: hit.vat || "", city: hit.city || "", street: hit.street || "", country: hit.country || "България", person: hit.mol || hit.person || "" };
   } catch (e) {}
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   const isExport = Number(s0.vatRate) === 0 || (cl.country && !/бълг|bulgaria|^bg$/i.test(String(cl.country).trim()));
   // Order No/Date: номерът на ПОРЪЧКАТА НА КЛИЕНТА (от заявката), не на
   // продажбата. Взима се от заявките, от които идват продажбите.
@@ -558,7 +558,7 @@ async function erpInvMarkSalesInvoiced(o) {
 async function erpInvFromSalesDialog() {
   try { if (typeof erpLoadSales === "function" && (typeof erpSales === "undefined" || !erpSales)) await erpLoadSales(); } catch (e) {}
   const FRESH_DAYS = 45;
-  const freshFrom = (() => { const d = new Date(); d.setDate(d.getDate() - FRESH_DAYS); return d.toISOString().slice(0, 10); })();
+  const freshFrom = dankoDayAdd(-FRESH_DAYS);
   const allCand = ((typeof erpSales !== "undefined" && erpSales) || [])
     .filter(s => s.posted && !s.imported && !s.invoiceNo);
   const cand = allCand.filter(s => !s.invoiceSkip);
@@ -1572,7 +1572,7 @@ async function erpInvNoteStockMoves(o) {
    серия при „Издай". Проформата си остава в регистъра (тя не е данъчен
    документ) — връзката се вижда в бележката и във fromProformaId. */
 function erpInvFromProforma(src) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   const o = {
     kind: "invoice", seriesKey: invSeriesOfInvoice(src), issueDate: today, taxDate: today,
     orderRef: src.orderRef || "", client: JSON.parse(JSON.stringify(src.client || {})),
@@ -1596,7 +1596,7 @@ function erpInvFromProforma(src) {
    редове, валута, условия. Датите са днешни, номер се взима при „Издай".
    За повтарящи се фактури (наеми, абонаменти, същият клиент всеки месец). */
 function erpInvCloneSimilar(src) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   const o = {
     kind: src.kind || "invoice", seriesKey: invSeriesOfInvoice(src), issueDate: today, taxDate: today,
     orderRef: src.orderRef || "", client: JSON.parse(JSON.stringify(src.client || {})),
@@ -1716,7 +1716,7 @@ async function erpInvAccountingXls() {
 }
 
 function erpInvNoteFrom(src, kind) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   const o = {
     kind, seriesKey: invSeriesOfInvoice(src), issueDate: today, taxDate: today,
     orderRef: src.orderRef || "", client: JSON.parse(JSON.stringify(src.client || {})),
@@ -2125,7 +2125,7 @@ async function erpInvReport() {
   if (typeof erpPurchases !== "undefined" && !erpPurchases && typeof erpLoadPurchases === "function") {
     try { await erpLoadPurchases(); } catch (e) {}
   }
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   const m0 = today.slice(0, 8) + "01";
   const { wrap, close } = erpDialog(`
     <h3>📊 Справка фактури</h3>
@@ -2281,7 +2281,7 @@ async function erpInvProformaFromOrder(orderId) {
     if (hit) cl = { name: hit.name || cl.name, eik: hit.eik || "", vat: hit.vat || "", city: hit.city || "", street: hit.street || "", country: hit.country || "България", person: hit.mol || hit.person || "" };
   } catch (e) {}
   const isExport = String(cl.country || "").trim() && !/^бълг|bulgaria/i.test(cl.country);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   const inv = {
     kind: "proforma", seriesKey: isExport ? "1" : "2",
     issueDate: today, taxDate: today,

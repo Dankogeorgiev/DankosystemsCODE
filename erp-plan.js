@@ -81,7 +81,7 @@ function erpPlanBacklog(tasks, times) {
 /* Капацитетът: реално отчетени секунди по цех за последните 4 седмици ÷ 4. */
 function erpPlanCapacity(logRows) {
   const SKIP = new Set(["григор байков", "тестов", "тест"]);
-  const from = new Date(Date.now() - 28 * 864e5).toISOString().slice(0, 10);
+  const from = dankoDayAdd(-28);
   const by = {};
   logRows.forEach(r => {
     const l = r.data || {};
@@ -135,7 +135,7 @@ async function erpRenderPlan(onBack) {
   const cap = erpPlanCapacity(logRows);
   const wsAll = [...new Set([...Object.keys(backlog), ...Object.keys(cap)])].sort((a, b) => a.localeCompare(b, "bg"));
 
-  const today = new Date(new Date().toISOString().slice(0, 10));
+  const today = new Date(dankoToday());
   const fc = erpPlanForecast(orders)
     .map(x => ({ ...x, days: Math.round((new Date(x.next) - today) / 864e5) }))
     .filter(x => x.days >= -14 && x.days <= 56)

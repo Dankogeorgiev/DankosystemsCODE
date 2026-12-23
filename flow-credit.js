@@ -432,7 +432,7 @@
         if (add <= 0) continue;
         t.produced = prod + add;
         t.logs = Array.isArray(t.logs) ? t.logs : [];
-        const entry = { date: new Date().toISOString().slice(0, 10), worker: isPaint ? "авто-боя" : "авто-отчет", qty: add, lid: Date.now().toString(36) + "-p-" + Math.random().toString(36).slice(2, 6), notes: isPaint ? "автоматично (Бояджийно не се отчита)" : "автоматично (операцията се отчита сама)" };
+        const entry = { date: dankoToday(), worker: isPaint ? "авто-боя" : "авто-отчет", qty: add, lid: Date.now().toString(36) + "-p-" + Math.random().toString(36).slice(2, 6), notes: isPaint ? "автоматично (Бояджийно не се отчита)" : "автоматично (операцията се отчита сама)" };
         t.logs.push(entry);
         const done = qty > 0 && n(t.produced) >= qty;
         const { error } = await c.from("tasks").update({ data: t, done, updated_at: new Date().toISOString() }).eq("id", t.id);

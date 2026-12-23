@@ -86,8 +86,8 @@ function leaveRequestDialog(opts) {
         id: leaveNextId(), name, egn: g("lv-egn"), address: g("lv-addr"), position: g("lv-pos"),
         workshop: ws, from, to, days,
         status: admin ? "одобрена" : "чакаща",
-        requestedAt: new Date().toISOString().slice(0, 10),
-        approvedAt: admin ? new Date().toISOString().slice(0, 10) : "",
+        requestedAt: dankoToday(),
+        approvedAt: admin ? dankoToday() : "",
       });
     }
     if (await leavesSave()) {
@@ -162,7 +162,7 @@ async function erpRenderLeaves(v) {
   if (leaveView === "balance") { await erpRenderLeaveBalance(v); return; }
   v.innerHTML = `<p class="erp-loading">Зареждане…</p>`;
   await leavesLoad();
-  if (!leaveCalMonth) leaveCalMonth = new Date().toISOString().slice(0, 7);
+  if (!leaveCalMonth) leaveCalMonth = dankoToday().slice(0, 7);
   const pending = (LEAVES || []).filter(l => l.status === "чакаща").sort((a, b) => String(a.from).localeCompare(b.from));
   const approved = (LEAVES || []).filter(l => l.status === "одобрена").sort((a, b) => String(b.from).localeCompare(a.from));
 
@@ -211,7 +211,7 @@ async function erpRenderLeaves(v) {
   v.querySelector("#lv-balance").addEventListener("click", () => { leaveView = "balance"; erpRenderLeaves(v); });
   v.querySelectorAll("[data-approve]").forEach(b => b.addEventListener("click", async () => {
     const l = (LEAVES || []).find(x => x.id === Number(b.dataset.approve)); if (!l) return;
-    l.status = "одобрена"; l.approvedAt = new Date().toISOString().slice(0, 10);
+    l.status = "одобрена"; l.approvedAt = dankoToday();
     if (await leavesSave()) { erpRenderLeaves(v); leavePrint(l); }
   }));
   v.querySelectorAll("[data-print]").forEach(b => b.addEventListener("click", () => {
@@ -252,7 +252,7 @@ function leaveRenderCalendar(box, titleEl) {
   if (titleEl) titleEl.textContent = MONTHS[m - 1] + " " + y;
   const first = new Date(y, m - 1, 1), daysIn = new Date(y, m, 0).getDate();
   const startCol = (first.getDay() + 6) % 7;   // понеделник = 0
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   const dayISO = d => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
   const onLeave = iso => (LEAVES || []).filter(l => l.from && l.to && l.from <= iso && iso <= l.to && l.status !== "отказана");
   const DOW = ["Понеделник", "Вторник", "Сряда", "Четвъртък", "Петък", "Събота", "Неделя"];
@@ -827,11 +827,11 @@ async function erpRenderAttendance(v, quiet) {
     v.innerHTML = `<p class="erp-loading">Зареждане…</p>`;
     await leavesLoad(); await leaveBalLoad(); await attendLoad();
   }
-  if (!attendMonth) attendMonth = new Date().toISOString().slice(0, 7);
+  if (!attendMonth) attendMonth = dankoToday().slice(0, 7);
   const ym = attendMonth;
   const [Y, M] = ym.split("-").map(Number);
   const daysIn = new Date(Y, M, 0).getDate();
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = dankoToday();
   const WD = ["Н", "П", "В", "С", "Ч", "П", "С"];
   const norm = s => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
   const people = (LEAVE_BAL.list || []).slice().sort((a, b) => String(a.name || "").localeCompare(b.name || "", "bg"));

@@ -956,8 +956,7 @@ function myShiftPlanDialog() {
    Редът се пази В ЗАДАЧАТА (t.plan = {worker, day, seq}), затова се вижда и
    в Цехове, и в разпечатката за бригадира. Тук само подреждаме — отчита цехът. */
 function shiftDayISO(offset) {
-  const d = new Date(); d.setDate(d.getDate() + (offset || 0));
-  return d.toISOString().slice(0, 10);
+  return dankoDayAdd(offset || 0);   // българска дата, не по Гринуич
 }
 function shiftPlanDialog(preWorker) {
   const ws = currentWorkshop();
@@ -2734,7 +2733,7 @@ async function setDueBulk(due) {
   alert(`Зададен срок ${typeof erpDMY === "function" ? erpDMY(due) : due} на ${ids.length} задачи.`);
 }
 
-function todayStr() { return new Date().toISOString().slice(0, 10); }
+function todayStr() { return dankoToday(); }
 
 /* ---------- 📜 Кога и колко е произвеждано (само админи) ---------- */
 function taskProdLogDialog(t) {
@@ -3514,8 +3513,8 @@ function toggleReport() {
 }
 function renderReportUI() {
   showSub("report");
-  const today = new Date().toISOString().slice(0, 10);
-  const monthAgo = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+  const today = dankoToday();
+  const monthAgo = dankoDayAdd(-30);
   const v = document.getElementById("report-view");
   v.innerHTML = `<div class="workers-head"><h3>Отчет за произведеното</h3>
     <button id="r-back" class="btn btn-small">← Назад</button></div>

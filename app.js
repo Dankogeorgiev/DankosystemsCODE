@@ -987,7 +987,7 @@ function exportData() {
   const blob = new Blob([JSON.stringify(samples, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `danko-mostri-${new Date().toISOString().slice(0, 10)}.json`;
+  a.download = `danko-mostri-${dankoToday()}.json`;
   a.click();
   URL.revokeObjectURL(a.href);
 }

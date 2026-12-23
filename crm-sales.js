@@ -575,9 +575,7 @@ async function crmDevData() {
   const num = x => Number(String(x == null ? "" : x).replace(",", ".")) || 0;
   const all = ((typeof erpInvoices !== "undefined" && erpInvoices) || [])
     .filter(o => (o.kind || "invoice") === "invoice" && !o.refInvoice);   // без проформи и без кредитни
-  const since = new Date(); since.setMonth(since.getMonth() - 24);
-  const half = new Date(); half.setMonth(half.getMonth() - 12);
-  const sIso = since.toISOString().slice(0, 10), hIso = half.toISOString().slice(0, 10);
+  const sIso = dankoDayAdd(0, -24), hIso = dankoDayAdd(0, -12);
   const tot = o => (o.lines || []).reduce((s, l) => s + num(l.qty) * num(l.unitPrice), 0);
   const byCountry = {}, byClient = {}, byProd = {};
   all.forEach(o => {

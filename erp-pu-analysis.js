@@ -223,7 +223,7 @@ function puaAiComment(d, box) {
 async function erpPuAnalysisDialog() {
   try { if (typeof erpLoadPurchases === "function" && (typeof erpPurchases === "undefined" || !erpPurchases)) await erpLoadPurchases(); } catch (e) {}
   const now = new Date();
-  const toDef = now.toISOString().slice(0, 7);
+  const toDef = dankoToday().slice(0, 7);
   const fromDef = String(now.getFullYear()) + "-01";
   const { wrap, close } = erpDialog(`
     <h3>🤖 Анализ на покупките</h3>
@@ -334,7 +334,7 @@ async function erpInvAnalysisDialog() {
   try { if (typeof erpLoadInvoices === "function" && (typeof erpInvoices === "undefined" || !erpInvoices)) await erpLoadInvoices(); } catch (e) {}
   try { if (typeof erpInvLoadSeries === "function") await erpInvLoadSeries(); } catch (e) {}
   const now = new Date();
-  const toDef = now.toISOString().slice(0, 7);
+  const toDef = dankoToday().slice(0, 7);
   const fromDef = String(now.getFullYear()) + "-01";
   const { wrap, close } = erpDialog(`
     <h3>🤖 Анализ на продажбите</h3>

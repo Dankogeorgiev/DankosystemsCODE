@@ -693,7 +693,7 @@ async function erpRecvRemindMail(p, onDone, group) {
   const en = /[A-Za-z]/.test(clientKey) && !/[А-Яа-я]/.test(clientKey);
   const num2 = n => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString(en ? "en-GB" : "bg-BG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const fmtD = d => (typeof erpDMY === "function") ? erpDMY(d) : (d || "");
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   const paidOf = r => (r.payments || []).reduce((s, x) => s + (Number(String(x.amount).replace(",", ".")) || 0), 0);
   const leftOf = r => Math.round(((Number(String(r.amount).replace(",", ".")) || 0) - paidOf(r)) * 100) / 100;
   const overdueOf = r => r.dueDate && r.dueDate < today ? Math.round((new Date(today) - new Date(r.dueDate)) / 864e5) : 0;

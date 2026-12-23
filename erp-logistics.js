@@ -770,7 +770,7 @@ async function erpRenderLogistics() {
    запитване — тогава носи orderId/ourNo). onSaved(l) се вика след записа. */
 function logiEditDialog(l, onSaved) {
   const isNew = !l || !Number(l.id);
-  l = l || { id: 0, invNo: "", date: new Date().toISOString().slice(0, 10), client: "", dest: "", carrier: "", vehicle: "", status: "заявен", note: "" };
+  l = l || { id: 0, invNo: "", date: dankoToday(), client: "", dest: "", carrier: "", vehicle: "", status: "заявен", note: "" };
   const carriers = [...new Set(logiCarriers().map(c => (c.company || "").trim()).filter(Boolean))];
   const { wrap, close } = erpDialog(`
     <h3>${isNew ? "➕ Нов товар" : "✎ Товар — " + (l.invNo ? "фактура № " + escapeHtml(l.invNo) : (l.ourNo ? "поръчка № " + escapeHtml(l.ourNo) : "—"))}</h3>

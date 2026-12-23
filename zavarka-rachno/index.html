@@ -235,7 +235,7 @@ const tableById=id=>tables.find(t=>t.id===id);
 const num=n=>Number(n||0).toLocaleString('bg');
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 function escAttr(s){return esc(s).replace(/'/g,'&#39;');}
-function todayStr(){return new Date().toISOString().slice(0,10);}
+function todayStr(){return dankoToday();}   // българска дата (от config.js), не по Гринуич
 function fmtTime(iso){try{return new Date(iso).toLocaleTimeString('bg',{hour:'2-digit',minute:'2-digit'});}catch(e){return'';}}
 // assign може да е число (стар формат) или масив — нормализирай към масив.
 function assignedTables(p){const v=assign[p];return Array.isArray(v)?v.filter(Boolean):(v?[v]:[]);}
@@ -675,12 +675,12 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 else loadWeldingTasks();
 </script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="../config.js?v=137"></script>
+<script src="../config.js?v=140"></script>
 <script src="../auto-update.js?v=1"></script>
 <script src="../draw-preview.js?v=2"></script>
 <script src="../ui-guards.js?v=1"></script>
 <script src="../quality.js?v=3"></script>
-<script src="../flow-credit.js?v=9"></script>
+<script src="../flow-credit.js?v=10"></script>
 <script src="sync.js?v=3"></script>
 </body>
 </html>

@@ -74,8 +74,7 @@ function cliFilled(p) {
 }
 function cliSinceStr() {
   if (!cliMonths) return "";
-  const d = new Date(); d.setMonth(d.getMonth() - cliMonths);
-  return d.toISOString().slice(0, 10);
+  return dankoDayAdd(0, -cliMonths);
 }
 
 /* ---------- Кои са ни клиентите (от продажбите и заявките) ---------- */
@@ -86,8 +85,7 @@ function cliCollect() {
     if (!map.has(k)) map.set(k, { key: k, name: String(name).trim(), turn: 0, sales: 0, orders: 0, last: "" });
     return map.get(k);
   };
-  const from = new Date(); from.setMonth(from.getMonth() - 12);
-  const fromStr = from.toISOString().slice(0, 10);
+  const fromStr = dankoDayAdd(0, -12);
   ((typeof erpSales !== "undefined" && erpSales) || []).forEach(s => {
     if (!s.posted) return;
     const r = add(s.clientName); if (!r) return;
@@ -151,8 +149,7 @@ function cliPackFor(name) {
 }
 function cliItemsFor(name, months) {
   const k = cliKey(name);
-  const since = new Date(); since.setMonth(since.getMonth() - (months || 12));
-  const s0 = since.toISOString().slice(0, 10);
+  const s0 = dankoDayAdd(0, -(months || 12));
   const by = {};
   ((typeof erpSales !== "undefined" && erpSales) || []).forEach(s => {
     if (!s.posted || cliKey(s.clientName) !== k) return;
@@ -438,7 +435,7 @@ function cliFormWire(wrap, name, prep, close, opts) {
   wrap.querySelector("#cp-add-lesson").addEventListener("click", () => {
     const hint = lessonsBox.querySelector(".hint"); if (hint) hint.remove();
     const tmp = document.createElement("div");
-    tmp.innerHTML = cliLessonRow({ date: new Date().toISOString().slice(0, 10), what: "", why: "", action: "" }, lessonsBox.children.length);
+    tmp.innerHTML = cliLessonRow({ date: dankoToday(), what: "", why: "", action: "" }, lessonsBox.children.length);
     lessonsBox.appendChild(tmp.firstElementChild);
     cliWireLessons(lessonsBox);
   });
@@ -581,7 +578,7 @@ function cliPrint(name, p, auto) {
     @page{size:A4 portrait;margin:10mm}@media print{.noprint{display:none}}</style></head><body>
     <div class="noprint" style="text-align:center;margin-bottom:8px"><button onclick="window.print()" style="padding:8px 18px;font-size:14px">🖨 Печат</button></div>
     <h1>🧭 Паспорт на клиента — ${escapeHtml(name)}</h1>
-    <h2>Отговорник: ${escapeHtml(p.owner || "—")}${p.deputy ? " · заместник: " + escapeHtml(p.deputy) : ""} · разпечатано ${erpDMY(new Date().toISOString().slice(0, 10))}</h2>
+    <h2>Отговорник: ${escapeHtml(p.owner || "—")}${p.deputy ? " · заместник: " + escapeHtml(p.deputy) : ""} · разпечатано ${erpDMY(dankoToday())}</h2>
     ${p.quality && p.quality.mistakes ? `<h3>⚠ Често допускани грешки</h3><table class="warn"><tr><td>${escapeHtml(p.quality.mistakes).replace(/\n/g, "<br>")}</td></tr></table>` : ""}
     <h3>Качество</h3><table>
       ${row("Задължителни проверки", p.quality.checks)}${row("Мерят", p.quality.measure)}${row("Допуски", p.quality.tolerance)}
@@ -632,7 +629,7 @@ function cliExportXls(rows) {
       (p.lessons || []).length || "", r.turn ? Math.round(r.turn) : "", cliFilled(p),
     ];
   });
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   reportExportXls(`klienti-pasporti-${today}`, `Паспорти на клиенти · ${erpDMY(today) || today}`, [{ headers, rows: body }]);
 }
 

@@ -538,7 +538,7 @@ async function erpPayAuditPurchases() {
     if (rows.length) rows.push(["", "", `ОБЩО (${missing.length} фактури)`, n2(missing.reduce((s, o) => s + num(o), 0)), "", ""]);
     const secs = [{ title: `Липсват в Задължения (${missing.length})`, headers, rows }];
     if (weird.length) secs.push({ title: `За преглед: неплатени тук, а фактурата е „платена" в Покупки (${weird.length})`, headers, rows: weird.map(mk) });
-    const today = new Date().toISOString().slice(0, 10);
+    const today = dankoToday();
     reportExportXls("zadalzhenia-sverka-" + today, "Сверка Покупки ↔ Задължения · " + erpDMY(today), secs);
   });
   const fx = wrap.querySelector("#pba-fix");

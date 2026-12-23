@@ -8,7 +8,7 @@
 let ACT_BUF = [], ACT_LIST = [], ACT_LOADED = null, ACT_TIMER = null;
 
 function actWho() { return ((typeof MY_ACCESS !== "undefined" && MY_ACCESS && MY_ACCESS.email) || "").toLowerCase(); }
-function actRowId() { return "act_" + new Date().toISOString().slice(0, 10) + "_" + actWho().replace(/[^a-z0-9]+/g, "_"); }
+function actRowId() { return "act_" + dankoToday() + "_" + actWho().replace(/[^a-z0-9]+/g, "_"); }
 
 function actPush(table, op, args) {
   if (!actWho()) return;
@@ -36,7 +36,7 @@ async function actFlush() {
     if (ACT_LIST.length > 4000) ACT_LIST = ACT_LIST.slice(-4000);
     await sb.from("app_config").upsert({
       id: rowId,
-      data: { list: ACT_LIST, email: actWho(), day: new Date().toISOString().slice(0, 10) },
+      data: { list: ACT_LIST, email: actWho(), day: dankoToday() },
       updated_at: new Date().toISOString(),
     });
   } catch (e) { /* дневникът никога не пречи на работата */ }

@@ -357,7 +357,7 @@
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="../config.js?v=137"></script>
+<script src="../config.js?v=140"></script>
 <script src="../auto-update.js?v=1"></script>
 <script src="../draw-preview.js?v=2"></script>
 <script>
@@ -554,7 +554,7 @@
       const paints = [...new Set(state.batches.map(b => b.ral))];
       const report = {
         id: "r" + Date.now().toString(36),
-        date: now.toISOString().slice(0, 10),
+        date: dankoToday(now),
         endedAt: now.toISOString(),
         by: (window.PAINT_USER || ""),
         batches: state.batches.map(b => ({ at: b.at, ral: b.ral, total: b.total, kols: b.kols || 0, byDetail: b.byHanger, byHanger: b.byHanger })),

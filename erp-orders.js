@@ -359,7 +359,7 @@ async function erpAutoPaintSweep(doPaint, doOps) {
     t.produced = prod + add;
     t.logs = t.logs || [];
     const entry = {
-      date: new Date().toISOString().slice(0, 10),
+      date: dankoToday(),
       worker: isPaint ? "авто-боя" : "авто-отчет",
       qty: add,
       notes: isPaint ? "автоматично (Бояджийно не се отчита)" : "автоматично (операцията се отчита сама)",
@@ -2419,7 +2419,7 @@ async function erpSaleFromProduction(s) {
   if (typeof erpRenderSaleForm !== "function") { alert("Модулът Продажби не е зареден."); return; }
 
   const qty = erpToNum(s.erpQty) || 1;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   const p = ERP.prodById[s.erpProductId] || {};
   const ple = (typeof erpPriceListEntry === "function") ? erpPriceListEntry(s.clientId, s.clientName, s.erpProductId) : null;
   const name = (ple && ple.cname) ? ple.cname : (s.erpProductName || p.name || "");

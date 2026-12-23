@@ -83,7 +83,7 @@ async function erpRenderRfq() {
 async function erpRfqNew() {
   await rfqLoad();
   const rec = {
-    id: rfqNextNo(), client: "", date: new Date().toISOString().slice(0, 10),
+    id: rfqNextNo(), client: "", date: dankoToday(),
     desc: "", mailFiles: [], folders: [{ id: 1, name: "Чертежи", files: [] }],
     createdBy: (typeof MY_ACCESS !== "undefined" && MY_ACCESS.email) || "", createdAt: new Date().toISOString(),
   };

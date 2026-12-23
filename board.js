@@ -166,7 +166,7 @@ function renderBoard() {
   }
 
   const flowMap = (typeof erpSeriesProduced === "function") ? erpSeriesProduced(TASKS) : {};
-  const today = (typeof todayStr === "function") ? todayStr() : new Date().toISOString().slice(0, 10);
+  const today = (typeof todayStr === "function") ? todayStr() : dankoToday();
   const cols = { todo: [], progress: [], done: [] };
   (TASKS || []).forEach(t => {
     if (t.source && t.source.kind === "extra") return;

@@ -339,7 +339,7 @@ async function tubesV2Label(t, btn) {
   cutPrintLabels([row]);
   // ✓ Отбелязваме НА ЗАДАЧАТА, че етикетът е пуснат за печат — бутонът
   // позеленява на всички устройства (и след презареждане).
-  t.lblPrintedAt = new Date().toISOString().slice(0, 10);
+  t.lblPrintedAt = dankoToday();
   t.lblPrintedBy = (typeof MY_WORKER !== "undefined" && MY_WORKER) || (typeof MY_ACCESS !== "undefined" && MY_ACCESS && MY_ACCESS.email) || "";
   if (btn) { btn.classList.add("tv2-printed"); btn.innerHTML = `🏷 ЕТИКЕТ <span class="tv2-ok">✓</span>`; }
   if (typeof tSaveTask === "function") { try { await tSaveTask(t); } catch (e) { /* печатът е минал — отметката ще се сложи при следващ печат */ } }

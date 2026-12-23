@@ -226,7 +226,7 @@ function erpSaFillRows() {
 }
 
 function erpNewSale() {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   erpRenderSaleForm({
     saleNo: erpNextSaleNo(), clientName: "", clientId: null, clientVat: "", clientCity: "", clientStreet: "", clientCountry: "BG",
     date: today, taxDate: today, paymentMethod: "По банков път", currency: "EUR", vatRate: 20, note: "", posted: false, lines: [],
@@ -239,7 +239,7 @@ function erpOpenSale(id) {
 
 // Създава чернова продажба от завършена заявка от клиенти (готовите продукти).
 function erpNewSaleFromOrder(order) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   // По подразбиране продаваме ОСТАТЪКА (поръчано минус вече доставено) и
   // прескачаме напълно доставените редове — за частично фактуриране.
   const lines = (order.lines || []).map(l => {

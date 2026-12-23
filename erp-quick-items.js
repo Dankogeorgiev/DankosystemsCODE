@@ -296,7 +296,7 @@ async function erpQuickImportXls(file) {
       // Заявката с всички редове — клиентът от първия ред, белязана като нестандартна.
       const first = ok[0];
       const cm = clients.find(c => c.company === first.client);
-      const today = new Date().toISOString().slice(0, 10);
+      const today = dankoToday();
       erpRenderCOForm({ ourNo: erpNextOrderNo(), clientNo: "", clientName: first.client, clientId: cm ? cm.id : null, date: today, deadline: "", note: "Импорт от шаблона за нестандартни поръчки", status: "нова", lines, nonstd: true });
     } catch (e) {
       btn.disabled = false;

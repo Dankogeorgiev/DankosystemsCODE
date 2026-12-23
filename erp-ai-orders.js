@@ -503,7 +503,7 @@ async function erpAIConfirm() {
       ourNo: (typeof erpNextOrderNo === "function") ? erpNextOrderNo() : "",
       clientNo: s.parsed.order_no || "",
       clientName: s.clientName || "", clientId: s.clientId || null,
-      date: s.parsed.order_date || (new Date().toISOString().slice(0, 10)),
+      date: s.parsed.order_date || (dankoToday()),
       deadline: s.parsed.due_date || "",
       status: "нова",
       note: "",

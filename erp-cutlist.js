@@ -521,7 +521,7 @@ async function erpCutlistGenerate() {
     const rws = live();
     const headers = ["Тръба", "Код", "Вид/дебелина (AI)", "L за рязане (мм)", "Бройка", "За какво е"];
     const body = rws.map(r => [r.name, r.code, aiBits(r.name), r.lenMm || "", r.cuts, r.srcs.map(s => `${s.client} №${s.no} · ${s.prodCode ? s.prodCode + " " : ""}${s.prod} — ${s.cuts}`).join(" | ")]);
-    reportExportXls(`razkroy-trabi-${new Date().toISOString().slice(0, 10)}`, `Разкрой тръби · ${hdr}`, [{ headers, rows: body }]);
+    reportExportXls(`razkroy-trabi-${dankoToday()}`, `Разкрой тръби · ${hdr}`, [{ headers, rows: body }]);
   });
 
   // 💾 Запис на листа в Запазени разкрои. Един и същ лист НЕ се дублира:

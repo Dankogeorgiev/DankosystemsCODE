@@ -108,7 +108,7 @@ async function matreqSave() {
   return false;
 }
 function matreqNextId() { let m = 0; (MATREQ || []).forEach(p => { if ((Number(p.id) || 0) > m) m = Number(p.id); }); return m + 1; }
-function matreqToday() { return new Date().toISOString().slice(0, 10); }
+function matreqToday() { return dankoToday(); }
 function matreqFmt(s) { const m = String(s || "").match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}.${m[2]}.${m[1]}` : (s || ""); }
 
 const MATREQ_STATUSES = ["запитване", "поръчано", "доставено"];
@@ -499,7 +499,7 @@ async function matreqPlannedSave() {
 /* Вика се от Симулацията: добавя избраните материали към плануваните. */
 async function matreqPlannedAdd(items, from) {
   await matreqPlannedLoad();
-  const at = new Date().toISOString().slice(0, 10);
+  const at = dankoToday();
   const by = (typeof MY_ACCESS !== "undefined" && MY_ACCESS && MY_ACCESS.email) || "";
   (items || []).forEach((it, i) => MATREQ_PLANNED.push({
     id: Date.now() + "-" + i, mid: it.mid || null, code: it.code || "", name: it.name || "",

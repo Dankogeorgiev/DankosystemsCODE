@@ -23,7 +23,7 @@ let rogDate = "";
 let rogView = "entry";  // entry | summary
 let rogPeriod = "week"; // day | week | month (за обобщението)
 
-function rogToday() { return new Date().toISOString().slice(0, 10); }
+function rogToday() { return dankoToday(); }
 function rogKey(w, d) { return w + "|" + d; }
 function rogNum(v) { const n = parseFloat(String(v == null ? "" : v).replace(",", ".")); return isNaN(n) ? 0 : n; }
 function rogFmtDate(s) { if (!s) return ""; const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}.${m[2]}.${m[1]}` : s; }

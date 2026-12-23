@@ -74,7 +74,7 @@ function crmJobCompanies() {
     crmJobState(j).companies.forEach(c => {
       if (c.phase === "QUEUED" || c.phase === "STAGE1_RUNNING") return;
       out.push({
-        dateAdded: new Date(j.startedAt).toISOString().slice(0, 10),
+        dateAdded: dankoToday(j.startedAt),
         company: c.company, country: c.country, website: c.website, industry: c.industry,
         description: `Добавена от пайплайн ${j.id} (mock).`, products: "", processes: "",
         fitScore: c.fitScore, potentialOpportunity: "",
@@ -83,7 +83,7 @@ function crmJobCompanies() {
         decisionMakerRole: "", contactPerson: "", email: c.phase === "MISSING_EMAIL" ? "" : (c.phase === "DRAFT_CREATED" ? `office@${c.website}` : ""),
         linkedin: "", businessPhone: "", contactSourceUrl: "", salesApproach: "", verifiedFacts: "", inferences: "", sources: "", notes: `Mock пайплайн ${j.id}`,
         outreachStatus: c.phase === "DRAFT_CREATED" ? "DRAFT_CREATED" : c.phase === "MISSING_EMAIL" ? "MISSING_EMAIL" : c.phase === "SKIPPED" ? "SKIPPED" : "",
-        outreachDate: c.phase === "DRAFT_CREATED" ? new Date(j.startedAt).toISOString().slice(0, 10) : "",
+        outreachDate: c.phase === "DRAFT_CREATED" ? dankoToday(j.startedAt) : "",
         outreachEmail: c.phase === "DRAFT_CREATED" ? `office@${c.website}` : "", outreachSubject: c.phase === "DRAFT_CREATED" ? `Production capacity for ${c.company} — DANKO Systems` : "",
         _fromJob: j.id
       });
@@ -181,7 +181,7 @@ const crmMockProvider = {
   async getTasks() { return CRM_MOCK.tasks; },
   async getReports() {
     const all = await this.getCompanies({});
-    const week = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+    const week = dankoDayAdd(-7);
     const group = key => { const m = {}; all.forEach(c => { const k = c[key] || "—"; m[k] = (m[k] || 0) + 1; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
     return {
       newThisWeek: all.filter(c => String(c.dateAdded) >= week).length,
@@ -323,7 +323,7 @@ const crmProdProvider = {
   },
   async getReports() {
     const all = await this._companies();
-    const week = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+    const week = dankoDayAdd(-7);
     const group = key => { const m = {}; all.forEach(c => { const k = c[key] || "—"; m[k] = (m[k] || 0) + 1; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
     return {
       newThisWeek: all.filter(c => String(c.dateAdded) >= week).length,

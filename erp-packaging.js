@@ -1688,7 +1688,7 @@ function packDocHead(o, title, en) {
   const cl = en ? packEnText(o.clientName || "") : (o.clientName || "");
   return `<div class="head"><div><h1>${title}</h1>
       <div>${L.ord}: <b>${escapeHtml(o.ourNo || "—")}</b>${o.clientNo ? " · Order No: <b>" + escapeHtml(o.clientNo) + "</b>" : ""}</div></div>
-    <div style="text-align:right">${L.cl}: <b>${escapeHtml(cl)}</b><br>${L.dt}: <b>${erpDMY(new Date().toISOString().slice(0, 10))}</b></div></div>`;
+    <div style="text-align:right">${L.cl}: <b>${escapeHtml(cl)}</b><br>${L.dt}: <b>${erpDMY(dankoToday())}</b></div></div>`;
 }
 /* Подписът на данните за документите: редове + палетен план + тегло на
    палета. Пази корекциите в P.docEdits валидни — промяна в данните ги сваля. */

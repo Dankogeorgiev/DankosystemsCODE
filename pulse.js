@@ -3,7 +3,7 @@
    незавършено производство по цех, материали под минимум. Достъп само за
    PULSE_EMAILS (pulseAllowed). Ползва erpSelectAll/escapeHtml/erpNum от другите файлове. */
 
-function pulseToday() { return new Date().toISOString().slice(0, 10); }
+function pulseToday() { return dankoToday(); }
 
 async function openPulse() {
   if (typeof pulseAllowed === "function" && !pulseAllowed()) { alert("Нямаш достъп до Пулс."); return; }
@@ -532,7 +532,7 @@ async function pulseMonthly(v) {
 
     <h4 class="erp-group-head" style="margin-top:14px">🧾 Стокови / 005 — продажби без фактура</h4>
     <div class="erp-toolbar">
-      <input type="date" id="p5-date" value="${new Date().toISOString().slice(0, 10)}" />
+      <input type="date" id="p5-date" value="${dankoToday()}" />
       <input type="text" id="p5-client" placeholder="Клиент" style="width:220px" />
       <input type="number" id="p5-amt" step="any" placeholder="Сума €" style="width:110px" />
       <label class="erp-inline"><input type="checkbox" id="p5-unpaid" /> неплатено</label>
@@ -685,7 +685,7 @@ async function pulseAIInline(v, kind) {
     return;
   }
   const now = new Date();
-  const toDef = now.toISOString().slice(0, 7);
+  const toDef = dankoToday().slice(0, 7);
   const fd = new Date(now.getFullYear(), now.getMonth() - 11, 1);   // последните 12 месеца
   const fromDef = `${fd.getFullYear()}-${String(fd.getMonth() + 1).padStart(2, "0")}`;
   v.innerHTML = `
@@ -745,7 +745,7 @@ async function pulseClients(v) {
   }
 
   const today = new Date();
-  const todayIso = today.toISOString().slice(0, 10);
+  const todayIso = dankoToday();
   const since = PULSE_CLI_MONTHS
     ? new Date(Date.UTC(today.getFullYear(), today.getMonth() - PULSE_CLI_MONTHS, today.getDate(), 12)).toISOString().slice(0, 10)   // UTC обед — местната полунощ даваше предния ден
     : "";
@@ -875,7 +875,7 @@ async function pulseActivity(v) {
     v.innerHTML = `<div class="erp-error"><h3>Грешка при зареждане</h3><p>${escapeHtml(e.message || String(e))}</p></div>`;
     return;
   }
-  const since = new Date(Date.now() - (PULSE_ACT_DAYS - 1) * 864e5).toISOString().slice(0, 10);
+  const since = dankoDayAdd(-(PULSE_ACT_DAYS - 1));
   const recs = rows.map(r => r.data || {})
     .filter(d => d.day && d.day >= since && (d.list || []).length)
     .filter(d => !PULSE_ACT_EMP || d.email === PULSE_ACT_EMP)

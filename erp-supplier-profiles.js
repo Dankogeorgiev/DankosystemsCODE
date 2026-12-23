@@ -118,8 +118,7 @@ function suppFilled(p) {
 // Началото на периода („от коя дата смятаме доставчика за активен").
 function suppSinceStr() {
   if (!suppMonths) return "";
-  const d = new Date(); d.setMonth(d.getMonth() - suppMonths);
-  return d.toISOString().slice(0, 10);
+  return dankoDayAdd(0, -suppMonths);
 }
 // Активни доставчици БЕЗ паспорт — те чакат Кристина.
 function suppMissing() {
@@ -168,8 +167,7 @@ function suppCollect() {
     if (extra) Object.assign(rec, extra);
     return rec;
   };
-  const from = new Date(); from.setMonth(from.getMonth() - 12);
-  const fromStr = from.toISOString().slice(0, 10);
+  const fromStr = dankoDayAdd(0, -12);
   ((typeof erpPurchases !== "undefined" && erpPurchases) || []).forEach(o => {
     const rec = add(suppCanon(o.supplierName)); if (!rec) return;   // алиасите сливат старо/ново име
     rec.docs++;
@@ -641,7 +639,7 @@ function suppExportXls(rows) {
       r.docs || "", r.last ? (erpDMY(r.last) || "") : "",
     ];
   });
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   reportExportXls(`dostavchitsi-pasporti-${today}`,
     `Доставчици — паспорт за счетоводството · ${erpDMY(today) || today}`,
     [{ headers, rows: body }]);

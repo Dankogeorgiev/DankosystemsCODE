@@ -32,7 +32,7 @@ async function lfillSave() {
   return true;
 }
 function lfillNextId() { let m = 0; (LFILL || []).forEach(p => { if ((Number(p.id) || 0) > m) m = Number(p.id); }); return m + 1; }
-function lfillToday() { return new Date().toISOString().slice(0, 10); }
+function lfillToday() { return dankoToday(); }
 function lfillFmt(s) { const m = String(s || "").match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}.${m[2]}.${m[1]}` : (s || ""); }
 
 /* ---------- Прозорецът ПЪЛНЕЖ ---------- */

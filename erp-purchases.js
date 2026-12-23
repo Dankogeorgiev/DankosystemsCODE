@@ -150,7 +150,7 @@ function erpPuPayStatus(o) {
 // Прилага каноничните полета според избрания статус.
 function erpPuApplyPay(o) {
   const st = erpPuPayStatus(o); o.payStatus = st;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   if (st === "deferred") {
     o.paymentMethod = "Банка"; o.paid = false; o.paidDate = ""; o.paidMethod = "";
     o.termDays = Number(o.termDays) || 0;
@@ -180,7 +180,7 @@ function erpPuStatus(o) { return o.paid ? "платена" : (erpPuIsPayable(o) 
 let erpPuMonth = "";
 function erpPuMonthCards() {
   const host = document.getElementById("pu-month-cards"); if (!host) return;
-  const m = erpPuMonth || new Date().toISOString().slice(0, 7);
+  const m = erpPuMonth || dankoToday().slice(0, 7);
   const RATE = 1.95583;
   let net = 0, vat = 0, n = 0;
   (erpPurchases || []).forEach(o => {
@@ -263,7 +263,7 @@ function erpPuExportAllXls() {
     { label: "Валута" }, { label: "Основа (док.)", num: true }, { label: "Общо (док.)", num: true },
     { label: "Плащане" }, { label: "Падеж" }, { label: "Заприходена" }, { label: "Бележка" },
   ];
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   reportExportXls("pokupki-vsichki-" + today, "Покупки — всички въведени документи · към " + erpDMY(today), [{ headers, rows }]);
 }
 
@@ -320,7 +320,7 @@ async function erpRenderPurchases() {
       <button class="btn btn-small btn-primary" id="erp-pu-new">+ Нова фактура</button>
     </div>
     <div class="erp-toolbar" style="margin:0 0 6px">
-      <label class="erp-inline">📅 Месец <input type="month" id="pu-month" value="${erpPuMonth || new Date().toISOString().slice(0, 7)}" /></label>
+      <label class="erp-inline">📅 Месец <input type="month" id="pu-month" value="${erpPuMonth || dankoToday().slice(0, 7)}" /></label>
     </div>
     <div class="pay-cards" id="pu-month-cards"></div>
     <p class="hint">Тук се въвеждат входящите фактури (класификация, склад). Плащането им се води в таб <b>💳 Задължения</b> (банковите с отложен срок отиват там автоматично).</p>
@@ -400,7 +400,7 @@ function erpPuCreditsFor(o) {
    доставчика и настройките от предишната, за да се въвеждат бързо една след
    друга; номерът, редовете и файловете НЕ се пренасят. */
 function erpNewPurchase(seed) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   const s = seed || {};
   erpRenderPurchaseForm({
     // „Следващата" след кредитно известие е ФАКТУРА — КИ не се наследява.
@@ -420,7 +420,7 @@ function erpOpenPurchase(id) {
 
 /* ---------- Плати ---------- */
 async function erpPuMarkPaid(o) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   const d = prompt("Дата на плащане (ГГГГ-ММ-ДД):", o.paidDate || today);
   if (d === null) return;
   o.paid = true; o.paidDate = (d || today).trim();
@@ -1130,7 +1130,7 @@ function erpPuCodeHistory(preCode) {
 /* ---------- Разходи по вид (месечен преглед + експорт за счетоводството) ---------- */
 let puTypesMonth = null;   // "YYYY-MM"
 function erpPuTypesReport() {
-  if (!puTypesMonth) puTypesMonth = new Date().toISOString().slice(0, 7);
+  if (!puTypesMonth) puTypesMonth = dankoToday().slice(0, 7);
   const MONTHS = ["януари", "февруари", "март", "април", "май", "юни", "юли", "август", "септември", "октомври", "ноември", "декември"];
   const label = ym => { const [y, m] = ym.split("-").map(Number); return MONTHS[m - 1] + " " + y; };
   const shift = (ym, d) => { const [y, m] = ym.split("-").map(Number); const dt = new Date(y, m - 1 + d, 1); return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`; };
@@ -1658,7 +1658,7 @@ async function erpPuAccountingXls() {
    файлът се изчистват, датата е днешна. За месечните фактури (ток, наем,
    интернет…) — отваряш миналомесечната, копираш, сменяш № и сумите. */
 function erpPuCloneSimilar(src) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   const o = {
     type: "фактура", docType: src.docType === "credit" ? "invoice" : (src.docType || "invoice"),
     supplierName: src.supplierName || "", supplierId: src.supplierId || null,
@@ -1681,7 +1681,7 @@ function erpPuCheckToday() { erpSetTab("pucheck"); }
 async function erpPuCheckRender(v) {
   v = v || erpView();
   v.innerHTML = `<p class="erp-loading">Проверявам въведените…</p>`;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dankoToday();
   // Избираема дата (по Данко, 09.10.2026): днес, вчера, по-назад — пази се
   // до края на сесията, за да оцелее при „← Назад" от отворена фактура.
   const day = window.PU_CHECK_DATE || today;

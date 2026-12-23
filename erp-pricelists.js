@@ -54,7 +54,7 @@ function erpPLStatFor(pid, code) {
   return PL_STATS["p" + pid] || (code ? PL_STATS["c" + String(code).trim().toLowerCase()] : null) || null;
 }
 function erpPLNextBadge(stat) {
-  const days = Math.round((new Date(stat.next) - new Date(new Date().toISOString().slice(0, 10))) / 864e5);
+  const days = Math.round((new Date(stat.next) - new Date(dankoToday())) / 864e5);
   const dmy = (typeof erpDMY === "function") ? erpDMY(stat.next) : stat.next;
   if (days < 0) return `<span class="erp-co-status" style="background:#fef3c7;color:#92400e" title="Според ритъма на клиента заявката е закъсняла">⏰ очаквана от ${dmy} (${-days} дни)</span>`;
   if (days <= 14) return `<span class="erp-co-status" style="background:#dcfce7;color:#166534">📅 ок. ${dmy} (след ${days} дни)</span>`;
@@ -97,7 +97,7 @@ function erpPriceListEntry(clientId, clientName, productId) {
   // НОВАТА листа (увеличението): щом датата ѝ на влизане в сила е дошла,
   // новата цена ПЕЧЕЛИ — новите заявки влизат с нея (Данко, 03.12.2026).
   const nx = d.next;
-  if (nx && nx.entries && nx.from && new Date().toISOString().slice(0, 10) >= String(nx.from)) {
+  if (nx && nx.entries && nx.from && dankoToday() >= String(nx.from)) {
     const np = erpToNum(nx.entries[String(productId)] != null ? nx.entries[String(productId)] : nx.entries[productId]) || 0;
     if (np > 0) return Object.assign({}, e || { cname: "" }, { price: np, currency: "EUR" });
   }
@@ -318,7 +318,7 @@ function erpPLRenderGrid() {
     ${(() => {
       // 📅 Прогноза за планиране: кодовете, чиято следваща заявка се очаква
       // до 21 дни (или е закъсняла според ритъма на клиента).
-      const today = new Date(new Date().toISOString().slice(0, 10));
+      const today = new Date(dankoToday());
       const soon = list.map(r => ({ r, s: erpPLStatFor(r.pid, r.code) }))
         .filter(x => x.s && x.s.next)
         .map(x => ({ ...x, days: Math.round((new Date(x.s.next) - today) / 864e5) }))

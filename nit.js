@@ -1335,7 +1335,7 @@ let NIT = { records: {} };
 let NIT_LOADED = false;
 let nitWorker = "", nitDate = "", nitMech = null, nitView = "entry", nitPeriod = "week";
 
-function nitToday() { return new Date().toISOString().slice(0, 10); }
+function nitToday() { return dankoToday(); }
 function nitKey(w, d) { return w + "|" + d; }
 function nitNum(v) { const n = parseFloat(String(v == null ? "" : v).replace(",", ".")); return isNaN(n) ? 0 : n; }
 function nitFmtDate(s) { if (!s) return ""; const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}.${m[2]}.${m[1]}` : s; }

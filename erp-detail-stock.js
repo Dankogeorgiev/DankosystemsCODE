@@ -1540,7 +1540,7 @@ async function dsReplanAfterCorrection(pid, newQty, oldQty) {
     try { await sb.from("tasks").update({ data: d, done, updated_at: new Date().toISOString() }).eq("id", x.r.id); } catch (e) {}
     try {
       if (typeof prodLogWrite === "function") await prodLogWrite(d, {
-        date: new Date().toISOString().slice(0, 10),
+        date: dankoToday(),
         worker: (typeof MY_ACCESS !== "undefined" && MY_ACCESS && (MY_ACCESS.name || MY_ACCESS.email)) || "офис",
         qty: -x.cut,
         lid: (typeof prodLogId === "function") ? prodLogId() : (Date.now().toString(36) + "-c" + Math.random().toString(36).slice(2, 5)),

@@ -235,7 +235,7 @@ async function erpPuAIRender(parsed, fileInfo, usage) {
   const docCur = String(parsed.currency || "").trim();
   // От 01.01.2026 фактурите са в евро: „BGN“ на такъв документ почти винаги е
   // грешно разчитане → не делим сами, а питаме (жълтото каре с бутона).
-  const docDate = /^\d{4}-\d{2}-\d{2}/.test(String(parsed.order_date || "")) ? String(parsed.order_date) : new Date().toISOString().slice(0, 10);
+  const docDate = /^\d{4}-\d{2}-\d{2}/.test(String(parsed.order_date || "")) ? String(parsed.order_date) : dankoToday();
   if (curKind === "bgn" && docDate >= "2026-01-01") curKind = "bgnAsk";
   let bgnConverted = false;
   if (curKind === "bgn") { erpPuAIBgnToEur(rows, parsed); bgnConverted = true; }
@@ -245,7 +245,7 @@ async function erpPuAIRender(parsed, fileInfo, usage) {
     if (!etype && PAI_PRESET.expenseType) etype = PAI_PRESET.expenseType;
     PAI_PRESET = null;
   }
-  PAI = { parsed, fileInfo, usage, suppliers, supId: ctx.supId, supName: ctx.supName, invoiceNo: parsed.order_no || "", date: parsed.order_date || new Date().toISOString().slice(0, 10), currency: "EUR", bgnConverted, curKind, docCur, fxAck: false, expenseType: etype, payStatus, termDays, dueDate, rows };
+  PAI = { parsed, fileInfo, usage, suppliers, supId: ctx.supId, supName: ctx.supName, invoiceNo: parsed.order_no || "", date: parsed.order_date || dankoToday(), currency: "EUR", bgnConverted, curKind, docCur, fxAck: false, expenseType: etype, payStatus, termDays, dueDate, rows };
   // КРЕДИТНО ИЗВЕСТИЕ, печатано с МИНУСИ (разчитачът чете дословно): само̀
   // се разпознава — отметката „Кредитно известие (−)" се чеква, а числата се
   // обръщат на плюс (конвенцията: положителни редове, знакът идва от вида).
@@ -570,7 +570,7 @@ async function erpPuAIConfirm() {
       type: "фактура", docType: s.docType === "credit" ? "credit" : "invoice",
       creditToNo: s.docType === "credit" ? (s.creditToNo || "") : "", creditToDate: s.docType === "credit" ? (s.creditToDate || "") : "",
       supplierName: s.supName || "", supplierId: s.supId || null, expenseType: s.expenseType || "",
-      invoiceNo: s.invoiceNo || "", date: s.date || new Date().toISOString().slice(0, 10),
+      invoiceNo: s.invoiceNo || "", date: s.date || dankoToday(),
       payStatus: s.payStatus || "deferred", termDays: Number(s.termDays) || 0, dueDate: s.dueDate || "", paid: false, paidDate: "",
       currency: s.currency || "EUR", vatRate: 20, note: s.curKind === "foreign" ? `Документът е в ${s.docCur}${p0.grand_total != null ? ` (общо ${erpNum(p0.grand_total)} ${s.docCur})` : ""} — цените са въведени в евро на ръка` : "", files: [s.fileInfo], aiParsed: s.parsed, posted: false,
       supplierIban: scannedIban,   // → реда в Задължения (и паспорта по-долу)
