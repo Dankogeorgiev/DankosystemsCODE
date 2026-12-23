@@ -262,6 +262,7 @@ function erpRenderProducts() {
       <button class="btn btn-small" id="erp-prod-whereused" title="Обратна справка: избери възел/детайл и виж в кои продукти се влага (директно и до кои крайни стига)">🔎 Къде се влага?</button>
       <button class="btn btn-small" id="erp-prod-times" title="Преизчислява средното време за производство на бройка от РЕАЛНИТЕ отчети (вечния дневник) — по операции и общо за кода">⏱ Обнови времената</button>
       <button class="btn btn-small" id="erp-prod-findai" title="Опиши детайла (клиент, дебелина, вид, име) или го снимай — AI намира кода по описанието и по чертежите. На избрания код таблицата се филтрира.">🔍 Намери код с AI</button>
+      <button class="btn btn-small" id="erp-prod-waitdraw" hidden title="Нови изделия, създадени през Claude по образец на съществуващо — кои още нямат качен чертеж">📐 Чакат чертеж</button>
       <span class="spacer"></span>
       <span class="erp-count" id="erp-prod-count"></span>
       <button class="btn btn-primary" id="erp-prod-add">🛠 Създай технология</button>
@@ -318,6 +319,18 @@ function erpRenderProducts() {
       .catch(() => {});
   }
   document.getElementById("erp-prod-add").addEventListener("click", erpNewProduct);
+  // 📐 Чакат чертеж — бутонът се показва само ако има изделия, създадени по образец.
+  const wdBtn = document.getElementById("erp-prod-waitdraw");
+  if (wdBtn) {
+    wdBtn.addEventListener("click", () => erpWaitDrawView(erpView(), () => erpRenderProducts()));
+    erpWaitDrawLoad().then(list => {
+      if (!list.length || !wdBtn.isConnected) return;
+      const must = list.filter(x => x.mustHave && !x.hasDrawing).length;
+      wdBtn.hidden = false;
+      wdBtn.textContent = must ? `📐 Чакат чертеж (${must})` : "📐 Чакат чертеж";
+      wdBtn.classList.toggle("btn-accent", must > 0);
+    }).catch(() => {});
+  }
 
   // Един слушател за цялата таблица (вместо по 4 на ред — хиляди при много продукти).
   const tbody = document.getElementById("erp-prod-tbody");
@@ -337,6 +350,86 @@ function erpRenderProducts() {
     if (tr) erpRenderRecipe(Number(tr.dataset.prod));
   });
   erpProdFillRows();
+}
+
+/* ---------- 📐 Чакат чертеж ----------
+   Изделията, създадени през Claude „по образец“ (ново изделие = копие на
+   съществуващо със сменени детайли), идват БЕЗ чертежи. Регистърът им е в
+   app_config mcp_product_clones; тук се вижда кои още нямат качен чертеж.
+   Справката е В ЕКРАНА на раздела (с „← Назад“), не в изскачащ прозорец. */
+async function erpWaitDrawLoad() {
+  const { data, error } = await sb.from("app_config").select("data").eq("id", "mcp_product_clones").maybeSingle();
+  if (error) throw error;
+  const list = (data && data.data && Array.isArray(data.data.list)) ? data.data.list : [];
+  const items = [];
+  list.forEach(r => (r.items || []).forEach(it => {
+    if (it && it.id) items.push({ id: Number(it.id), code: it.code || "", name: it.name || "", from: it.fromCode || "", root: r.rootCode || "", rootId: Number(r.rootId) || 0, at: r.at || "", mustHave: !!it.needsDrawing, role: it.role || "" });
+  }));
+  const ids = [...new Set(items.map(x => x.id))];
+  const byId = {};
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data: rows, error: e2 } = await sb.from("products").select("id,code,name,drawings").in("id", ids.slice(i, i + 200));
+    if (e2) throw e2;
+    (rows || []).forEach(p => { byId[p.id] = p; });
+  }
+  // Изтритите междувременно изделия отпадат; името/кодът са актуалните от базата.
+  return items.filter(x => byId[x.id]).map(x => {
+    const p = byId[x.id];
+    return { ...x, code: p.code || x.code, name: p.name || x.name, hasDrawing: Array.isArray(p.drawings) && p.drawings.length > 0 };
+  });
+}
+
+async function erpWaitDrawView(v, onBack) {
+  if (!v) return;
+  v.innerHTML = `<p class="erp-loading">Чета новите изделия…</p>`;
+  let list = [];
+  try { list = await erpWaitDrawLoad(); }
+  catch (e) {
+    v.innerHTML = `<div class="erp-toolbar"><button class="btn btn-small" id="wd-back">← Назад</button></div><p class="erp-warn">Справката не се зареди: ${escapeHtml((e && e.message) || String(e))}</p>`;
+    v.querySelector("#wd-back").addEventListener("click", () => { if (typeof onBack === "function") onBack(); });
+    return;
+  }
+  const fmt = ts => { const d = ts ? new Date(ts) : null; return d && !isNaN(d) ? d.toLocaleDateString("bg-BG", { day: "2-digit", month: "2-digit", year: "numeric" }) : "—"; };
+  const waiting = list.filter(x => !x.hasDrawing);
+  const must = waiting.filter(x => x.mustHave).sort((a, b) => String(b.at).localeCompare(String(a.at)) || String(a.code).localeCompare(String(b.code)));
+  const opt = waiting.filter(x => !x.mustHave).sort((a, b) => String(b.at).localeCompare(String(a.at)) || String(a.code).localeCompare(String(b.code)));
+  const done = list.length - waiting.length;
+  const table = rows => `
+    <table class="report-table erp-table">
+      <thead><tr><th>Код</th><th>Име</th><th>По образец на</th><th>От изделие</th><th>Създадено</th><th></th></tr></thead>
+      <tbody>${rows.map(x => `
+        <tr>
+          <td data-label="Код"><b>${escapeHtml(x.code || "—")}</b></td>
+          <td data-label="Име">${escapeHtml(x.name)}</td>
+          <td data-label="По образец на">${escapeHtml(x.from || "—")}</td>
+          <td data-label="От изделие">${escapeHtml(x.root || "—")}</td>
+          <td data-label="Създадено">${fmt(x.at)}</td>
+          <td class="erp-row-actions" data-label=""><button class="btn btn-small btn-primary" data-wdopen="${x.id}">Отвори и качи чертеж</button></td>
+        </tr>`).join("")}</tbody>
+    </table>`;
+  v.innerHTML = `
+    <div class="erp-toolbar">
+      <button class="btn btn-small" id="wd-back">← Назад</button>
+      <span class="erp-count"><b>📐 Чакат чертеж</b></span>
+      <span class="spacer"></span>
+      <span class="erp-count">${must.length} задължителни · ${opt.length} по избор · ${done} с качен чертеж</span>
+    </div>
+    <p class="hint">Тук са новите изделия, които Claude е създал по образец на съществуващо (напр. „V2“ с нови планки). Те идват без чертежи — докато детайлът няма чертеж, цехът няма по какво да го реже. Отвори изделието и качи чертежа от екрана на рецептата („📎 Чертежи“); след това то изчезва от списъка.</p>
+    <h3 style="margin:14px 0 6px">Сменени детайли — трябва нов чертеж</h3>
+    ${must.length ? table(must) : `<p class="report-empty">✓ Всички сменени детайли имат качен чертеж.</p>`}
+    ${opt.length ? `<h3 style="margin:18px 0 6px">Възли и крайни изделия — сборен чертеж, ако има нов</h3>
+    <p class="hint">Тези са копия на възли от образеца; чертежът на стария вариант не се пренася. Качи новия сборен чертеж, ако е различен.</p>${table(opt)}` : ""}`;
+  v.querySelector("#wd-back").addEventListener("click", () => { if (typeof onBack === "function") onBack(); });
+  v.addEventListener("click", async function wdClick(e) {
+    const b = e.target.closest("button[data-wdopen]");
+    if (!b) return;
+    v.removeEventListener("click", wdClick);
+    const id = Number(b.dataset.wdopen);
+    // Изделието е създадено извън този прозорец — ако още не е заредено, презареждаме данните.
+    if (!ERP.prodById[id]) { b.disabled = true; b.textContent = "Зареждам…"; try { await erpLoadAll(); } catch (err) {} }
+    if (!ERP.prodById[id]) { alert("Изделието не се намери. Презареди страницата и опитай пак."); erpWaitDrawView(v, onBack); return; }
+    erpRenderRecipe(id);
+  });
 }
 
 // Редакция на продукт/детайл/възел: име, група, мярка, тип (кодът не се променя,

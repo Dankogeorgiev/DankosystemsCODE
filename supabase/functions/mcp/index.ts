@@ -1781,12 +1781,25 @@ const WRITE_TOOLS: Tool[] = [
   },
   {
     name: "discard_draft",
-    description: "ЗАПИС: изтрива ЧЕРНОВА, направена през MCP (status „чернова“, без номер): draftId = проформа/фактура; orderDraftId = чернова на клиентска заявка (от create_order_draft). Издадени документи, създадени заявки и чернови на офиса не се пипат.",
+    description: "ЗАПИС: изтрива ЧЕРНОВА, направена през MCP (status „чернова“, без номер): draftId = проформа/фактура; orderDraftId = чернова на клиентска заявка (от create_order_draft); cloneDraftId = чернова на ново изделие по образец (от clone_product_draft). Издадени документи, създадени заявки и чернови на офиса не се пипат.",
     inputSchema: { type: "object", properties: {
       draftId: { type: "number", description: "Id на черновата на проформа/фактура" },
       orderDraftId: { type: "string", description: "Id на черновата на клиентска заявка (OD-…)" },
+      cloneDraftId: { type: "string", description: "Id на черновата на ново изделие по образец (PD-…)" },
     } },
     run: async (a) => {
+      if (a.cloneDraftId) {
+        const id = String(a.cloneDraftId).trim();
+        const r = await pcDraftUpdate(id, (d) => {
+          if (d.status === "потвърдена") return errOut("already_confirmed", `Тази чернова вече е създадена като изделие ${d.rootCode} — в products не се трие оттук.`);
+          if (d.status === "създава се" && Date.now() - Date.parse(d.claimedAt || "") < 120000) return errOut("in_progress", "Изделието се създава в момента.");
+          return { ...d, status: "отказана", cancelledAt: new Date().toISOString() };
+        });
+        const ok = !r.error;
+        const out = ok ? { ok: true, cloneDraftId: id, status: "отказана", note: "Нищо не е записано в изделията." } : r;
+        await mcpAudit("discard_draft", a, out, null, id, ok);
+        return out;
+      }
       if (a.orderDraftId) {
         const id = String(a.orderDraftId).trim();
         const r = await coDraftUpdate(id, (d) => {
@@ -3184,6 +3197,8 @@ function coMatch(ctx: CoCtx, text0: string): { pid?: number; matchedBy?: string;
   ctx.orders.forEach((o: any) => (o.d.lines || []).forEach((l: any) => { const pid = Number(l.productId); addName(pid, ctx.prodById.get(pid)?.name); addName(pid, l.clientName); addName(pid, l.clientCode); }));
   ctx.sales.forEach((s: any) => (s.d.lines || []).forEach((l: any) => { if (l.itemKind === "product") addName(Number(l.refId), ctx.prodById.get(Number(l.refId))?.name); }));
   if (ctx.pl && ctx.pl.entries) Object.keys(ctx.pl.entries).forEach((pid) => { addName(Number(pid), ctx.prodById.get(Number(pid))?.name); addName(Number(pid), ctx.pl.entries[pid].cname); });
+  // … и наученото клиентско име (псевдоним) — ново изделие по образец още няма заявки.
+  keys.forEach((k) => Object.values(byClient[k] || {}).forEach((al: any) => { if (al && al.productId && al.clientName) addName(Number(al.productId), al.clientName); }));
   const rank = (pids: Iterable<number>, namesOf: (pid: number) => string[]) => {
     const out: any[] = [];
     for (const pid of pids) {
@@ -3692,13 +3707,728 @@ WRITE_TOOLS.push({
 });
 
 export const _poTest = { poNorm, poTokens, poMatch, poRawKey, poSplitFormat };   // само за тестовете
+/* ====================== НОВО ИЗДЕЛИЕ ПО ОБРАЗЕЦ (задание 5) ======================
+   „Направи V2 като 103962, но с нови планки“ → копие на рецептата, в което се
+   сменят САМО различните части. Правила:
+   • копира се само пътят от всеки сменен детайл до върха (детайлът + всеки
+     възел над него + върхът); всичко извън пътя остава свързано със СЪЩИТЕ
+     съществуващи изделия (общи наличности и производство);
+   • съществуваща рецепта не се пипа — записът е само INSERT на нови редове,
+     в ЕДНА транзакция (SQL функцията mcp_clone_products, mcp-clone-setup.sql);
+   • чертежите не се копират — новите детайли чакат чертеж;
+   • кодовете се взимат при потвърждението (в базата, под ключ), не в черновата.
+   Черновите са в app_config mcp_clone_drafts; създаденото — в mcp_product_clones. */
+const PC_DRAFTS = "mcp_clone_drafts", PC_REG = "mcp_product_clones", PC_BY = "Claude (по нареждане на Данко)";
+const PC_MAX_LEVELS = 6, PC_MAX_ROWS = 200, PC_MAX_NEW = 60;
+const PC_PROD_COLS = "id,code,name,is_semifinished,group_name,needs_recipe,owner_client,unit,drawings";
+const PC_LINE_COLS = "id,product_id,position,material_id,child_product_id,operation_id,quantity,unit";
+const pcIn = (ids: number[]) => `in.(${ids.join(",")})`;
+const pcEnc = (s: string) => encodeURIComponent(s);
+const pcR4 = (x: number) => Math.round((Number(x) || 0) * 10000) / 10000;
+const pcHasDrawing = (p: any) => Array.isArray(p && p.drawings) && p.drawings.length > 0;
+const pcKey = (id: number) => "k" + id;
+
+type PcData = { prods: Map<number, any>; lines: Map<number, any[]>; mats: Map<number, any>; ops: Map<number, any>; manual: Record<string, any>; lineCost: Record<string, any> };
+
+async function pcFindByCode(code: string): Promise<any | null> {
+  const c = String(code || "").trim();
+  if (!c) return null;
+  const rows = await dbFetch(`products?select=${PC_PROD_COLS}&code=eq.${pcEnc(c)}`);
+  return rows[0] || null;
+}
+async function pcSearch(q: string): Promise<any[]> {
+  const words = String(q || "").replace(/[*%(),"\\]/g, " ").trim().split(/\s+/).filter(Boolean).slice(0, 6);
+  if (!words.length) return [];
+  const cond = words.map((w) => `or(code.ilike.*${w}*,name.ilike.*${w}*)`).join(",");
+  return await dbFetchRange(`products?select=${PC_PROD_COLS}&and=${pcEnc("(" + cond + ")")}`, 0, 12);
+}
+/* Дървото под дадени изделия — ниво по ниво (без да се тегли цялата таблица с рецепти). */
+async function pcLoadInto(d: PcData, roots: any[]): Promise<any | null> {
+  let frontier: number[] = [];
+  roots.forEach((r) => { const id = Number(r.id); if (!d.prods.has(id)) d.prods.set(id, r); if (!d.lines.has(id)) frontier.push(id); });
+  for (let depth = 0; frontier.length; depth++) {
+    const ls = await dbFetch(`recipe_lines?select=${PC_LINE_COLS}&product_id=${pcIn(frontier)}`);
+    frontier.forEach((id) => d.lines.set(id, []));
+    ls.sort((a: any, b: any) => (Number(a.position) || 0) - (Number(b.position) || 0) || Number(a.id) - Number(b.id));
+    ls.forEach((l: any) => d.lines.get(Number(l.product_id))!.push(l));
+    let rows = 0; d.lines.forEach((arr) => { rows += arr.length; });
+    if (rows > PC_MAX_ROWS) return errOut("tree_too_large", `Рецептата е твърде голяма (над ${PC_MAX_ROWS} реда) — това изделие се копира ръчно в Системата.`);
+    const next: number[] = [];
+    ls.forEach((l: any) => { const c = Number(l.child_product_id); if (c && !d.lines.has(c) && !next.includes(c)) next.push(c); });
+    if (next.length && depth + 1 > PC_MAX_LEVELS) return errOut("tree_too_large", `Рецептата е по-дълбока от ${PC_MAX_LEVELS} нива — това изделие се копира ръчно в Системата.`);
+    const need = next.filter((id) => !d.prods.has(id));
+    if (need.length) (await dbFetch(`products?select=${PC_PROD_COLS}&id=${pcIn(need)}`)).forEach((p: any) => d.prods.set(Number(p.id), p));
+    frontier = next.filter((id) => d.prods.has(id));
+  }
+  const matIds: number[] = [], opIds: number[] = [];
+  d.lines.forEach((arr) => arr.forEach((l: any) => {
+    const m = Number(l.material_id), o = Number(l.operation_id);
+    if (m && !d.mats.has(m) && !matIds.includes(m)) matIds.push(m);
+    if (o && !d.ops.has(o) && !opIds.includes(o)) opIds.push(o);
+  }));
+  const [mats, ops] = await Promise.all([
+    matIds.length ? dbFetch(`materials?select=id,code,name,unit,avg_cost&id=${pcIn(matIds)}`) : Promise.resolve([] as any[]),
+    opIds.length ? dbFetch(`operations?select=id,code,name,workshop,unit_cost&id=${pcIn(opIds)}`) : Promise.resolve([] as any[]),
+  ]);
+  mats.forEach((m: any) => d.mats.set(Number(m.id), m));
+  ops.forEach((o: any) => d.ops.set(Number(o.id), o));
+  return null;
+}
+async function pcLoad(roots: any[]): Promise<{ data?: PcData; err?: any }> {
+  const [manual, lineCost] = await Promise.all([cfg("manual_costs").catch(() => null), cfg("line_costs").catch(() => null)]);
+  const data: PcData = { prods: new Map(), lines: new Map(), mats: new Map(), ops: new Map(), manual: manual || {}, lineCost: lineCost || {} };
+  const err = await pcLoadInto(data, roots);
+  return err ? { err } : { data };
+}
+// Ръчна цена (изделие или ред) — като erpManualCostOf / erpLineCostOf.
+const pcManual = (reg: Record<string, any>, id: any): number | null => {
+  const v = reg ? reg[String(id)] : null;
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return isNaN(n) ? null : n;
+};
+/* Себестойност — както я показва Системата (erpRecalcCosts): Σ количество ×
+   (средна цена на материала | цена на операцията | себестойност на вложеното);
+   ръчната цена на изделие замества изчислената, ръчната цена на ред — тази на
+   операцията. `plan` = новите (още несъществуващи) възли, по ключ. */
+function pcCoster(d: PcData, plan?: Map<string, any>) {
+  const memo = new Map<string, number>();
+  const calc = (ref: number | string, depth: number, stack: Set<string>): number => {
+    const k = String(ref);
+    const node = typeof ref === "string" && plan ? plan.get(ref) : null;
+    const man = node ? (node.manualCost == null ? null : Number(node.manualCost)) : pcManual(d.manual, ref);
+    if (man !== null) return man;
+    if (memo.has(k)) return memo.get(k)!;
+    if (depth > 25 || stack.has(k)) return 0;
+    stack.add(k);
+    let sum = 0;
+    const ls = node ? node.lines : (d.lines.get(Number(ref)) || []);
+    ls.forEach((l: any) => {
+      const q = Number(l.quantity) || 0;
+      if (l.material_id) sum += q * (Number((d.mats.get(Number(l.material_id)) || {}).avg_cost) || 0);
+      else if (l.operation_id) {
+        const lc = node ? (l.lineCost == null ? null : Number(l.lineCost)) : pcManual(d.lineCost, l.id);
+        sum += q * (lc !== null ? lc : (Number((d.ops.get(Number(l.operation_id)) || {}).unit_cost) || 0));
+      } else if (node && l.child_key) sum += q * calc(String(l.child_key), depth + 1, stack);
+      else { const c = node ? l.child_id : l.child_product_id; if (c) sum += q * calc(Number(c), depth + 1, stack); }
+    });
+    stack.delete(k);
+    memo.set(k, sum);
+    return sum;
+  };
+  return (ref: number | string) => calc(ref, 0, new Set<string>());
+}
+/* Дървото за показване. Новите възли се разгъват; общите (съществуващи) в
+   чернова се показват свити — в тях нищо не се променя. */
+function pcTreeOut(d: PcData, rootRef: number | string, plan?: Map<string, any>, codes?: Map<string, string>): { tree: any; count: number } {
+  const cost = pcCoster(d, plan);
+  let count = 0;
+  const lineNode = (l: any, level: number, isNew: boolean, path: Set<string>): any => {
+    count++;
+    const q = pcR4(Number(l.quantity) || 0);
+    if (l.material_id) {
+      const m = d.mats.get(Number(l.material_id)) || {};
+      const uc = Number(m.avg_cost) || 0;
+      return { kind: "material", materialId: Number(l.material_id), code: m.code || "", name: m.name || "?", qty: q, unit: l.unit || m.unit || "", level, unitCost: pcR4(uc), cost: pcR4(q * uc) };
+    }
+    if (l.operation_id) {
+      const o = d.ops.get(Number(l.operation_id)) || {};
+      const lc = isNew ? (l.lineCost == null ? null : Number(l.lineCost)) : pcManual(d.lineCost, l.id);
+      const uc = lc !== null ? lc : (Number(o.unit_cost) || 0);
+      return { kind: "operation", operationId: Number(l.operation_id), code: o.code || "", name: o.name || "?", workshop: o.workshop || "", qty: q, unit: l.unit || "", level, unitCost: pcR4(uc), cost: pcR4(q * uc), ...(lc !== null ? { manualPrice: true } : {}) };
+    }
+    const ref: number | string = isNew && l.child_key ? String(l.child_key) : Number(isNew ? l.child_id : l.child_product_id);
+    return prodNode(ref, q, l.unit || "", level, path);
+  };
+  const prodNode = (ref: number | string, qty: number, unit: string, level: number, path: Set<string>): any => {
+    const node = typeof ref === "string" && plan ? plan.get(ref) : null;
+    const p = node ? null : d.prods.get(Number(ref));
+    const uc = cost(ref);
+    const base: any = node
+      ? { kind: "product", status: "new", productId: null, code: (codes && codes.get(String(ref))) || "", name: node.name, from: node.fromCode, qty, unit: unit || node.unit || "", level, hasDrawing: false, needsDrawing: !!node.needsDrawing, unitCost: pcR4(uc), cost: pcR4(qty * uc) }
+      : { kind: "product", ...(plan ? { status: "shared" } : {}), productId: Number(ref), code: (p && p.code) || "", name: (p && p.name) || "?", qty, unit: unit || (p && p.unit) || "", level, hasDrawing: pcHasDrawing(p), unitCost: pcR4(uc), cost: pcR4(qty * uc) };
+    const man = node ? node.manualCost : pcManual(d.manual, ref);
+    if (man != null) base.manualCost = true;
+    const k = String(ref);
+    if (path.has(k) || count > 600) return base;            // цикъл / предпазител
+    if (plan && !node) return base;                          // общо изделие в чернова — свито
+    const ls = node ? node.lines : (d.lines.get(Number(ref)) || []);
+    const np = new Set(path); np.add(k);
+    base.children = ls.map((l: any) => lineNode(l, level + 1, !!node, np));
+    return base;
+  };
+  count++;
+  return { tree: prodNode(rootRef, 1, "", 0, new Set<string>()), count };
+}
+
+/* ---------- product_tree (четене) ---------- */
+async function pcResolveSource(a: any): Promise<{ root?: any; err?: any }> {
+  const code = String(a.code || a.sourceCode || "").trim();
+  if (code) {
+    const p = await pcFindByCode(code);
+    if (p) return { root: p };
+    if (!a.q) return { err: errOut("not_found", `Няма изделие с код „${code}“.`) };
+  }
+  const q = String(a.q || "").trim();
+  if (!q) return { err: errOut("bad_input", "Подай code (наш код) или q (част от името).") };
+  const hits = await pcSearch(q);
+  if (!hits.length) return { err: errOut("not_found", `Няма изделие за „${q}“.`) };
+  if (hits.length > 1) {
+    const exact = hits.filter((h: any) => String(h.name || "").trim().toLowerCase() === q.toLowerCase() || String(h.code || "").trim().toLowerCase() === q.toLowerCase());
+    if (exact.length === 1) return { root: exact[0] };
+    return { err: { ...errOut("ambiguous", `Има няколко изделия за „${q}“ — избери по код.`), candidates: hits.map((h: any) => ({ productId: Number(h.id), code: h.code || "", name: h.name || "", owner: h.owner_client || "" })) } };
+  }
+  return { root: hits[0] };
+}
+TOOLS.push({
+  name: "product_tree",
+  description: "ИЗДЕЛИЯ: дървото на рецептата на едно изделие — вложени възли и детайли, материали и операции, с количества, има ли чертеж и себестойност на всеки ред (както я показва Системата). Вход: code (наш код, напр. 103962) или q (част от името). Ползвай го преди clone_product_draft, за да покажеш на Данко какво има в образеца и да се разбере кои детайли се сменят. Само четене.",
+  inputSchema: { type: "object", properties: {
+    code: { type: "string", description: "Наш код на изделието" },
+    q: { type: "string", description: "Част от името, ако нямаш кода" },
+  } },
+  run: async (a) => {
+    const r = await pcResolveSource(a);
+    if (r.err) return r.err;
+    const L = await pcLoad([r.root]);
+    if (L.err) return L.err;
+    const d = L.data!;
+    const out = pcTreeOut(d, Number(r.root.id));
+    const levelOf = new Map<number, number>();
+    const walk = (n: any) => { if (n.kind === "product" && n.productId) levelOf.set(n.productId, Math.max(levelOf.get(n.productId) || 0, n.level)); (n.children || []).forEach(walk); };
+    walk(out.tree);
+    const parents = new Map<number, string[]>();
+    d.lines.forEach((arr, pid) => arr.forEach((l: any) => { const c = Number(l.child_product_id); if (c) parents.set(c, [...(parents.get(c) || []), String((d.prods.get(pid) || {}).code || pid)]); }));
+    return {
+      product: { productId: Number(r.root.id), code: r.root.code || "", name: r.root.name || "", owner: r.root.owner_client || "", unit: r.root.unit || "", hasDrawing: pcHasDrawing(r.root) },
+      cost: pcR4(out.tree.unitCost),
+      tree: out.tree,
+      products: [...levelOf.keys()].filter((id) => id !== Number(r.root.id)).map((id) => {
+        const p = d.prods.get(id) || {};
+        return { productId: id, code: p.code || "", name: p.name || "", level: levelOf.get(id), usedIn: [...new Set(parents.get(id) || [])], hasDrawing: pcHasDrawing(p) };
+      }),
+      note: "Суми в EUR без ДДС. Изделие, което се среща на няколко места (usedIn), при смяна се сменя навсякъде.",
+    };
+  },
+});
+
+/* ---------- Имената на новите изделия ---------- */
+const pcToks = (s: string) => String(s || "").trim().split(/\s+/).filter(Boolean);
+// Най-дългата поредица думи от a, която се среща и в b (общото „семейно“ име).
+function pcCommonRun(a: string[], b: string[]): { start: number; len: number } | null {
+  const la = a.map((x) => x.toLowerCase()), lb = b.map((x) => x.toLowerCase());
+  let best: { start: number; len: number } | null = null;
+  for (let i = 0; i < la.length; i++) for (let j = 0; j < lb.length; j++) {
+    let n = 0;
+    while (i + n < la.length && j + n < lb.length && la[i + n] === lb[j + n]) n++;
+    if (!n) continue;
+    if (!a.slice(i, i + n).some((t) => /\p{L}{3,}/u.test(t))) continue;   // само цифри/предлози не са „име“
+    if (!best || n > best.len) best = { start: i, len: n };
+  }
+  return best;
+}
+// Суфиксът влиза след общата част с името на върха; без обща част — накрая.
+function pcNewName(name: string, anchorNames: string[], suffix: string): string {
+  const t = pcToks(name);
+  let best: { start: number; len: number } | null = null;
+  anchorNames.forEach((an) => { const r = pcCommonRun(t, pcToks(an)); if (r && (!best || r.len > best.len)) best = r; });
+  const at = best ? (best as any).start + (best as any).len : t.length;
+  return [...t.slice(0, at), suffix, ...t.slice(at)].join(" ");
+}
+
+/* ---------- Планът: кои изделия са нови и какви са рецептите им ---------- */
+const PC_ACTIONS = ["copy", "replaceWith", "remove", "qty"];
+async function pcBuild(input: any): Promise<{ err?: any; plan?: any }> {
+  const suffix = String(input.suffix || "").trim().replace(/\s+/g, " ");
+  if (!suffix || suffix.length > 24) return { err: errOut("bad_input", "Подай suffix — кратко означение на варианта (напр. „V2“), до 24 знака.") };
+  const src = await pcResolveSource({ code: input.sourceCode });
+  if (src.err) return { err: src.err };
+  const root = src.root, rootId = Number(root.id);
+  const L = await pcLoad([root]);
+  if (L.err) return { err: L.err };
+  const d = L.data!;
+  const warnings: string[] = [];
+  // Изделията в дървото на образеца и родителите им.
+  const inTree = new Set<number>([rootId]);
+  const parentsOf = new Map<number, Set<number>>();
+  (function walk(id: number) {
+    (d.lines.get(id) || []).forEach((l: any) => {
+      const c = Number(l.child_product_id); if (!c) return;
+      if (!parentsOf.has(c)) parentsOf.set(c, new Set());
+      parentsOf.get(c)!.add(id);
+      if (!inTree.has(c)) { inTree.add(c); walk(c); }
+    });
+  })(rootId);
+  const byCode = new Map<string, any>();
+  inTree.forEach((id) => { const p = d.prods.get(id); if (p && p.code) byCode.set(String(p.code).trim().toUpperCase(), p); });
+  const matCodes = new Set<string>();
+  d.mats.forEach((m) => { if (m.code) matCodes.add(String(m.code).trim().toUpperCase()); });
+
+  // Смените — проверка една по една; грешен код → чернова НЕ се прави.
+  const changes = new Map<number, any>();
+  const rawChanges = Array.isArray(input.changes) ? input.changes : [];
+  if (rawChanges.length > 40) return { err: errOut("bad_input", "Твърде много смени наведнъж (до 40).") };
+  for (const c0 of rawChanges) {
+    const code = String((c0 && c0.code) || "").trim();
+    const action = String((c0 && c0.action) || "").trim();
+    if (!code || !PC_ACTIONS.includes(action)) return { err: errOut("bad_input", `Всяка смяна иска code и action (${PC_ACTIONS.join(" | ")}) — получих ${JSON.stringify(c0).slice(0, 120)}.`) };
+    const p = byCode.get(code.toUpperCase());
+    if (!p) {
+      const what = matCodes.has(code.toUpperCase()) ? `„${code}“ е материал, не изделие — материалът се сменя с copy на детайла и поле material.` : `Изделие с код „${code}“ не е в рецептата на ${root.code} — виж дървото с product_tree.`;
+      return { err: errOut("not_in_tree", what + " Чернова не е направена.") };
+    }
+    const pid = Number(p.id);
+    if (pid === rootId) return { err: errOut("bad_input", `„${code}“ е самият образец — той се копира винаги; в changes се подават само вложените изделия.`) };
+    if (changes.has(pid)) return { err: errOut("bad_input", `За „${code}“ има повече от една смяна — остави само една.`) };
+    const ch: any = { code: p.code, action };
+    if (action === "qty") {
+      const q = num(c0.qty);
+      if (!(q > 0)) return { err: errOut("bad_input", `За action „qty“ на „${code}“ подай qty > 0 (за махане — action „remove“).`) };
+      ch.qty = pcR4(q);
+    }
+    if (action === "replaceWith") {
+      const wc = String(c0.withCode || "").trim();
+      if (!wc) return { err: errOut("bad_input", `За „replaceWith“ на „${code}“ подай withCode — кода на съществуващото изделие.`) };
+      const w = await pcFindByCode(wc);
+      if (!w) return { err: errOut("not_found", `Няма изделие с код „${wc}“ (withCode) — ако детайлът е нов, ползвай action „copy“.`) };
+      if (Number(w.id) === pid) return { err: errOut("bad_input", `„${code}“ се заменя със себе си — няма смяна.`) };
+      if (Number(w.id) === rootId) return { err: errOut("bad_input", "Образецът не може да се вложи в собственото си копие.") };
+      ch.withId = Number(w.id); ch.withCode = w.code; ch.withName = w.name;
+      if (!d.lines.has(Number(w.id))) { const e = await pcLoadInto(d, [w]); if (e) return { err: e }; }
+    }
+    if (action === "copy") {
+      if (c0.name != null && String(c0.name).trim()) ch.name = String(c0.name).trim().slice(0, 200);
+      if (c0.material != null && String(c0.material).trim()) {
+        const mq = String(c0.material).trim();
+        let ms = await dbFetch(`materials?select=id,code,name,unit,avg_cost&code=eq.${pcEnc(mq)}`);
+        if (!ms.length) ms = (await dbFetch(`materials?select=id,code,name,unit,avg_cost&name=ilike.${pcEnc(mq)}`)).filter((m: any) => String(m.name || "").trim().toLowerCase() === mq.toLowerCase());
+        if (ms.length !== 1) return { err: errOut("material_not_found", `Материалът „${mq}“ ${ms.length ? "не е еднозначен" : "не е намерен"} — подай точния му код (materials_stock).`) };
+        ch.materialId = Number(ms[0].id); d.mats.set(Number(ms[0].id), ms[0]);
+      }
+      if (c0.weightKg != null && String(c0.weightKg).trim() !== "") {
+        const w = num(c0.weightKg);
+        if (!(w > 0)) return { err: errOut("bad_input", `weightKg за „${code}“ трябва да е число над 0.`) };
+        ch.weightKg = pcR4(w);
+      }
+      if (c0.operations != null) {
+        const list = (Array.isArray(c0.operations) ? c0.operations : [c0.operations]).map((x: any) => String(x || "").trim()).filter(Boolean);
+        if (!list.length) return { err: errOut("bad_input", `operations за „${code}“ е празно — изпусни полето, за да останат операциите на образеца.`) };
+        const all = await dbFetch("operations?select=id,code,name,workshop,unit_cost");
+        ch.opIds = [];
+        for (const oq of list) {
+          const ql = oq.toLowerCase();
+          let hit = all.filter((o: any) => String(o.code || "").trim().toLowerCase() === ql);
+          if (!hit.length) hit = all.filter((o: any) => String(o.name || "").trim().toLowerCase() === ql);
+          if (!hit.length) hit = all.filter((o: any) => String(o.name || "").toLowerCase().includes(ql));
+          if (hit.length !== 1) return { err: errOut("operation_not_found", `Операцията „${oq}“ ${hit.length ? "не е еднозначна: " + hit.slice(0, 5).map((o: any) => `${o.code} ${o.name}`).join("; ") : "не е намерена"}.`) };
+          ch.opIds.push(Number(hit[0].id)); d.ops.set(Number(hit[0].id), hit[0]);
+        }
+      }
+    }
+    changes.set(pid, ch);
+    if ((parentsOf.get(pid) || new Set()).size > 1) {
+      warnings.push(`„${p.code} ${p.name}“ се среща на ${parentsOf.get(pid)!.size} места в рецептата (${[...parentsOf.get(pid)!].map((x) => (d.prods.get(x) || {}).code).join(", ")}) — сменя се навсякъде.`);
+    }
+  }
+  if (!changes.size) warnings.push("Няма подадени смени — новото изделие ще е точно копие на върха, с всички досегашни възли и детайли като общи.");
+
+  // Нови са: върхът, копираните детайли и всеки възел, в чиято рецепта има сменен ред.
+  const isNew = new Set<number>([rootId]);
+  changes.forEach((ch, pid) => { if (ch.action === "copy") isNew.add(pid); });
+  for (let grew = true; grew;) {
+    grew = false;
+    inTree.forEach((pid) => {
+      if (isNew.has(pid)) return;
+      if ((d.lines.get(pid) || []).some((l: any) => { const c = Number(l.child_product_id); return c && (isNew.has(c) || changes.has(c)); })) { isNew.add(pid); grew = true; }
+    });
+  }
+  // Рецептите на новите възли.
+  const nodes = new Map<string, any>();
+  const touched = new Set<string>();     // възли с промяна, която засяга цената
+  for (const pid of isNew) {
+    const sp = d.prods.get(pid), own = changes.get(pid);
+    const srcLines = d.lines.get(pid) || [];
+    const key = pcKey(pid);
+    const out: any[] = [];
+    const matLines = srcLines.filter((l: any) => l.material_id);
+    if (own && (own.materialId || own.weightKg != null) && matLines.length !== 1) {
+      return { err: errOut("bad_input", `„${sp.code}“ има ${matLines.length} реда с материал — material/weightKg работят само при точно един. Създай копието без тях и поправи рецептата в Системата.`) };
+    }
+    for (const l of srcLines) {
+      const base: any = { quantity: pcR4(Number(l.quantity) || 0), unit: l.unit || "", material_id: null, operation_id: null, child_id: null, child_key: null, lineCost: null };
+      if (l.material_id) {
+        base.material_id = Number(l.material_id);
+        if (own && own.materialId && own.materialId !== base.material_id) { base.material_id = own.materialId; base.unit = (d.mats.get(own.materialId) || {}).unit || base.unit; touched.add(key); }
+        if (own && own.weightKg != null && own.weightKg !== base.quantity) {
+          if (!/кг|kg/i.test(String(base.unit || ""))) warnings.push(`Материалът на „${sp.code}“ е в „${base.unit || "?"}“, не в кг — weightKg ${own.weightKg} е записано като количество в тази мярка; провери го.`);
+          base.quantity = own.weightKg; touched.add(key);
+        }
+        out.push(base);
+      } else if (l.operation_id) {
+        if (own && own.opIds) continue;                       // операциите се подменят изцяло (долу)
+        base.operation_id = Number(l.operation_id);
+        base.lineCost = pcManual(d.lineCost, l.id);
+        out.push(base);
+      } else if (l.child_product_id) {
+        const c = Number(l.child_product_id), ch = changes.get(c);
+        if (ch && ch.action === "remove") { touched.add(key); continue; }
+        if (ch && ch.action === "replaceWith") { base.child_id = ch.withId; touched.add(key); out.push(base); continue; }
+        if (ch && ch.action === "qty" && ch.qty !== base.quantity) { base.quantity = ch.qty; touched.add(key); }
+        if (isNew.has(c)) base.child_key = pcKey(c); else base.child_id = c;
+        out.push(base);
+      }
+    }
+    if (own && own.opIds) {
+      own.opIds.forEach((oid: number) => out.push({ quantity: 1, unit: "бр.", material_id: null, operation_id: oid, child_id: null, child_key: null, lineCost: null }));
+      touched.add(key);
+    }
+    out.forEach((l, i) => { l.position = i; });
+    nodes.set(key, {
+      key, fromId: pid, fromCode: sp.code || "", fromName: sp.name || "",
+      is_semifinished: !!sp.is_semifinished, group_name: sp.group_name || null, owner_client: sp.owner_client || null,
+      unit: sp.unit || "бр.", needs_recipe: !!sp.needs_recipe && !out.length,
+      needsDrawing: !!(own && own.action === "copy"),
+      role: pid === rootId ? "върхово изделие" : (own && own.action === "copy" ? "сменен детайл" : "възел (копие)"),
+      hadDrawing: pcHasDrawing(sp), lines: out, manualCost: null as number | null,
+    });
+  }
+  // Само достижимото от върха (сменен детайл под махнат възел не е нужен).
+  const rootKey = pcKey(rootId);
+  const reach = new Set<string>([rootKey]);
+  const order: string[] = [];
+  (function visit(k: string) {
+    nodes.get(k)!.lines.forEach((l: any) => { if (l.child_key && !reach.has(l.child_key)) { reach.add(l.child_key); visit(l.child_key); } });
+    order.push(k);                                           // децата преди родителя, върхът — последен
+  })(rootKey);
+  [...nodes.keys()].forEach((k) => {
+    if (reach.has(k)) return;
+    const n = nodes.get(k);
+    if (n.role === "сменен детайл") warnings.push(`„${n.fromCode} ${n.fromName}“ не се копира — след другите смени вече не влиза в новото изделие.`);
+    nodes.delete(k);
+  });
+  if (nodes.size > PC_MAX_NEW) return { err: errOut("tree_too_large", `Получават се ${nodes.size} нови изделия (до ${PC_MAX_NEW}) — раздели задачата.`) };
+  // Ръчните цени се пренасят само където рецептата не се променя по същество.
+  const affected = (k: string, seen: Set<string>): boolean => {
+    if (touched.has(k)) return true;
+    if (seen.has(k)) return false; seen.add(k);
+    return nodes.get(k)!.lines.some((l: any) => l.child_key && affected(l.child_key, seen));
+  };
+  nodes.forEach((n, k) => {
+    const man = pcManual(d.manual, n.fromId);
+    if (man === null) return;
+    if (affected(k, new Set())) warnings.push(`Ръчната себестойност на „${n.fromCode} ${n.fromName}“ (${moneyFmt(man)} €) не се пренася, защото рецептата под нея се променя — задай я наново в Системата (Рецепта → ✎ Цена).`);
+    else n.manualCost = man;
+  });
+  // Имената.
+  const rootSrcName = String(root.name || "");
+  const otherNames = order.filter((k) => k !== rootKey).map((k) => nodes.get(k).fromName);
+  nodes.forEach((n, k) => {
+    const own = changes.get(n.fromId);
+    if (k === rootKey) n.name = String(input.rootName || "").trim().slice(0, 200) || pcNewName(rootSrcName, otherNames, suffix);
+    else n.name = (own && own.name) || pcNewName(n.fromName, [rootSrcName], suffix);
+  });
+  const seenNames = new Map<string, string>();
+  for (const k of order) {
+    const n = nodes.get(k), nk = n.name.trim().toLowerCase();
+    if (seenNames.has(nk)) return { err: errOut("bad_input", `Две от новите изделия излизат с едно и също име „${n.name}“ (от ${seenNames.get(nk)} и ${n.fromCode}) — подай различно name за едното в changes.`) };
+    seenNames.set(nk, n.fromCode);
+    if (!n.lines.length) warnings.push(`„${n.name}“ остава без нито един ред в рецептата — провери смените.`);
+  }
+  return { plan: {
+    sourceId: rootId, sourceCode: root.code || "", sourceName: rootSrcName, suffix, rootKey,
+    nodes: order.map((k) => nodes.get(k)), warnings, d,
+    changes: [...changes.entries()].map(([pid, ch]) => ({ ...ch, productId: pid })),
+  } };
+}
+/* ЕДНА функция за хеша (и за черновата, и за потвърждението) — само съдържанието. */
+function pcHashFields(p: any): any {
+  return {
+    sourceId: Number(p.sourceId), suffix: p.suffix, rootKey: p.rootKey,
+    nodes: (p.nodes || []).map((n: any) => ({
+      key: n.key, fromId: Number(n.fromId), name: n.name, is_semifinished: !!n.is_semifinished, group_name: n.group_name, owner_client: n.owner_client,
+      unit: n.unit, needs_recipe: !!n.needs_recipe, needsDrawing: !!n.needsDrawing, manualCost: n.manualCost == null ? null : num(n.manualCost),
+      lines: (n.lines || []).map((l: any) => ({ position: Number(l.position), quantity: num(l.quantity), unit: l.unit, material_id: l.material_id || null, operation_id: l.operation_id || null, child_id: l.child_id || null, child_key: l.child_key || null, lineCost: l.lineCost == null ? null : num(l.lineCost) })),
+    })),
+    alias: p.alias ? { clientKey: p.alias.clientKey, code: p.alias.code, clientName: p.alias.entry && p.alias.entry.clientName } : null,
+    price: p.price ? { clientId: Number(p.price.clientId), price: num(p.price.entry && p.price.entry.price), cname: p.price.entry && p.price.entry.cname } : null,
+  };
+}
+async function hashCloneDraft(id: string, p: any): Promise<string> {
+  return (await sha256hex(String(id || "") + "|" + canonJson(pcHashFields(p)))).slice(0, 32);
+}
+async function pcTokenMake(id: string, h: string, exp: number): Promise<string | null> {
+  const key = ENV("MCP_WRITE_KEY");
+  if (!key) return null;
+  const body = b64u(JSON.stringify({ k: "pc", id, h, e: exp }));
+  return body + "." + await hmacHex(key, "pc|" + body);
+}
+async function pcTokenCheck(token: string): Promise<{ pl?: any; err?: any }> {
+  const key = ENV("MCP_WRITE_KEY");
+  const [body, sig] = String(token || "").split(".");
+  if (!key || !body || !sig) return { err: errOut("token_invalid", "Липсва или е грешен кодът за потвърждение — първо clone_product_draft.") };
+  if (!tokenEq(await hmacHex(key, "pc|" + body), sig)) return { err: errOut("token_invalid", "Грешен код за потвърждение — първо clone_product_draft.") };
+  let pl: any = null;
+  try { pl = JSON.parse(unb64u(body)); } catch { /* долу */ }
+  if (!pl || pl.k !== "pc") return { err: errOut("token_invalid", "Грешен код за потвърждение.") };
+  if (Date.now() > Number(pl.e || 0)) return { err: errOut("token_expired", "Кодът за потвърждение е изтекъл (важи 30 минути) — направи черновата отново.") };
+  return { pl };
+}
+async function pcDraftUpdate(id: string, fn: (d: any) => any): Promise<any> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const cur = await poCfgRead(PC_DRAFTS);
+    const idx = cur.list.findIndex((d: any) => d && d.cloneDraftId === id);
+    if (idx < 0) return errOut("not_found", "Няма такава чернова на изделие (изтекла или грешен номер) — направи нова с clone_product_draft.");
+    const nd = fn(cur.list[idx]);
+    if (nd && nd.error) return nd;
+    const list = cur.list.slice();
+    list[idx] = nd;
+    if (await poCfgWrite(PC_DRAFTS, cur, list)) return nd;
+  }
+  return errOut("conflict", "Черновите се записват в момента и от другаде — опитай пак след малко.");
+}
+// Следващият свободен код — огледало на erpNextCode (за показване; истинският се взима в базата).
+async function pcNextCode(): Promise<number> {
+  const [a, b, c] = await Promise.all([dbFetch("products?select=id,code"), dbFetch("materials?select=id,code"), dbFetch("operations?select=id,code")]);
+  let max = 0;
+  [a, b, c].forEach((arr) => arr.forEach((x: any) => { const s = String((x && x.code) || "").trim(); if (/^\d+$/.test(s) && s.length <= 18) { const n = parseInt(s, 10); if (n > max) max = n; } }));
+  return max ? max + 1 : 0;
+}
+// Дубликати: изделие със същото име или вече правено копие от същия образец със същия суфикс.
+async function pcDuplicates(plan: any): Promise<string[]> {
+  const out: string[] = [];
+  const names: string[] = plan.nodes.map((n: any) => String(n.name || "").trim());
+  const hits = await Promise.all(names.map((n) => dbFetch(`products?select=id,code,name&name=ilike.${pcEnc(n.replace(/[\\%_]/g, "\\$&"))}`).catch(() => [] as any[])));
+  hits.forEach((rows, i) => {
+    const same = rows.filter((r: any) => String(r.name || "").trim().toLowerCase() === names[i].toLowerCase());
+    if (same.length) out.push(`Вече има изделие с име „${names[i]}“ (код ${same.map((r: any) => r.code || "—").join(", ")}).`);
+  });
+  const reg = await cfg(PC_REG).catch(() => null);
+  ((reg && reg.list) || []).forEach((r: any) => {
+    if (r && Number(r.sourceId) === Number(plan.sourceId) && String(r.suffix || "").trim().toLowerCase() === String(plan.suffix).trim().toLowerCase()) {
+      out.push(`От образеца ${plan.sourceCode} вече е правено изделие със суфикс „${r.suffix}“ — код ${r.rootCode} (${fmtDMY(String(r.at || "").slice(0, 10))}).`);
+    }
+  });
+  return out;
+}
+
+WRITE_TOOLS.push({
+  name: "clone_product_draft",
+  description: "ЗАПИС (стъпка 1): ЧЕРНОВА на ново изделие по образец на съществуващо — нищо не се записва в изделията. Вход: sourceCode (кодът на образеца), suffix (означение на варианта, напр. „V2“ — влиза в имената), changes [{code, action}] за вложените изделия, които са различни: copy = нов детайл, копие на стария, чака нов чертеж (по избор material, weightKg, operations, name — ако разликата вече е известна); replaceWith + withCode = вместо него съществуващо изделие; remove = отпада; qty + qty = друго количество. По избор: rootName (име на новото върхово изделие), clientAlias {clientId или client, name, unitPrice?} — как клиентът нарича изделието (за разпознаване в заявките; unitPrice → ценовата му листа). Копира се само пътят от всеки сменен детайл до върха; всичко друго остава общо със стария вариант; старото изделие не се пипа. Връща новото дърво (new/shared), предварителни кодове, имена, себестойност преди/след, кои чакат чертеж, предупреждения и код (30 мин). Записва се с confirm_product_clone САМО след „Създай изделието“ от Данко.",
+  inputSchema: { type: "object", required: ["sourceCode", "suffix"], properties: {
+    sourceCode: { type: "string", description: "Наш код на изделието-образец (виж product_tree)" },
+    suffix: { type: "string", description: "Означение на варианта, напр. V2" },
+    rootName: { type: "string", description: "По избор: точното име на новото върхово изделие" },
+    changes: { type: "array", items: { type: "object", properties: {
+      code: { type: "string", description: "Наш код на вложеното изделие, което се сменя" },
+      action: { type: "string", description: "copy | replaceWith | remove | qty" },
+      withCode: { type: "string", description: "За replaceWith: кодът на съществуващото изделие" },
+      qty: { type: "number", description: "За qty: новото количество в родителя" },
+      name: { type: "string", description: "За copy, по избор: точното име на новия детайл" },
+      material: { type: "string", description: "За copy, по избор: код на друг материал" },
+      weightKg: { type: "number", description: "За copy, по избор: ново тегло на материала (кг за 1 бр.)" },
+      operations: { type: "array", items: { type: "string" }, description: "За copy, по избор: операциите (кодове или имена) вместо тези на образеца" },
+    } } },
+    clientAlias: { type: "object", properties: {
+      clientId: { type: "number" }, client: { type: "string", description: "Име на клиента, ако нямаш clientId" },
+      name: { type: "string", description: "Как клиентът нарича изделието" },
+      unitPrice: { type: "number", description: "По избор: цена за клиента (EUR) → ценовата му листа" },
+    } },
+  } },
+  run: async (a) => {
+    const logIn = { sourceCode: a.sourceCode, suffix: a.suffix, changes: a.changes, clientAlias: a.clientAlias };
+    const fail = async (r: any) => { await mcpAudit("clone_product_draft", logIn, r, null, null, false); return r; };
+    const input = { sourceCode: String(a.sourceCode || "").trim(), suffix: a.suffix, rootName: a.rootName, changes: Array.isArray(a.changes) ? a.changes : [] };
+    if (!input.sourceCode) return fail(errOut("bad_input", "Подай sourceCode — кода на изделието-образец."));
+    const B = await pcBuild(input);
+    if (B.err) return fail(B.err);
+    const plan = B.plan, d: PcData = plan.d, warnings: string[] = plan.warnings;
+    // Клиентското име (псевдоним) и цената.
+    let alias: any = null, price: any = null, aliasInfo: any = null;
+    const ca = a.clientAlias;
+    if (ca && typeof ca === "object" && (ca.name || ca.clientId != null || ca.client)) {
+      const aname = String(ca.name || "").trim().slice(0, 200);
+      if (!aname) return fail(errOut("bad_input", "clientAlias иска name — как клиентът нарича изделието."));
+      const rc = await coResolveClient({ clientId: typeof ca.clientId === "number" || /^\d+$/.test(String(ca.clientId || "")) ? ca.clientId : null, client: ca.client || (typeof ca.clientId === "string" && !/^\d+$/.test(ca.clientId) ? ca.clientId : "") });
+      if (rc.err) return fail(rc.err);
+      rc.warnings.forEach((w) => warnings.push(w));
+      const acode = coCodeNorm(aname);
+      if (acode.length < 3) return fail(errOut("bad_input", "Клиентското име е твърде кратко, за да се разпознава."));
+      alias = { clientKey: "id:" + Number(rc.client.id), code: acode, entry: { clientName: aname, by: PC_BY } };
+      aliasInfo = { client: { clientId: Number(rc.client.id), name: rc.client.name }, name: aname };
+      const cur = await cfg("product_aliases").catch(() => null);
+      const old = cur && cur.byClient && cur.byClient[alias.clientKey] && cur.byClient[alias.clientKey][acode];
+      if (old && old.productId) warnings.push(`„${aname}“ вече е научено за този клиент и сочи към друго изделие (id ${old.productId}) — след създаването ще сочи към новото.`);
+      if (ca.unitPrice != null && String(ca.unitPrice).trim() !== "") {
+        const up = num(ca.unitPrice);
+        if (!(up > 0)) return fail(errOut("bad_input", "unitPrice трябва да е число над 0 (или го изпусни)."));
+        price = { clientId: Number(rc.client.id), clientName: rc.client.name || "", entry: { cname: aname, price: r2(up), currency: "EUR" } };
+        aliasInfo.unitPrice = r2(up);
+      }
+    }
+    plan.alias = alias; plan.price = price;
+    const dups = await pcDuplicates(plan);
+    dups.forEach((w) => warnings.push("⚠ ДУБЛИКАТ: " + w + " confirm_product_clone ще откаже без allowDuplicate: true."));
+    const nextCode = await pcNextCode();
+    const codes = new Map<string, string>();
+    plan.nodes.forEach((n: any, i: number) => codes.set(n.key, nextCode ? String(nextCode + i) : ""));
+    const planMap = new Map<string, any>(plan.nodes.map((n: any) => [n.key, n]));
+    const costBefore = pcR4(pcCoster(d)(plan.sourceId));
+    const view = pcTreeOut(d, plan.rootKey, planMap, codes);
+    const costAfter = pcR4(view.tree.unitCost);
+    const now = Date.now();
+    const cloneDraftId = "PD-" + randToken().slice(0, 12);
+    const stored = (n: any) => ({ key: n.key, fromId: n.fromId, fromCode: n.fromCode, fromName: n.fromName, name: n.name, is_semifinished: n.is_semifinished, group_name: n.group_name, owner_client: n.owner_client, unit: n.unit, needs_recipe: n.needs_recipe, needsDrawing: n.needsDrawing, role: n.role, manualCost: n.manualCost, lines: n.lines });
+    const draft: any = {
+      cloneDraftId, status: "чернова", createdAt: new Date(now).toISOString(), input,
+      sourceId: plan.sourceId, sourceCode: plan.sourceCode, sourceName: plan.sourceName, suffix: plan.suffix, rootKey: plan.rootKey,
+      nodes: plan.nodes.map(stored), alias, price, duplicate: dups.length > 0, warnings,
+    };
+    let saved = false;
+    for (let attempt = 0; attempt < 4 && !saved; attempt++) {
+      const cur = await poCfgRead(PC_DRAFTS);
+      const keep = cur.list.filter((x: any) => x && String(x.createdAt || "") >= new Date(now - 30 * PO_DAY).toISOString()).slice(-100);
+      saved = await poCfgWrite(PC_DRAFTS, cur, [...keep, draft]);
+    }
+    if (!saved) return fail(errOut("conflict", "Черновите се записват в момента и от другаде — опитай пак."));
+    // Хешът за кода се смята СЛЕД записа — от черновата, прочетена обратно от базата.
+    const back = (await poCfgRead(PC_DRAFTS)).list.find((x: any) => x && x.cloneDraftId === cloneDraftId);
+    if (!back) return fail(errOut("conflict", "Черновата не се намери след записа — опитай пак."));
+    const exp = now + 30 * 60 * 1000;
+    const confirmToken = await pcTokenMake(cloneDraftId, await hashCloneDraft(cloneDraftId, back), exp);
+    const newProducts = plan.nodes.map((n: any) => ({
+      previewCode: codes.get(n.key) || "", name: n.name, role: n.role, from: { code: n.fromCode, name: n.fromName },
+      needsDrawing: n.needsDrawing, ...(n.hadDrawing && !n.needsDrawing ? { note: "чертежът на образеца не се пренася — качи сборния, ако има нов" } : {}),
+    }));
+    const sharedIds = new Set<number>();
+    plan.nodes.forEach((n: any) => n.lines.forEach((l: any) => { if (l.child_id) sharedIds.add(Number(l.child_id)); }));
+    const result = {
+      cloneDraftId, source: { productId: plan.sourceId, code: plan.sourceCode, name: plan.sourceName }, suffix: plan.suffix,
+      newProducts, newCount: newProducts.length,
+      shared: [...sharedIds].map((id) => { const p = d.prods.get(id) || {}; return { productId: id, code: p.code || "", name: p.name || "" }; }),
+      tree: view.tree,
+      cost: { before: costBefore, after: costAfter, diff: pcR4(costAfter - costBefore) },
+      waitingDrawing: plan.nodes.filter((n: any) => n.needsDrawing).map((n: any) => ({ previewCode: codes.get(n.key) || "", name: n.name, from: n.fromCode })),
+      ...(aliasInfo ? { clientAlias: aliasInfo } : {}),
+      warnings, ...(dups.length ? { duplicate: true } : {}),
+      previewNote: "Кодовете са предварителни — окончателните се взимат при създаването (следващите свободни по брояча на Системата).",
+      confirmToken, confirmExpiresAt: new Date(exp).toISOString(),
+      next: "Покажи на Данко новото дърво (кои са нови и кои общи), новите имена, себестойността преди/след, кои чакат чертеж и предупрежденията, с бутони „Създай изделието“ / „Поправи“ / „Откажи“. confirm_product_clone САМО след „Създай изделието“; при „Откажи“ — discard_draft с cloneDraftId. Старото изделие не се променя.",
+    };
+    await mcpAudit("clone_product_draft", logIn, { cloneDraftId, source: plan.sourceCode, newCount: newProducts.length, names: newProducts.map((x: any) => x.name), warnings }, null, cloneDraftId, true);
+    return result;
+  },
+});
+
+WRITE_TOOLS.push({
+  name: "confirm_product_clone",
+  description: "ЗАПИС (стъпка 2): записва новите изделия и рецептите им от черновата — в една транзакция (или всичко, или нищо), само нови редове; взима следващите свободни кодове; записва клиентското име (и цената, ако е подадена). Старото изделие и рецептата му не се пипат. САМО след „Създай изделието“ от Данко. Вход: cloneDraftId, confirmToken; allowDuplicate: true само ако Данко изрично потвърди дубликат. Не прави заявка и не пуска нищо в производство — заявката е отделно (create_order_draft). След това офисът качва чертежите към новите детайли.",
+  inputSchema: { type: "object", required: ["cloneDraftId", "confirmToken"], properties: {
+    cloneDraftId: { type: "string" }, confirmToken: { type: "string" },
+    allowDuplicate: { type: "boolean", description: "Само след изрично потвърждение от Данко, че иска второ изделие със същото име/суфикс" },
+  } },
+  run: async (a) => {
+    const id = String(a.cloneDraftId || "").trim();
+    const logIn = { cloneDraftId: id, allowDuplicate: a.allowDuplicate === true };
+    const fail = async (r: any) => { await mcpAudit("confirm_product_clone", logIn, r, null, id || null, false); return r; };
+    const tk = await pcTokenCheck(a.confirmToken);
+    if (tk.err) return fail(tk.err);
+    if (tk.pl.id !== id) return fail(errOut("token_invalid", "Кодът за потвърждение е за друга чернова."));
+    let draft: any = null;
+    const claim = await pcDraftUpdate(id, (x) => {
+      if (x.status === "потвърдена") return errOut("token_used", `Този код вече е използван — изделието е създадено: ${x.rootCode} ${x.rootName || ""}.`.trim());
+      if (x.status === "отказана") return errOut("not_found", "Черновата е отказана — направи нова.");
+      if (x.status === "създава се" && Date.now() - Date.parse(x.claimedAt || "") < 120000) return errOut("in_progress", "Изделието се създава в момента — изчакай малко.");
+      draft = x;
+      return { ...x, status: "създава се", claimedAt: new Date().toISOString() };
+    });
+    if (claim.error) return fail(claim);
+    const release = (extra?: any) => pcDraftUpdate(id, (x) => ({ ...x, status: "чернова", ...(extra || {}) })).catch(() => null);
+    const h = await hashCloneDraft(id, draft);
+    if (h !== tk.pl.h) { await release(); return fail(errOut("draft_changed", "Черновата е променена след кода — направи я отново и я покажи на Данко.")); }
+    const finish = async (rec: any, recovered: boolean) => {
+      const rootItem = rec.items.find((x: any) => Number(x.id) === Number(rec.rootId)) || {};
+      await pcDraftUpdate(id, (x) => ({ ...x, status: "потвърдена", confirmedAt: new Date().toISOString(), rootId: rec.rootId, rootCode: rec.rootCode, rootName: rootItem.name || "", created: rec.items.map((it: any) => ({ id: it.id, code: it.code })) })).catch(() => null);
+      const created = rec.items.map((it: any) => ({ productId: Number(it.id), code: String(it.code), name: it.name, from: it.fromCode || "", role: it.role || "", needsDrawing: !!it.needsDrawing }));
+      const result = {
+        ok: true, root: { productId: Number(rec.rootId), code: String(rec.rootCode), name: rootItem.name || "" },
+        created, needsDrawing: created.filter((x: any) => x.needsDrawing),
+        ...(draft.alias ? { clientAlias: { name: draft.alias.entry.clientName, saved: true, ...(draft.price ? { unitPrice: draft.price.entry.price } : {}) } } : {}),
+        message: `Създадено: ${rec.rootCode} ${rootItem.name || ""} (${created.length} нови изделия). ${created.filter((x: any) => x.needsDrawing).length} чакат чертеж — офисът ги качва в Системата (Продукти → „📐 Чакат чертеж“).`,
+        next: "Кажи на Данко новите кодове и кои детайли чакат чертеж. Заявка с новото изделие се прави отделно: create_order_draft с productId на върховото изделие.",
+      };
+      await mcpAudit("confirm_product_clone", logIn, { ok: true, source: draft.sourceCode, root: result.root, codes: created.map((x: any) => x.code), ...(recovered ? { recovered: true } : {}) }, rec.rootId, String(rec.rootCode), true);
+      return result;
+    };
+    // Прекъснат предишен опит: записът в базата е минал, но черновата не е отбелязана → връщаме вече създаденото.
+    const regNow = await cfg(PC_REG).catch(() => null);
+    const prevRec = ((regNow && regNow.list) || []).find((r: any) => r && r.draftId === id && Array.isArray(r.items));
+    if (prevRec) return finish(prevRec, true);
+    // Образецът същият ли е, както когато Данко видя черновата?
+    const B = await pcBuild(draft.input || {});
+    if (B.err) { await release(); return fail(errOut("source_changed", "Образецът е променен след черновата (" + ((B.err.error && B.err.error.message) || "грешка") + ") — направи черновата отново.")); }
+    B.plan.alias = draft.alias || null; B.plan.price = draft.price || null;
+    if (await hashCloneDraft(id, B.plan) !== h) { await release(); return fail(errOut("source_changed", "Рецептата на образеца е променена след черновата — направи я отново, за да види Данко актуалното дърво.")); }
+    const dups = await pcDuplicates(draft);
+    if (dups.length && a.allowDuplicate !== true) {
+      await release();
+      return fail({ ...errOut("duplicate", "Не създадох нищо — " + dups.join(" ") + " Ако Данко наистина иска второ такова, повтори с allowDuplicate: true (с нова чернова, ако кодът е изтекъл)."), data: { duplicates: dups } });
+    }
+    const payload = {
+      draftId: id, by: PC_BY, sourceId: draft.sourceId, sourceCode: draft.sourceCode, suffix: draft.suffix, rootKey: draft.rootKey,
+      allowDuplicate: a.allowDuplicate === true,
+      nodes: (draft.nodes || []).map((n: any) => ({
+        key: n.key, name: n.name, fromId: n.fromId, fromCode: n.fromCode, is_semifinished: !!n.is_semifinished, group_name: n.group_name || null,
+        needs_recipe: !!n.needs_recipe, owner_client: n.owner_client || null, unit: n.unit || "бр.", needsDrawing: !!n.needsDrawing, role: n.role || "",
+        manualCost: n.manualCost == null ? null : Number(n.manualCost),
+        lines: (n.lines || []).map((l: any) => ({ position: Number(l.position), quantity: Number(l.quantity), unit: l.unit || null, material_id: l.material_id || null, operation_id: l.operation_id || null, child_id: l.child_id || null, child_key: l.child_key || null, lineCost: l.lineCost == null ? null : Number(l.lineCost) })),
+      })),
+      alias: draft.alias || null, price: draft.price || null,
+    };
+    let res: any = null;
+    try {
+      res = await dbRpc("mcp_clone_products", { p: payload });
+    } catch (e: any) {
+      const msg = String((e && e.message) || e);
+      await release({ lastError: msg.slice(0, 200) });
+      if (/duplicate_name/.test(msg)) return fail(errOut("duplicate", "Не създадох нищо — междувременно се е появило изделие със същото име. Направи черновата отново."));
+      if (/PGRST202|Could not find the function|HTTP 404/.test(msg)) return fail(errOut("setup_required", "Функцията за запис липсва в базата — Данко трябва да пусне еднократно файла mcp-clone-setup.sql в Supabase (SQL Editor). Нищо не е записано."));
+      return fail(errOut("record_failed", "Изделието НЕ е записано (нищо не е останало наполовина): " + msg.slice(0, 240)));
+    }
+    const rec = res && res.record;
+    if (!res || !res.ok || !rec || !Array.isArray(rec.items)) { await release({ lastError: "неочакван отговор от базата" }); return fail(errOut("record_failed", "Базата върна неочакван отговор — провери в Системата дали изделието е създадено, преди да опиташ пак.")); }
+    return finish(rec, false);
+  },
+});
+
+TOOLS.push({
+  name: "products_waiting_drawing",
+  description: "ИЗДЕЛИЯ: кои изделия, създадени през Claude по образец, още нямат качен чертеж („Чакат чертеж“) — код, име, от кой образец са и от кога. Задължителни са сменените детайли; възлите-копия са по избор. Само четене.",
+  inputSchema: { type: "object", properties: {} },
+  run: async () => {
+    const reg = await cfg(PC_REG).catch(() => null);
+    const items: any[] = [];
+    ((reg && reg.list) || []).forEach((r: any) => (r.items || []).forEach((it: any) => items.push({ ...it, at: r.at, sourceCode: r.sourceCode, suffix: r.suffix, rootCode: r.rootCode })));
+    if (!items.length) return { count: 0, waiting: [], note: "Няма изделия, създадени по образец през Claude." };
+    const ids = [...new Set(items.map((x) => Number(x.id)).filter(Boolean))];
+    const rows: any[] = [];
+    for (let i = 0; i < ids.length; i += 150) rows.push(...await dbFetch(`products?select=id,code,name,drawings&id=${pcIn(ids.slice(i, i + 150))}`));
+    const byId = new Map<number, any>(rows.map((p: any) => [Number(p.id), p]));
+    const waiting = items.filter((it) => byId.has(Number(it.id)) && !pcHasDrawing(byId.get(Number(it.id)))).map((it) => {
+      const p = byId.get(Number(it.id));
+      return { productId: Number(it.id), code: p.code || it.code, name: p.name || it.name, from: it.fromCode || "", ofProduct: it.rootCode || "", createdAt: String(it.at || "").slice(0, 10), mustHave: !!it.needsDrawing, role: it.role || "" };
+    });
+    return { count: waiting.filter((x) => x.mustHave).length, waiting: waiting.sort((x, y) => Number(y.mustHave) - Number(x.mustHave) || String(y.createdAt).localeCompare(String(x.createdAt))), note: "mustHave = сменен детайл (без нов чертеж не бива да се реже). Чертежите се качват в Системата: Продукти → „📐 Чакат чертеж“ → отвори изделието." };
+  },
+});
+export const _pcTest = { pcNewName, pcCommonRun };
+
 export const _coTest = { coTok, coScore, coNoShape, coWordEq };
 
-const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft", "create_order_draft", "confirm_order"]);
+const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft", "create_order_draft", "confirm_order", "clone_product_draft", "confirm_product_clone"]);
 
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.8.1" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.9.0" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }
@@ -3736,7 +4466,7 @@ async function handleRpc(msg: any, access: Access): Promise<any | null> {
       serverInfo: SERVER_INFO,
       instructions: "Справки от ERP-то на Данко Системс (металообработка, Пловдив). Суми: EUR без ДДС, освен където е казано друго. Отговаряй на български."
         + (writeOn
-          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft. Клиентски заявки: find_client → match_order_lines → изясняваш с Данко неясните изделия и цени (с бутони) → create_order_draft → показваш клиент, адрес, редове, цени, сума, срок и предупрежденията с бутони „Създай заявката“ / „Поправи“ / „Откажи“ → confirm_order САМО след „Създай заявката“; при „Откажи“ — discard_draft с orderDraftId. Никога не пускай заявка в производство и не променяй съществуващи заявки."
+          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft. Клиентски заявки: find_client → match_order_lines → изясняваш с Данко неясните изделия и цени (с бутони) → create_order_draft → показваш клиент, адрес, редове, цени, сума, срок и предупрежденията с бутони „Създай заявката“ / „Поправи“ / „Откажи“ → confirm_order САМО след „Създай заявката“; при „Откажи“ — discard_draft с orderDraftId. Никога не пускай заявка в производство и не променяй съществуващи заявки. Ново изделие по образец („като X, но с други …“): product_tree на образеца → изясняваш с Данко кои вложени детайли са различни и суфикса на варианта → clone_product_draft → показваш новото дърво (нови/общи), имената, себестойността преди/след и кои чакат чертеж с бутони „Създай изделието“ / „Поправи“ / „Откажи“ → confirm_product_clone САМО след „Създай изделието“; при „Откажи“ — discard_draft с cloneDraftId. Старото изделие и рецептата му никога не се променят; чертежите на новите детайли ги качва офисът."
           : " Само четене — никакъв запис."),
     });
   }
