@@ -127,6 +127,35 @@ function puNitKey(text) {
   return m ? `${m[1]} х ${m[2]}` : "";
 }
 
+/* ВАЛУТА НА ДОКУМЕНТА (огледало на piBuildDraft в чата — пипаш ли едното,
+   пипаш и другото): празна → приема се ЕВРО (България е в еврозоната; преди
+   v1241 празната се делеше на 1.95583 и сумите излизаха ~2 пъти по-ниски);
+   изрично лева → ÷ 1.95583; друга (USD, GBP…) → НЕ се превръща, а
+   „✓ Потвърди“ чака човек да въведе цените в евро. */
+function erpPuAICurKind(cur) {
+  const c = String(cur || "").trim();
+  if (!c) return "empty";
+  if (/eur|евро|€/i.test(c)) return "eur";
+  if (/bgn|лв|лев|\blv\b|leva/i.test(c)) return "bgn";
+  return "foreign";
+}
+/* Лева → евро по фиксинга: цените, стойностите и тоталите (нищо не остава в BGN). */
+function erpPuAIBgnToEur(rows, parsed) {
+  const R = 1.95583;
+  rows.forEach(r => {
+    if (r.unitPrice !== "" && r.unitPrice != null) r.unitPrice = Math.round((erpToNum(r.unitPrice) / R) * 1e8) / 1e8;
+    if (r.conv) {
+      if (r.conv.kgPrice !== "" && r.conv.kgPrice != null) r.conv.kgPrice = Math.round((erpToNum(r.conv.kgPrice) / R) * 1e6) / 1e6;
+      if (r.conv.kgTotal != null) r.conv.kgTotal = Math.round((Number(r.conv.kgTotal) / R) * 100) / 100;
+    }
+  });
+  ["net_total", "vat_total", "grand_total"].forEach(k => { if (parsed[k] != null) parsed[k] = Math.round((Number(parsed[k]) / R) * 100) / 100; });
+  (parsed.lines || []).forEach(l => {
+    if (l.unit_price != null) l.unit_price = Math.round((Number(l.unit_price) / R) * 1e6) / 1e6;
+    if (l.total != null) l.total = Math.round((Number(l.total) / R) * 100) / 100;
+  });
+}
+
 async function erpPuAIRender(parsed, fileInfo, usage) {
   const suppliers = (typeof erpLoadSuppliers === "function") ? await erpLoadSuppliers() : [];
   // Фактурата от доставчик носи ДВЕ фирми: издател (доставчикът) и получател
@@ -197,33 +226,19 @@ async function erpPuAIRender(parsed, fileInfo, usage) {
   }
   if (!termDays && prof && prof.payStatus === "deferred" && prof.termDays) termDays = prof.termDays;
   const payStatus = (!termDays && prof && prof.payStatus) ? prof.payStatus : "deferred";
-  // ЕВРО НАВСЯКЪДЕ: фактура в лева се конвертира по фиксинга 1.95583 — цените,
-  // стойностите и тоталите стават EUR (нищо не остава в BGN).
-  const isEUR = /eur|евро|€/i.test(parsed.currency || "");
+  // ЕВРО НАВСЯКЪДЕ: фактура в ЛЕВА се конвертира по фиксинга 1.95583. Празна
+  // валута = евро (с предупреждение); чужда валута не се пипа (erpPuAICurBox).
+  const curKind = erpPuAICurKind(parsed.currency);
+  const docCur = String(parsed.currency || "").trim();
   let bgnConverted = false;
-  if (!isEUR) {
-    const R = 1.95583;
-    rows.forEach(r => {
-      if (r.unitPrice !== "" && r.unitPrice != null) r.unitPrice = Math.round((erpToNum(r.unitPrice) / R) * 1e8) / 1e8;
-      if (r.conv) {
-        if (r.conv.kgPrice !== "" && r.conv.kgPrice != null) r.conv.kgPrice = Math.round((erpToNum(r.conv.kgPrice) / R) * 1e6) / 1e6;
-        if (r.conv.kgTotal != null) r.conv.kgTotal = Math.round((Number(r.conv.kgTotal) / R) * 100) / 100;
-      }
-    });
-    ["net_total", "vat_total", "grand_total"].forEach(k => { if (parsed[k] != null) parsed[k] = Math.round((Number(parsed[k]) / R) * 100) / 100; });
-    (parsed.lines || []).forEach(l => {
-      if (l.unit_price != null) l.unit_price = Math.round((Number(l.unit_price) / R) * 1e6) / 1e6;
-      if (l.total != null) l.total = Math.round((Number(l.total) / R) * 100) / 100;
-    });
-    bgnConverted = true;
-  }
+  if (curKind === "bgn") { erpPuAIBgnToEur(rows, parsed); bgnConverted = true; }
   // „Разчети подобна": ако AI не позна доставчика/вида разход — взимаме ги от предишната фактура.
   if (PAI_PRESET) {
     if (!ctx.supId && PAI_PRESET.supName) { ctx.supId = PAI_PRESET.supId || null; ctx.supName = ctx.supName || PAI_PRESET.supName; }
     if (!etype && PAI_PRESET.expenseType) etype = PAI_PRESET.expenseType;
     PAI_PRESET = null;
   }
-  PAI = { parsed, fileInfo, usage, suppliers, supId: ctx.supId, supName: ctx.supName, invoiceNo: parsed.order_no || "", date: parsed.order_date || new Date().toISOString().slice(0, 10), currency: "EUR", bgnConverted, expenseType: etype, payStatus, termDays, dueDate, rows };
+  PAI = { parsed, fileInfo, usage, suppliers, supId: ctx.supId, supName: ctx.supName, invoiceNo: parsed.order_no || "", date: parsed.order_date || new Date().toISOString().slice(0, 10), currency: "EUR", bgnConverted, curKind, docCur, fxAck: false, expenseType: etype, payStatus, termDays, dueDate, rows };
   // КРЕДИТНО ИЗВЕСТИЕ, печатано с МИНУСИ (разчитачът чете дословно): само̀
   // се разпознава — отметката „Кредитно известие (−)" се чеква, а числата се
   // обръщат на плюс (конвенцията: положителни редове, знакът идва от вида).
@@ -278,6 +293,7 @@ function erpPuAIDraw() {
           <label id="pai-term-wrap" ${s.payStatus !== "deferred" ? 'style="display:none"' : ""}>Срок (дни) <input type="number" id="pai-term" min="0" value="${s.termDays ? escapeAttr(String(s.termDays)) : ""}" placeholder="напр. 30" />${s.dueDate ? `<span class="erp-muted" title="падеж от фактурата">→ ${erpDMY(s.dueDate)}</span>` : ""}</label>
           <label class="erp-check" title="Кредитно известие (напр. от ИТТ/Тисен) — сумите влизат с МИНУС в разходите и ДДС-то и не създават задължение"><input type="checkbox" id="pai-credit" ${s.docType === "credit" ? "checked" : ""} /> Кредитно известие (−)${s.creditAuto ? ' <span class="erp-muted" title="Документът е с отрицателни числа — разпознато като кредитно известие; числата са обърнати на плюс, системата ги вади навсякъде">разпознато само̀</span>' : ""}</label>
         </div>
+        <div id="pai-curwarn"></div>
         <div id="pai-dup"></div>
         <p class="ai-legend"><span class="ai-c-high">●</span> висока (авто) · <span class="ai-c-mid">●</span> средна · <span class="ai-c-none">●</span> няма. Свържи всеки ред с наш материал (за склад) или го остави като разход. Класификацията идва от избрания Вид разход. Плащането се въвежда на следващата стъпка.</p>
         <div id="pai-rows">${s.rows.map(erpPuAIRowHtml).join("")}</div>
@@ -327,7 +343,32 @@ function erpPuAIDraw() {
   document.getElementById("pai-term").addEventListener("input", e => s.termDays = Number(e.target.value) || 0);
   if (typeof erpAISetupViewer === "function") erpAISetupViewer();
   erpPuAIWireRows();
+  erpPuAICurBox();
   erpPuAITotalsBox();
+}
+
+/* Предупреждението за валутата над редовете (вж. erpPuAICurKind). */
+function erpPuAICurBox() {
+  const box = document.getElementById("pai-curwarn"); if (!box) return;
+  const s = PAI; box.innerHTML = "";
+  if (!s) return;
+  if (s.curKind === "empty") {
+    box.innerHTML = `<div style="margin:6px 0;padding:8px 10px;border:1px solid #f0c36d;background:#fff8e1;border-radius:10px;color:#7a4b00">
+      ⚠ <b>Валутата не е разчетена — приех ЕВРО, провери.</b> Сумите долу са както са на документа. Ако фактурата е в лева, натисни:
+      <button type="button" class="btn btn-small" id="pai-cur-bgn">Фактурата е в лева → превърни ÷ 1,95583</button></div>`;
+    box.querySelector("#pai-cur-bgn").addEventListener("click", () => {
+      if (!confirm("Всички цени и суми ще се разделят на 1,95583 (лева → евро). Продължавам?")) return;
+      erpPuAIBgnToEur(s.rows, s.parsed);
+      s.bgnConverted = true; s.curKind = "bgn";
+      erpPuAIDraw();
+    });
+  } else if (s.curKind === "foreign") {
+    box.innerHTML = `<div class="erp-error" style="margin:6px 0;padding:10px 12px">
+      ⛔ <b>Фактурата е в ${escapeHtml(s.docCur)} — сумите НЕ са превърнати в евро.</b><br>
+      Цените долу са в ${escapeHtml(s.docCur)}, както са на документа. Системата води покупките само в евро: поправи „Ед. цена“ на всеки ред в ЕВРО и чак тогава сложи отметката — без нея „✓ Потвърди“ не създава чернова.
+      <label class="erp-check" style="display:block;margin-top:8px;font-size:16px"><input type="checkbox" id="pai-fx-ack" ${s.fxAck ? "checked" : ""} /> Цените долу вече са в евро</label></div>`;
+    box.querySelector("#pai-fx-ack").addEventListener("change", e => { s.fxAck = e.target.checked; });
+  }
 }
 
 /* ⚠ Предупреждение за ВЕЧЕ въведена фактура със същия номер — още докато
@@ -369,7 +410,18 @@ function erpPuAITotalsBox() {
   // При КИ документът е с минус, редовете при нас — с плюс → сверка по |abs|.
   const doc = p.net_total != null ? Math.round((s.docType === "credit" ? Math.abs(Number(p.net_total)) : Number(p.net_total)) * 100) / 100 : null;
   const diff = doc != null ? Math.round((base - doc) * 100) / 100 : null;
-  const cur = s.currency || "BGN";
+  const cur = s.currency || "EUR";
+  // Чужда валута: тоталите на документа са в НЕГОВАТА валута, редовете — в евро
+  // → показват се за сведение, без сверка.
+  if (s.curKind === "foreign") {
+    const fc = escapeHtml(s.docCur);
+    box.innerHTML = `<table class="erp-sale-sum">
+    <tr><td>Сбор на редовете (основа)</td><td class="num">${erpNum(base)} ${cur}</td></tr>
+    ${doc != null ? `<tr><td>Основа по документа</td><td class="num">${erpNum(doc)} ${fc}</td></tr>` : ""}
+    ${p.grand_total != null ? `<tr><td>Общо с ДДС по документа</td><td class="num">${erpNum(p.grand_total)} ${fc}</td></tr>` : ""}
+    <tr><td colspan="2"><span class="erp-muted">Документът е в ${fc} — сборът в евро не може да се свери с него; провери сумата на ръка.</span></td></tr></table>`;
+    return;
+  }
   const ok = diff != null && Math.abs(diff) <= 0.02;
   box.innerHTML = `<table class="erp-sale-sum">
     <tr><td>Сбор на редовете (основа)</td><td class="num">${erpNum(base)} ${cur}</td></tr>
@@ -456,6 +508,11 @@ async function erpPuAIConfirm() {
     if (!String(s.invoiceNo || "").trim()) miss.push("• № на фактурата");
     if (miss.length) { alert("⛔ НЕ създавам черновата — липсват задължителни реквизити:\n\n" + miss.join("\n") + "\n\nПопълни ги в полетата горе (AI не ги е разчел) и натисни пак."); return; }
   }
+  // Чужда валута: без изрична отметка, че цените са в евро, чернова НЕ се създава.
+  if (s.curKind === "foreign" && !s.fxAck) {
+    alert(`⛔ НЕ създавам черновата — фактурата е в ${s.docCur}, а покупките се водят само в евро.\n\nПоправи „Ед. цена“ на всеки ред в ЕВРО и сложи отметката „Цените долу вече са в евро“ (в червеното каре горе), после натисни пак.`);
+    return;
+  }
   if (!s.expenseType && !confirm("Не е избран Вид разход. Да създам черновата без него? (може да се добави и после във формата)")) return;
   // Дубликат: същият № на фактура вече въведен (напр. сканирана два пъти).
   try { if (typeof erpLoadPurchases === "function") await erpLoadPurchases(); } catch (e) {}   // свежа база — да хванем и въведеното междувременно
@@ -482,7 +539,7 @@ async function erpPuAIConfirm() {
   // Сверка на сумите срещу документа — да не се заприходи с грешна стойност.
   // При КИ документът често е с минус, а редовете при нас са с плюс → по |abs|.
   const p0 = s.parsed || {};
-  if (p0.net_total != null) {
+  if (p0.net_total != null && s.curKind !== "foreign") {   // чужда валута: тоталите на документа не са в евро
     const base = Math.round(s.rows.reduce((t, r) => t + (erpToNum(r.qty) || 0) * (erpToNum(r.unitPrice) || 0), 0) * 100) / 100;
     const docNet = s.docType === "credit" ? Math.abs(Number(p0.net_total)) : Number(p0.net_total);
     const dif = Math.round((base - docNet) * 100) / 100;
@@ -505,7 +562,7 @@ async function erpPuAIConfirm() {
       supplierName: s.supName || "", supplierId: s.supId || null, expenseType: s.expenseType || "",
       invoiceNo: s.invoiceNo || "", date: s.date || new Date().toISOString().slice(0, 10),
       payStatus: s.payStatus || "deferred", termDays: Number(s.termDays) || 0, dueDate: s.dueDate || "", paid: false, paidDate: "",
-      currency: s.currency || "BGN", vatRate: 20, note: "", files: [s.fileInfo], aiParsed: s.parsed, posted: false,
+      currency: s.currency || "EUR", vatRate: 20, note: s.curKind === "foreign" ? `Документът е в ${s.docCur}${p0.grand_total != null ? ` (общо ${erpNum(p0.grand_total)} ${s.docCur})` : ""} — цените са въведени в евро на ръка` : "", files: [s.fileInfo], aiParsed: s.parsed, posted: false,
       supplierIban: scannedIban,   // → реда в Задължения (и паспорта по-долу)
       lines: s.rows.map(r => {
         const base = { groupName: r.groupName || s.expenseType || "", article: r.article || r.desc || "", code: r.code || "", qty: erpToNum(r.qty) || 1, unit: r.unit || "бр.", unitPrice: erpToNum(r.unitPrice) || "" };
