@@ -40,6 +40,18 @@ function pinRawLineTotal(l) {
   const q = pinNum(l && l.quantity_kg) > 0 ? pinNum(l.quantity_kg) : (l && l.quantity != null ? pinNum(l.quantity) : 1);
   return q * pinNum(l && l.unit_price) / per;
 }
+/* Вид на валутата по документа (= piCurKind в чата и erpPuAICurKind + „bgnAsk“
+   в erp-ai-purchases.js): лева на документ от 2026 нататък → „bgnAsk“. */
+function pinCurKind(cur, docDate) {
+  const c = String(cur || "").trim();
+  if (!c) return "empty";
+  if (/eur|евро|€/i.test(c)) return "eur";
+  if (/bgn|лв|лев|\blv\b|leva/i.test(c)) {
+    const d = /^\d{4}-\d{2}-\d{2}/.test(String(docDate || "")) ? String(docDate) : new Date().toISOString().slice(0, 10);
+    return d >= "2026-01-01" ? "bgnAsk" : "bgn";
+  }
+  return "foreign";
+}
 /* Бърза проверка при влизане → „нова" или „за преглед" + бележки (= piQuickCheck). */
 function pinQuickCheck(parsed) {
   const p = parsed || {};
@@ -59,7 +71,9 @@ function pinQuickCheck(parsed) {
   if (p.net_total != null && p.vat_total != null && p.grand_total != null
     && Math.abs(Number(p.net_total) + Number(p.vat_total) - Number(p.grand_total)) > 0.02) notes.push("сума без ДДС + ДДС ≠ общо");
   const cur = String(p.currency || "").trim();
-  if (cur && !/eur|евро|€/i.test(cur)) notes.push(`валута ${cur} — осчетоводява се само в EUR`);
+  const ck = pinCurKind(cur, p.order_date);
+  if (ck === "bgnAsk") notes.push(`разчетено е „${cur}“ — от 2026 фактурите са в евро, приема се евро; провери сумите`);
+  else if (ck === "bgn" || ck === "foreign") notes.push(`валута ${cur} — осчетоводява се само в EUR`);
   return { status: notes.length ? "за преглед" : "нова", notes };
 }
 /* Какво липсва на една заявка (= piOrderNotes). */

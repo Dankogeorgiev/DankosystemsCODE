@@ -6124,6 +6124,22 @@ function piRawLineTotal(l: any): number {
   const q = num(l && l.quantity_kg) > 0 ? num(l.quantity_kg) : (l && l.quantity != null ? num(l.quantity) : 1);
   return q * num(l && l.unit_price) / per;
 }
+/* Вид на валутата по документа — ОГЛЕДАЛО на erpPuAICurKind + „bgnAsk“ в
+   erpPuAIRender (erp-ai-purchases.js) и на pinCurKind (erp-inbox.js):
+   празна → „empty“ (приема се евро); евро → „eur“; лева на документ отпреди
+   01.01.2026 → „bgn“ (екранът дели на 1,95583, чатът НЕ осчетоводява); лева
+   на документ от 2026 нататък → „bgnAsk“ (разчитането надписва евро-фактури
+   като BGN → приема се евро, с предупреждение); друга → „foreign“. */
+function piCurKind(cur: unknown, docDate: unknown): "empty" | "eur" | "bgn" | "bgnAsk" | "foreign" {
+  const c = String(cur || "").trim();
+  if (!c) return "empty";
+  if (/eur|евро|€/i.test(c)) return "eur";
+  if (/bgn|лв|лев|\blv\b|leva/i.test(c)) {
+    const d = /^\d{4}-\d{2}-\d{2}/.test(String(docDate || "")) ? String(docDate) : sofiaToday();
+    return d >= "2026-01-01" ? "bgnAsk" : "bgn";
+  }
+  return "foreign";
+}
 /* Бърза проверка при влизане в кутията → „нова“ или „за преглед“ + бележки.
    ОГЛЕДАЛО на pinQuickCheck в erp-inbox.js (едни и същи правила на двете места). */
 function piQuickCheck(parsed: any): { status: string; notes: string[] } {
@@ -6144,7 +6160,9 @@ function piQuickCheck(parsed: any): { status: string; notes: string[] } {
   if (p.net_total != null && p.vat_total != null && p.grand_total != null
     && Math.abs(Number(p.net_total) + Number(p.vat_total) - Number(p.grand_total)) > 0.02) notes.push("сума без ДДС + ДДС ≠ общо");
   const cur = String(p.currency || "").trim();
-  if (cur && !/eur|евро|€/i.test(cur)) notes.push(`валута ${cur} — осчетоводява се само в EUR`);
+  const ck = piCurKind(cur, p.order_date);
+  if (ck === "bgnAsk") notes.push(`разчетено е „${cur}“ — от 2026 фактурите са в евро, приема се евро; провери сумите`);
+  else if (ck === "bgn" || ck === "foreign") notes.push(`валута ${cur} — осчетоводява се само в EUR`);
   return { status: notes.length ? "за преглед" : "нова", notes };
 }
 function piSummary(parsed: any) {
@@ -6484,9 +6502,12 @@ async function piBuildDraft(row: any, ov: any) {
   if (date && date > addDays(today, 3)) warnings.push(`Датата на документа (${fmtDMY(date)}) е в бъдещето.`);
   const kind = String(parsed.doc_kind || "").toLowerCase();
   if (kind && !/фактура|invoice|кредит|credit|дебит|debit/.test(kind) && ov.docType == null) problems.push(`Документът изглежда е „${parsed.doc_kind}“, не фактура — ако е фактура, кажи го (overrides.docType: "invoice"); ако не е — „Не е фактура“.`);
+  // Валута (= erpPuAICurKind / „bgnAsk“ на екрана). Сумите тук НИКОГА не се делят.
   const cur = String(parsed.currency || "").trim();
-  if (cur && !/eur|евро|€/i.test(cur)) problems.push(`Валутата на документа е ${cur} — оттук се осчетоводява само в EUR. Въведи я на ръка от таба „📬 Поща“.`);
-  else if (!cur) warnings.push("Валутата не е разчетена — приемам EUR.");
+  const curKind = piCurKind(cur, date);
+  if (curKind === "bgn" || curKind === "foreign") problems.push(`Валутата на документа е ${cur} — оттук се осчетоводява само в EUR. Въведи я на ръка от таба „📬 Поща“.`);
+  else if (curKind === "bgnAsk") warnings.push(`Разчетено е „${cur}“, но ${date ? `документът е от ${fmtDMY(date)}` : "документът е без разчетена дата"} — от 01.01.2026 фактурите са в евро. Приемам сумите за ЕВРО, без делене на 1,95583 — провери по документа; ако наистина е в лева, въведи я на ръка от таба „📬 Поща“.`);
+  else if (curKind === "empty") warnings.push("Валутата не е разчетена — приемам EUR.");
 
   /* --- Редове (= erpPuAIRender) --- */
   const ctx = { supId, supName };
@@ -7414,6 +7435,7 @@ WRITE_TOOLS.push({
     return result;
   },
 });
+export const _piTest = { piCurKind, piQuickCheck, piBuildDraft };   // само за тестовете
 export const _tdTest = { tdParseDue, tdFind, TD_PEOPLE_DEFAULT, tdDueLabel };
 
 export const _oaTest = { oaLetter, oaIsBg, oaNum };
@@ -7424,7 +7446,7 @@ const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "em
 
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.14.0" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.14.1" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }
