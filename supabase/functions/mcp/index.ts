@@ -862,6 +862,21 @@ async function sha256hex(s: string): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+/* КАНОНИЧЕН JSON ЗА ХЕШОВЕ (поправка 23.12.2026 — „confirm_order винаги
+   връща draft_changed“): Postgres jsonb НЕ пази реда на ключовете — обект,
+   записан и прочетен обратно, излиза с други подредени полета и обикновеният
+   JSON.stringify дава друг низ. Затова всичко, което се хешира за код за
+   потвърждение, минава оттук: ключовете — азбучно на всяко ниво; числата —
+   до 4 знака; "" / null / липсващо — едно и също; низовете — NFC + trim. */
+function canonVal(v: any): any {
+  if (v === undefined || v === null) return null;
+  if (typeof v === "number") return Number.isFinite(v) ? Math.round(v * 10000) / 10000 + 0 : null;
+  if (typeof v === "string") { const s = v.normalize("NFC").trim(); return s === "" ? null : s; }
+  if (Array.isArray(v)) return v.map(canonVal);
+  if (typeof v === "object") { const o: any = {}; Object.keys(v).sort().forEach((k) => { o[k] = canonVal(v[k]); }); return o; }
+  return v;
+}
+const canonJson = (v: any) => JSON.stringify(canonVal(v));
 function randToken(): string {
   const a = new Uint8Array(24);
   crypto.getRandomValues(a);
@@ -2693,7 +2708,7 @@ async function poDraftUpdate(draftId: string, fn: (d: any) => any): Promise<any>
   return errOut("conflict", "Черновите се записват в момента и от другаде — опитай пак след малко.");
 }
 function poDraftHashSrc(d: any): string {
-  return JSON.stringify([d.draftId, d.supplier, d.email, d.subject, d.body, d.estimate, d.expected || "", d.note || "", d.orderRef || "",
+  return canonJson([d.draftId, d.supplier, d.email, d.subject, d.body, d.estimate, d.expected || "", d.note || "", d.orderRef || "",
     (d.items || []).map((i: any) => [i.code || "", i.name, i.qty, i.unit || "", i.format || "", i.unitPrice == null ? null : i.unitPrice])]);
 }
 async function poTokenMake(draftId: string, h: string, exp: number): Promise<string | null> {
@@ -3415,14 +3430,28 @@ async function coDraftUpdate(id: string, fn: (d: any) => any): Promise<any> {
   }
   return errOut("conflict", "Черновите се записват в момента и от другаде — опитай пак след малко.");
 }
-function coDraftHashSrc(d: any): string {
-  return JSON.stringify([d.orderDraftId, d.clientId, d.clientName, d.clientNo, d.date, d.deadline, d.consignee || null, d.note || "", d.total,
-    (d.lines || []).map((l: any) => [l.productId, l.qty, l.unitPrice, l.clientCode || "", l.clientName || ""]), (d.files || []).map((f: any) => f.path)]);
+/* ЕДНА функция за хеша на черновата — ползва се и в create_order_draft, и в
+   confirm_order. Само съдържателните полета; по един къс хеш на поле (p), за
+   да може при разлика да се каже КОЕ е променено. */
+function coHashFields(d: any): Record<string, any> {
+  const c = d.consignee || null;
+  return {
+    clientId: Number(d.clientId) || null, clientNo: d.clientNo, date: d.date, deadline: d.deadline,
+    consignee: c ? { name: c.name, street: c.street, city: c.city, country: c.country } : null,
+    lines: (d.lines || []).map((l: any) => ({ productId: Number(l.productId) || null, qty: num(l.qty), unitPrice: l.unitPrice === "" || l.unitPrice == null ? null : num(l.unitPrice) })),
+    note: d.note,
+  };
 }
-async function coTokenMake(id: string, h: string, exp: number): Promise<string | null> {
+async function hashOrderDraft(d: any): Promise<{ h: string; p: Record<string, string> }> {
+  const fields = coHashFields(d);
+  const p: Record<string, string> = {};
+  for (const k of Object.keys(fields)) p[k] = (await sha256hex(canonJson(fields[k]))).slice(0, 10);
+  return { h: (await sha256hex(String(d.orderDraftId || "") + "|" + canonJson(fields))).slice(0, 32), p };
+}
+async function coTokenMake(id: string, hh: { h: string; p: Record<string, string> }, exp: number): Promise<string | null> {
   const key = ENV("MCP_WRITE_KEY");
   if (!key) return null;
-  const body = b64u(JSON.stringify({ k: "co", id, h, e: exp }));
+  const body = b64u(JSON.stringify({ k: "co", id, h: hh.h, p: hh.p, e: exp }));
   return body + "." + await hmacHex(key, "co|" + body);
 }
 async function coTokenCheck(token: string): Promise<{ pl?: any; err?: any }> {
@@ -3548,7 +3577,6 @@ WRITE_TOOLS.push({
       clientId: ctx!.client.id, clientName, clientNo, date, deadline, consignee: cons.consignee || null, consigneeSource: cons.source,
       lines, note: String(a.note || "").slice(0, 500), files, total, warnings, previewNo,
     };
-    draft.hash = await sha256hex(coDraftHashSrc(draft));
     let saved = false;
     for (let attempt = 0; attempt < 4 && !saved; attempt++) {
       const cur = await poCfgRead(CO_DRAFTS);
@@ -3556,8 +3584,13 @@ WRITE_TOOLS.push({
       saved = await poCfgWrite(CO_DRAFTS, cur, [...keep, draft]);
     }
     if (!saved) return fail(errOut("conflict", "Черновите се записват в момента и от другаде — опитай пак."));
+    // Хешът за кода се смята СЛЕД записа — от черновата, прочетена обратно от базата.
+    const stored = (await poCfgRead(CO_DRAFTS)).list.find((d: any) => d && d.orderDraftId === orderDraftId);
+    if (!stored) return fail(errOut("conflict", "Черновата не се намери след записа — опитай пак."));
+    const hh = await hashOrderDraft(stored);
+    if (hh.h !== (await hashOrderDraft(draft)).h) console.error("create_order_draft: хешът преди и след записа се различава", orderDraftId);
     const exp = now + 30 * 60 * 1000;
-    const confirmToken = await coTokenMake(orderDraftId, draft.hash, exp);
+    const confirmToken = await coTokenMake(orderDraftId, hh, exp);
     const result = {
       orderDraftId, previewNo, previewNote: "Предварителен № — окончателният се дава при създаването.",
       client: { clientId: ctx!.client.id, name: clientName },
@@ -3621,14 +3654,19 @@ WRITE_TOOLS.push({
       if (d.status === "потвърдена") return errOut("already_confirmed", `Тази чернова вече е създадена като заявка №${d.ourNo}.`);
       if (d.status === "отказана") return errOut("not_found", "Черновата е отказана — направи нова.");
       if (d.status === "създава се" && Date.now() - Date.parse(d.claimedAt || "") < 120000) return errOut("in_progress", "Заявката се създава в момента — изчакай малко.");
-      if (d.hash !== tk.pl.h) return errOut("draft_changed", "Черновата е променена след кода — покажи я наново на Данко.");
       draft = d;
       return { ...d, status: "създава се", claimedAt: new Date().toISOString() };
     });
     if (claim.error) return fail(claim);
-    if (await sha256hex(coDraftHashSrc(draft)) !== tk.pl.h) {
+    const hh = await hashOrderDraft(draft);
+    if (hh.h !== tk.pl.h) {
       await coDraftUpdate(id, (d) => ({ ...d, status: "чернова" }));
-      return fail(errOut("draft_changed", "Черновата е променена след кода — покажи я наново на Данко."));
+      const tp = tk.pl.p && typeof tk.pl.p === "object" ? tk.pl.p : null;
+      const changed = tp ? Object.keys(hh.p).filter((k) => hh.p[k] !== tp[k]) : [];
+      const msg = !tp
+        ? "Кодът е издаден от по-стара версия — направи черновата отново с create_order_draft."
+        : `Черновата е променена след кода${changed.length ? " (променено: " + changed.join(", ") + ")" : ""} — направи я отново и я покажи на Данко.`;
+      return fail({ ...errOut("draft_changed", msg), data: { changed } });
     }
     let res: { id: string; ourNo: string; renumbered: boolean };
     try {
@@ -3660,7 +3698,7 @@ const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "em
 
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.8.0" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.8.1" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }
