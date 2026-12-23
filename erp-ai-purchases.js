@@ -285,7 +285,10 @@ function erpPuAIDraw() {
         <p class="save-status" id="pai-cstatus"></p>
       </div>
     </div>`;
-  document.getElementById("pai-back").addEventListener("click", () => { if (confirm("Да се откажа? Черновата още не е създадена.")) erpRenderPurchases(); });
+  document.getElementById("pai-back").addEventListener("click", () => { if (!confirm("Да се откажа? Черновата още не е създадена.")) return;
+    // Отворено от „📬 Поща“ → обратно в кутията (редът си остава чакащ).
+    if (PAI && PAI.inboxId && typeof erpRenderInbox === "function") { PAI = null; erpRenderInbox(); } else erpRenderPurchases();
+  });
   document.getElementById("pai-confirm").addEventListener("click", erpPuAIConfirm);
   // Видът разход по памет: ПЪРВО по продуктите от фактурата (override на
   // артикула / складовата група — продуктът определя категорията, не
@@ -512,6 +515,8 @@ async function erpPuAIConfirm() {
     };
     if (typeof erpPuApplyPay === "function") erpPuApplyPay(purchase);   // канонични полета по статуса
     await erpSavePurchase(purchase);
+    // Дошла е от „📬 Поща“ → редът в кутията става „осчетоводена“ с връзка към покупката.
+    if (s.inboxId && typeof pinLinkPurchase === "function") { try { await pinLinkPurchase(s.inboxId, purchase.id); } catch (e) { console.warn("поща:", e); } }
     // IBAN от фактурата → паспорта на доставчика (Задълженията го теглят оттам).
     // Празен паспорт → записва се; различен от записания → само предупреждение,
     // ръчно въведеният не се презаписва тихо.

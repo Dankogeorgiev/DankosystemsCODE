@@ -1261,6 +1261,26 @@ async function erpInvIssue(o) {
       }
     }
   }
+  // Свеж прочит на продажбите: може междувременно да са фактурирани от друг
+  // компютър или от Claude в чата (екранът тук може да е отворен от сутринта)
+  // — втора фактура за същата продажба не се издава.
+  if (o.kind === "invoice" && (o.fromSaleIds || []).length) {
+    try {
+      const { data: freshSales } = await sb.from("sales").select("id,data").in("id", o.fromSaleIds);
+      const taken = (freshSales || []).find(r => {
+        const d = r.data || {};
+        if (d.invoiceNo && String(d.invoiceId || "") !== String(o.id || "")) return true;
+        return !!(d.invoiceClaim && Date.now() - Date.parse(d.invoiceClaim.at || "") < 3 * 60000);
+      });
+      if (taken) {
+        const d = taken.data || {};
+        alert(d.invoiceNo
+          ? "Продажба № " + (d.saleNo || "?") + " вече е фактурирана с № " + d.invoiceNo + " (от друг компютър или от Claude в чата). Втора фактура не се издава — презареди страницата."
+          : "Продажба № " + (d.saleNo || "?") + " се фактурира в момента от Claude в чата. Изчакай 2–3 минути и презареди страницата.");
+        return;
+      }
+    } catch (e) { /* без връзка проверката се пропуска — издаването долу ще каже */ }
+  }
   if (!confirm("Да издам ли документа и да взема номер от серията? След това не може да се редактира.")) return;
   // Основание за 0% ДДС по държавата: ЕС (ВОД) → чл. 53, ал. 1; трета страна →
   // чл. 28. Попълва се само ако полето е празно или е стандартният текст —

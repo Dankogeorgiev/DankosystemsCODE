@@ -246,6 +246,40 @@ Emil Frei); покупките от Метал Дизайн С се броят �
 - Блокира (за разлика от бутона, който само предупреждава): вложен детайл без
   рецепта и без наличност; изделие без рецепта; ред с наш код без `productId`.
 
+### Поща — входящи фактури и заявки (1.14.0)
+
+Изисква `invoice-inbox-setup.sql` (таблица `invoice_inbox`, функция
+`mcp_confirm_purchase`, колони `source/uploaded_by/order_id` в `orders_inbox`).
+
+- `inbox_list {box: invoices|orders, status?, limit?}` и `inbox_item {box, id}` —
+  четене (скрити от ограничения ключ). По подразбиране връща чакащите
+  („нова“ + „за преглед“).
+- `inbox_add_file {box, fileName, contentBase64}` — файл от чата → ред в
+  кутията (PDF/снимка до 10 MB; качва се в `drawings/invoices-inbox/…`,
+  разчита се с `parse-document`). В Покупки НЕ пише.
+- `inbox_set_status {box, id, status, reason}` — „отказана“ (с причина) или
+  връщане при чакащите.
+- `purchase_draft_from_inbox {inboxId, overrides?}` — чернова на покупка. Връща
+  `blocked` (несвеждащи се суми, друга валута, не е фактура), `needsAnswers`
+  (нов доставчик, вид разход, материал за неразпознат ред — с бутони) или
+  черновата + `confirmToken` (30 мин). `overrides`: `supplierName`,
+  `confirmNewSupplier`, `expenseType`, `payStatus`, `dueDate`, `termDays`,
+  `invoiceNo`, `date`, `creditToNo`, `lines: [{pos, materialCode | materialId |
+  expenseOnly, qty, unitPrice}]`.
+- `confirm_purchase {purchaseDraftId, confirmToken, allowDuplicate?}` — вика
+  `mcp_confirm_purchase` (ЕДНА транзакция): покупка → движения в склада и
+  средни цени → `payables` → `material_aliases` → `supplier_profiles` (само
+  празните полета) → `mat_requests` → редът в кутията „осчетоводена“.
+- `discard_draft {purchaseDraftId}` — „Пропусни“: редът остава в кутията.
+- Заявки: `create_order_draft` приема `inboxId` (файловете от кутията се
+  закачат към заявката), `confirm_order` отбелязва реда като „одобрена“.
+- Сметката е огледало на екрана Покупки (`erpPuAIRender` / `erpPuAIMatch` /
+  `erpPuAIConfirm` / `erpPuApplyPay` / `erpPaySyncFromPurchase` /
+  `erpPostPurchase`). Проверка: `test-mcp-pi.ts` пуска истинския код на екрана
+  (Node `vm`, стъбнат `sb`) и черновата + SQL функцията (местен Postgres) върху
+  едни и същи данни и сравнява покупката, движенията, средните цени,
+  Задълженията, псевдонимите и паспорта поле по поле.
+
 ### Задачи и напомняния
 
 Бележникът „📝 Какво имам да правя“ от заглавната страница — и през чата.

@@ -154,6 +154,7 @@ async function openErp() {
   if (typeof sb === "undefined" || !sb) { alert("Първо влез в приложението."); return; }
   if (erpAmWorker()) { alert("Този модул е достъпен само за офиса."); return; }
   document.getElementById("erp-modal").hidden = false;
+  if (typeof pinBadge === "function") pinBadge();   // „📬 Поща (N)“ — чакащите в двете кутии
   // 💼 Офис режим: лявата (производствено-търговската) лента се скрива;
   // офисните табове са си НОРМАЛНИ бутони (по Данко, 09.10.2026 — без меню).
   const leftTabs = document.querySelector(".erp-tabs");
@@ -497,7 +498,7 @@ function erpSetTab(tab, force) {
   if (!tab) tab = "materials";
   // Производствен достъп: без финансовите модули.
   if (typeof MY_ACCESS !== "undefined" && MY_ACCESS && MY_ACCESS.production
-      && ["sales", "pricelists", "purchases", "supprofiles", "finance", "invoices", "payables", "receivables", "costsheet", "costrates", "import"].includes(tab)) tab = "customer";
+      && ["sales", "pricelists", "purchases", "supprofiles", "finance", "invoices", "payables", "receivables", "costsheet", "costrates", "import", "inbox"].includes(tab)) tab = "customer";
   const prevTab = ERP.tab;
   ERP.tab = tab;
   // „Отворени раздели" (като табове на документи) — добавяме отворения, ако още го няма.
@@ -576,6 +577,7 @@ function erpDispatchTab(tab) {
       else erpView().innerHTML = `<p class="erp-warn">Модулът Покупки не е зареден.</p>`;
       break;
     case "purchases":    erpRenderPurchases(); break;
+    case "inbox":        if (typeof erpRenderInbox === "function") erpRenderInbox(); else erpView().innerHTML = `<p class="erp-warn">Модулът „Поща“ (erp-inbox.js) не е зареден.</p>`; break;
     case "supprofiles": erpRenderSupplierProfiles(); break;
     case "cliprofiles": erpRenderClientProfiles(); break;
     case "payables":     erpRenderPayables(); break;
@@ -642,7 +644,7 @@ function erpInit() {
   if (finBtn) finBtn.addEventListener("click", () => { ERP.tab = "finance"; openErp(); });
   // 💼 Офис от основния екран: само офисните модули — производствената лента
   // (Заявки, Материали, Склад…) се скрива, за да не задръства екрана.
-  const OFFICE_TABS = ["invoices", "sales", "payables", "finance", "purchases", "receivables", "archive", "proformaco", "logistics", "partners", "matreq"];
+  const OFFICE_TABS = ["invoices", "sales", "payables", "finance", "inbox", "purchases", "receivables", "archive", "proformaco", "logistics", "partners", "matreq"];
   const offMain = document.getElementById("btn-office");
   if (offMain) offMain.addEventListener("click", () => {
     ERP.officeMode = true;
