@@ -150,7 +150,8 @@ function timesTrend(rows, mode) {
 
 // Бърз период — задава from/to спрямо днешната дата.
 function timesSetPeriod(kind) {
-  const iso = d => d.toISOString().slice(0, 10);
+  // Местна дата (не UTC): „1-во число“ по местна полунощ излизаше като предния ден.
+  const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const now = new Date();
   if (kind === "all") { timesRpt.from = ""; timesRpt.to = ""; return; }
   if (kind === "month") { timesRpt.from = iso(new Date(now.getFullYear(), now.getMonth(), 1)); timesRpt.to = iso(now); return; }

@@ -118,10 +118,12 @@ function puMatFilter(list, q) {
 }
 
 /* ---------- Плащане / статуси ---------- */
+// Сметката е по UTC (обед), НЕ по местно време: местната полунощ в София е
+// предният ден по UTC и падежът излизаше с ден по-рано. Същото като addDays в MCP.
 function erpPuAddDays(dateStr, days) {
   if (!dateStr) return "";
-  const d = new Date(dateStr + "T00:00:00"); if (isNaN(d.getTime())) return "";
-  d.setDate(d.getDate() + (Number(days) || 0));
+  const d = new Date(dateStr + "T12:00:00Z"); if (isNaN(d.getTime())) return "";
+  d.setUTCDate(d.getUTCDate() + (Number(days) || 0));
   return d.toISOString().slice(0, 10);
 }
 // Валутата по подразбиране е ЕВРО. BGN остава избираемо (стари документи).
@@ -1733,9 +1735,8 @@ async function erpPuCheckRender(v) {
     <p class="hint">Цъкни ред → фактурата се отваря за редакция („← Назад" връща към Проверката). „⚠ ЛИПСВА в Задължения" = отложено плащане без ред там — отвори я и я запиши наново, за да се създаде.</p>`;
   v.querySelector("#puck-refresh").addEventListener("click", async () => { erpPurchases = null; try { if (typeof PAYABLES !== "undefined") PAYABLES = null; } catch (e) {} erpPuCheckRender(v); });
   const puckShift = dir => {
-    const d = new Date(day + "T00:00:00"); d.setDate(d.getDate() + dir);
-    const nd = d.toISOString().slice(0, 10);
-    if (nd > today) return;
+    const nd = erpPuAddDays(day, dir);   // по UTC — иначе „напред“ не мърдаше, а „назад“ прескачаше ден
+    if (!nd || nd > today) return;
     window.PU_CHECK_DATE = nd; erpPuCheckRender(v);
   };
   v.querySelector("#puck-prev").addEventListener("click", () => puckShift(-1));

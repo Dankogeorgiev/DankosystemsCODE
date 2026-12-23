@@ -724,13 +724,29 @@ function erpInvClientProfile(name) {
     client: mine[0].client ? JSON.parse(JSON.stringify(mine[0].client)) : null,
   };
 }
+// Падеж = дата + дни. Сметката е по UTC (обед), НЕ по местно време: местната полунощ в София е
+// предният ден по UTC и падежът излизаше с ден по-рано. Същото като addDays в MCP.
+function erpInvAddDays(dateStr, days) {
+  if (!dateStr) return "";
+  const d = new Date(dateStr + "T12:00:00Z"); if (isNaN(d.getTime())) return "";
+  d.setUTCDate(d.getUTCDate() + (Number(days) || 0));
+  return d.toISOString().slice(0, 10);
+}
+// Падеж по условие за плащане: дата + дните; при EOM — до края на месеца, в
+// който пада срокът (същото като клона pc.eom в MCP invoice_draft_from_sale).
+function erpInvDueByCond(issueDate, pc) {
+  const due = erpInvAddDays(issueDate, pc && pc.days);
+  if (!due || !pc || !pc.eom) return due;
+  const d = new Date(due + "T12:00:00Z");
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0, 12)).toISOString().slice(0, 10);
+}
 // Прилага навиците на клиента върху ЧЕРНОВА (не пипа издадени).
 function erpInvApplyClientProfile(o, prof) {
   if (!prof || o.posted) return false;
   o.termDays = prof.termDays;
   if (Number(prof.termDays) > 0 && o.issueDate) {
-    const d = new Date(o.issueDate + "T00:00:00");
-    if (!isNaN(d.getTime())) { d.setDate(d.getDate() + Number(prof.termDays)); o.dueDate = d.toISOString().slice(0, 10); }
+    const due = erpInvAddDays(o.issueDate, prof.termDays);
+    if (due) o.dueDate = due;
   } else o.dueDate = "";
   if (prof.paymentMethod) o.paymentMethod = prof.paymentMethod;
   // Условието за плащане (износ) на клиента — избрано веднъж, зарежда се само
@@ -740,12 +756,8 @@ function erpInvApplyClientProfile(o, prof) {
     const pc = (typeof INV_PAY_CONDITIONS !== "undefined" ? INV_PAY_CONDITIONS : []).find(x => x.key === prof.payCond);
     if (pc && o.issueDate) {
       o.termDays = pc.days;
-      const d = new Date(o.issueDate + "T00:00:00");
-      if (!isNaN(d.getTime())) {
-        d.setDate(d.getDate() + pc.days);
-        if (pc.eom) d.setMonth(d.getMonth() + 1, 0);
-        o.dueDate = d.toISOString().slice(0, 10);
-      }
+      const due = erpInvDueByCond(o.issueDate, pc);
+      if (due) o.dueDate = due;
     }
   }
   // Известието следва ОРИГИНАЛНАТА фактура, а не навиците на клиента —
@@ -994,12 +1006,8 @@ async function erpInvForm(o) {
     const pc = (typeof INV_PAY_CONDITIONS !== "undefined" ? INV_PAY_CONDITIONS : []).find(x => x.key === o.payCond);
     if (pc && o.issueDate) {
       o.termDays = pc.days;
-      const d = new Date(o.issueDate + "T00:00:00");
-      if (!isNaN(d.getTime())) {
-        d.setDate(d.getDate() + pc.days);
-        if (pc.eom) d.setMonth(d.getMonth() + 1, 0);   // края на месеца след срока
-        o.dueDate = d.toISOString().slice(0, 10);
-      }
+      const due = erpInvDueByCond(o.issueDate, pc);   // при EOM — до края на месеца след срока
+      if (due) o.dueDate = due;
       const te = document.getElementById("inv-term"); if (te) te.value = String(o.termDays);
       const de = document.getElementById("inv-due"); if (de) de.value = o.dueDate;
     }
@@ -1013,7 +1021,7 @@ async function erpInvForm(o) {
     o.consignee = { name: o.client.name || "", street: o.client.street || "", city: o.client.city || "", country: o.client.country || "", vat: o.client.vat || "", person: (o.consignee || {}).person || "" };
     erpInvForm(o);
   });
-  g("inv-term", e => { o.termDays = Number(e.target.value) || 0; if (Number(o.termDays) > 0 && !o.dueDate && o.issueDate) { const el = document.getElementById("inv-due"); const d = new Date(o.issueDate + "T00:00:00"); if (!isNaN(d.getTime())) { d.setDate(d.getDate() + o.termDays); if (el) el.value = d.toISOString().slice(0, 10); o.dueDate = el ? el.value : o.dueDate; } } });
+  g("inv-term", e => { o.termDays = Number(e.target.value) || 0; if (Number(o.termDays) > 0 && !o.dueDate && o.issueDate) { const el = document.getElementById("inv-due"); const due = erpInvAddDays(o.issueDate, o.termDays); if (due) { if (el) el.value = due; o.dueDate = el ? el.value : o.dueDate; } } });
   g("inv-due", e => o.dueDate = e.target.value);
   g("inv-cur", e => { o.currency = e.target.value; erpInvTotalsBox(o); });
   g("inv-vat", e => { o.vatRate = Number(e.target.value); erpInvForm(o); });

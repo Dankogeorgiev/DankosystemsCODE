@@ -747,7 +747,7 @@ async function pulseClients(v) {
   const today = new Date();
   const todayIso = today.toISOString().slice(0, 10);
   const since = PULSE_CLI_MONTHS
-    ? new Date(today.getFullYear(), today.getMonth() - PULSE_CLI_MONTHS, today.getDate()).toISOString().slice(0, 10)
+    ? new Date(Date.UTC(today.getFullYear(), today.getMonth() - PULSE_CLI_MONTHS, today.getDate(), 12)).toISOString().slice(0, 10)   // UTC обед — местната полунощ даваше предния ден
     : "";
   // Датата на заявката; без дата — срокът. Съвсем без дата не влиза в периода.
   const dOf = o => String(o.date || o.deadline || "");
