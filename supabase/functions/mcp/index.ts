@@ -4659,15 +4659,396 @@ WRITE_TOOLS.push({
     return result;
   },
 });
+/* ============ ЗАДАЧИ И НАПОМНЯНИЯ („📝 Какво имам да правя“) ============
+   Същите списъци и същият формат като бележника на заглавната страница
+   (danko-todo.js): app_config <cfg>.data.items[] = {id, t, done, at, from?,
+   byCfg?, orig?, notified?, sent?} + новите link (връзка между задачата при
+   човека и реда „→ Име: …“ при възложителя), toCfg и due (ГГГГ-ММ-ДД).
+   Хората: вградената таблица по-долу (огледало на TODO_PEOPLE), допълвана от
+   app_config todo_people. Пише се САМО в списъци от тази таблица. Всеки запис е
+   „прочети с версия → промени един ред → запиши условно → при разминаване
+   наново“, за да не се губят редове, писани в същия момент от Системата. */
+type TdPerson = { key: string; name: string; aliases: string[]; cfg: string };
+const TD_OWNER = "danko";
+const TD_PEOPLE_DEFAULT: TdPerson[] = [
+  { key: "danko", name: "Данко", aliases: ["мен", "аз", "себе си"], cfg: "danko_todo" },
+  { key: "tanya", name: "Таня", aliases: ["офиса", "офис"], cfg: "todo_krisi" },   // Таня пое офиса — списъкът е същият
+  { key: "miro", name: "Миро", aliases: ["Мирослав"], cfg: "todo_miro" },
+  { key: "grigor", name: "Григор", aliases: [], cfg: "todo_grigor" },
+  { key: "desi", name: "Деси", aliases: ["Десислава"], cfg: "todo_julia" },
+];
+const TD_CFG_RX = /^(danko_todo|todo_[a-z0-9_]{1,60})$/;
+const tdCfgOk = (c: any) => typeof c === "string" && TD_CFG_RX.test(c) && c !== "todo_people";
+async function tdPeople(): Promise<TdPerson[]> {
+  const out = TD_PEOPLE_DEFAULT.map((p) => ({ ...p, aliases: [...p.aliases] }));
+  let d: any = null;
+  try { d = await cfg("todo_people"); } catch (_e) { d = null; }
+  const extra = Array.isArray(d) ? d : (d && Array.isArray(d.list) ? d.list : (d && Array.isArray(d.people) ? d.people : []));
+  for (const e of extra) {
+    if (!e || typeof e !== "object") continue;
+    const key = String(e.key || "").trim().toLowerCase(), name = String(e.name || "").trim();
+    if (!key) continue;
+    const i = out.findIndex((p) => p.key === key);
+    if (e.off) { if (i >= 0 && key !== TD_OWNER) out.splice(i, 1); continue; }
+    if (!name || !tdCfgOk(e.cfg)) continue;
+    if (key === TD_OWNER && i >= 0 && e.cfg !== out[i].cfg) continue;   // списъкът на собственика на ключа не се пренасочва
+    const p = { key, name, aliases: (Array.isArray(e.aliases) ? e.aliases : []).map((x: any) => String(x || "").trim()).filter(Boolean), cfg: String(e.cfg) };
+    if (i >= 0) out[i] = p; else out.push(p);
+  }
+  return out;
+}
+const tdNorm = (s: any) => String(s ?? "").toLowerCase().replace(/[.,:;!?"„“”]/g, " ").replace(/\s+/g, " ").trim().replace(/^(на|за|към|до)\s+/, "");
+const tdStem = (s: string) => s.replace(/[аяоеиюйъь]+$/, "");
+function tdFind(q: any, people: TdPerson[]): TdPerson[] {
+  const n = tdNorm(q);
+  if (!n) return [];
+  const exact = people.filter((p) => tdNorm(p.name) === n || p.key === n || p.aliases.some((a) => tdNorm(a) === n));
+  if (exact.length) return exact;
+  // Звателни форми: „Тани“, „Таньо“, „Мире“, „Григоре“ — но НЕ друго име („Мира“ не е Миро).
+  const st = tdStem(n);
+  if (st.length < 3 || !/^(е|и|о|ьо|йо)$/.test(n.slice(st.length))) return [];
+  return people.filter((p) => { const s = tdStem(tdNorm(p.name)); return s.length >= 3 && s === st; });
+}
+const tdNames = (people: TdPerson[]) => people.map((p) => p.name);
+function tdResolveOne(q: any, people: TdPerson[]): { p?: TdPerson; err?: any } {
+  const m = tdFind(q, people);
+  if (m.length === 1) return { p: m[0] };
+  if (!m.length) return { err: { ...errOut("unknown_person", `Не познавам „${String(q ?? "").trim()}“. Хората със списък: ${tdNames(people).join(", ")}. Попитай Данко с бутони за кого е — нищо не е записано.`), data: { people: tdNames(people) } } };
+  return { err: { ...errOut("ambiguous_person", `„${String(q ?? "").trim()}“ може да е: ${m.map((p) => p.name).join(" или ")}. Попитай Данко с бутони — нищо не е записано.`), data: { candidates: m.map((p) => p.name), people: tdNames(people) } } };
+}
+
+/* ---- Дати: „днес“, „утре“, „петък“, „4-ти“, „4.01“, ГГГГ-ММ-ДД — по София ---- */
+const TD_WD = ["неделя", "понеделник", "вторник", "сряда", "четвъртък", "петък", "събота"];
+const tdWd = (iso: string) => new Date(iso + "T12:00:00Z").getUTCDay();
+const tdDueLabel = (iso: string) => `${TD_WD[tdWd(iso)]} ${fmtDMY(iso)}`;
+const tdIso = (y: number, m: number, d: number): string | null => {
+  const dt = new Date(Date.UTC(y, m - 1, d, 12));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d ? dt.toISOString().slice(0, 10) : null;
+};
+function tdParseDue(raw: any, today: string): { due?: string; err?: string } {
+  let s = String(raw ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  if (!s) return {};
+  const bad = (why: string) => ({ err: `${why} Днес е ${tdDueLabel(today)}. Подай датата като ГГГГ-ММ-ДД или „утре“, „петък“, „4-ти“.` });
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    const iso = tdIso(+m[1], +m[2], +m[3]);
+    if (!iso) return bad(`„${s}“ не е истинска дата.`);
+    return iso < today ? bad(`Датата ${fmtDMY(iso)} е минала.`) : { due: iso };
+  }
+  s = s.replace(/^(в|във|на|до|за|от)\s+/, "").replace(/\s*г(од)?\.?$/, "").trim();
+  if (s === "днес") return { due: today };
+  if (s === "утре") return { due: addDays(today, 1) };
+  if (s === "вдругиден" || s === "други ден") return { due: addDays(today, 2) };
+  const wi = TD_WD.findIndex((w) => s === w || s === w + "та" || s === w + "а" || (w.length > 5 && s.startsWith(w.slice(0, w.length - 1))));
+  if (wi >= 0) { const diff = (wi - tdWd(today) + 7) % 7 || 7; return { due: addDays(today, diff) }; }
+  const [ty, tm] = today.split("-").map(Number);
+  m = s.match(/^(\d{1,2})(?:\s*-?\s*(?:ви|ри|ти|ми|и|то|я|ят))?$/);
+  if (m) {
+    const d = +m[1];
+    if (d < 1 || d > 31) return bad(`„${s}“ не е ден от месеца.`);
+    for (let k = 0; k < 13; k++) {
+      const mm = ((tm - 1 + k) % 12) + 1, yy = ty + Math.floor((tm - 1 + k) / 12);
+      const iso = tdIso(yy, mm, d);
+      if (iso && iso >= today) return { due: iso };
+    }
+    return bad(`Не намерих дата за „${s}“.`);
+  }
+  m = s.match(/^(\d{1,2})[.\/](\d{1,2})(?:[.\/](\d{2}|\d{4}))?\.?$/);
+  if (m) {
+    const d = +m[1], mo = +m[2];
+    if (m[3]) {
+      const y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+      const iso = tdIso(y, mo, d);
+      if (!iso) return bad(`„${s}“ не е истинска дата.`);
+      return iso < today ? bad(`Датата ${fmtDMY(iso)} е минала.`) : { due: iso };
+    }
+    for (const y of [ty, ty + 1]) { const iso = tdIso(y, mo, d); if (iso && iso >= today) return { due: iso }; }
+    return bad(`„${s}“ не е истинска дата.`);
+  }
+  return bad(`Не разбрах датата „${String(raw).trim()}“.`);
+}
+
+/* ---- Списъците: четене с версия + условен запис ---- */
+async function tdRead(cfgId: string): Promise<{ data: any; items: any[]; updatedAt: string | null; exists: boolean }> {
+  const rows = await dbFetch(`app_config?id=eq.${cfgId}&select=data,updated_at`);
+  const data = (rows[0] && rows[0].data) || {};
+  return { data, items: Array.isArray(data.items) ? data.items : [], updatedAt: rows[0] ? rows[0].updated_at || null : null, exists: !!rows[0] };
+}
+/* fn получава КОПИЕ на редовете и връща новите редове (или {error}); out е каквото fn остави в ctx. */
+async function tdMutate(cfgId: string, fn: (items: any[], ctx: any) => any[] | { error: any }): Promise<{ ok?: boolean; ctx?: any; error?: any }> {
+  if (!tdCfgOk(cfgId)) return errOut("forbidden_register", `„${cfgId}“ не е списък със задачи — отказ.`);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const cur = await tdRead(cfgId);
+    const ctx: any = {};
+    const next = fn(cur.items.map((x: any) => (x && typeof x === "object" ? { ...x } : x)), ctx);
+    if (!Array.isArray(next)) return next as any;
+    if (ctx.unchanged) return { ok: true, ctx };
+    const nowIso = new Date().toISOString();
+    if (!cur.exists) {
+      const url = ENV("SUPABASE_URL").replace(/\/$/, "") + "/rest/v1/app_config";
+      const res = await fetch(url, { method: "POST", headers: dbHeaders({ Prefer: "return=minimal" }), body: JSON.stringify({ id: cfgId, data: { items: next }, updated_at: nowIso }) });
+      if (res.status === 409) continue;
+      if (!res.ok) throw new Error(`База: HTTP ${res.status} за app_config/${cfgId}: ${(await res.text()).slice(0, 200)}`);
+      return { ok: true, ctx };
+    }
+    const cond = cur.updatedAt ? `updated_at=eq.${encodeURIComponent(cur.updatedAt)}` : "updated_at=is.null";
+    const wrote = await dbWrite("PATCH", `app_config?id=eq.${cfgId}&${cond}`, { data: { ...(cur.data || {}), items: next }, updated_at: nowIso });
+    if (wrote.length) return { ok: true, ctx };
+  }
+  return errOut("conflict", "Списъкът се променя в момента и от Системата — опитай пак след малко.");
+}
+let tdSeq = 0;
+const tdNewId = (pre = "") => pre + String(Date.now() + (tdSeq = (tdSeq + 1) % 500));
+const tdText = (x: any) => String(x ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+function tdRowOut(i: any, today: string) {
+  const due = /^\d{4}-\d{2}-\d{2}$/.test(String(i.due || "")) ? String(i.due) : "";
+  return {
+    id: String(i.id), text: String(i.t || ""), at: i.at || "", due: due || null, done: !!i.done, from: i.from || null,
+    ...(i.sent ? { sentToOther: true } : {}),
+    ...(due && !i.done ? (due < today ? { overdue: true } : (due === today ? { today: true } : {})) : {}),
+  };
+}
+// Свързаният ред (другият край на задачата): при човека — в byCfg, при възложителя — в toCfg.
+const tdLinkedCfg = (row: any, ownCfg: string): string => {
+  if (!row || !row.link) return "";
+  const c = row.sent ? row.toCfg : row.byCfg;
+  return tdCfgOk(c) && c !== ownCfg ? String(c) : "";
+};
+
+TOOLS.push({
+  name: "list_todos",
+  description: "Задачи и напомняния от бележника „📝 Какво имам да правя“ на заглавната страница. Вход: person (име: Таня, Миро, Григор, Деси; празно = Данко), includeDone (и свършените), limit (по подразбиране 30). Връща редовете {id, text, at, due, done, from}: първо просрочените, после за днес, после останалите (най-новите горе). from = кой е възложил; sentToOther = ред „→ Име: …“ (задача, която Данко е дал на друг).",
+  sensitive: true,
+  inputSchema: { type: "object", properties: {
+    person: { type: "string", description: "Чий списък (празно = Данко)" },
+    includeDone: { type: "boolean" }, limit: { type: "number" },
+  } },
+  run: async (a) => {
+    const people = await tdPeople();
+    const who = String(a.person ?? "").trim();
+    const r = who ? tdResolveOne(who, people) : { p: people.find((p) => p.key === TD_OWNER)! };
+    if (r.err) return r.err;
+    const p = r.p!, today = sofiaToday();
+    const cur = await tdRead(p.cfg);
+    const all = cur.items.filter((i: any) => i && typeof i === "object");
+    const open = all.filter((i: any) => !i.done);
+    const rank = (i: any) => { const d = String(i.due || ""); return /^\d{4}-\d{2}-\d{2}$/.test(d) && !i.done ? (d < today ? 0 : (d === today ? 1 : 2)) : 2; };
+    const sorted = (a.includeDone ? all : open).slice().sort((x: any, y: any) =>
+      (Number(!!x.done) - Number(!!y.done)) || (rank(x) - rank(y)) || (rank(x) < 2 ? String(x.due).localeCompare(String(y.due)) : 0) || String(y.at || "").localeCompare(String(x.at || "")));
+    const lim = Math.max(1, Math.min(200, Math.floor(Number(a.limit)) || 30));
+    return {
+      person: p.name, today, todayLabel: tdDueLabel(today), openCount: open.length, doneCount: all.length - open.length,
+      overdueCount: open.filter((i: any) => rank(i) === 0).length, todayCount: open.filter((i: any) => rank(i) === 1).length,
+      shown: Math.min(sorted.length, lim), possiblyMore: sorted.length > lim,
+      rows: sorted.slice(0, lim).map((i: any) => tdRowOut(i, today)),
+    };
+  },
+});
+
+WRITE_TOOLS.push({
+  name: "add_todo",
+  description: "ЗАПИС (веднага, без чернова): нов ред в бележника „📝 Какво имам да правя“. „Напомни ми да …“ → ред при Данко (to празно). „Кажи на Таня да …“ → задача в списъка на Таня (вижда я на заглавната си страница като „от Данко: …“) + ред „→ Таня: …“ при Данко; двата са свързани — щом тя я отметне, отмята се и при Данко. Няколко души → по един ред на всеки (най-много 5). text: задачата почти както е казана — махни само „напомни ми да“ / „кажи на X да“ и поправи очевидни грешки от диктовката; не преразказвай и не добавяй нищо (до 500 знака). due (по избор): ГГГГ-ММ-ДД или както е казано — „утре“, „петък“, „4-ти“, „4.01“; сървърът смята датата по българско време и я връща в dueLabel. Непознат или неясен човек → unknown_person / ambiguous_person: питаш Данко с бутони, нищо не е записано. След запис кажи какво и при кого е записано.",
+  inputSchema: { type: "object", required: ["text"], properties: {
+    to: { type: "array", items: { type: "string" }, description: "За кого: имена (Таня, Миро, Григор, Деси). Празно или [\"Данко\"] = за Данко" },
+    text: { type: "string", description: "Текстът на задачата" },
+    due: { type: "string", description: "По избор: дата — ГГГГ-ММ-ДД, „утре“, „петък“, „4-ти“" },
+  } },
+  run: async (a) => {
+    const logIn = { to: a.to, text: a.text, due: a.due };
+    const fail = async (r: any) => { await mcpAudit("add_todo", logIn, r, null, null, false); return r; };
+    const text = tdText(a.text);
+    if (!text) return fail(errOut("empty_text", "Няма текст на задачата."));
+    if (text.length > 500) return fail(errOut("too_long", `Текстът е ${text.length} знака — най-много 500. Съкрати го с Данко.`));
+    const today = sofiaToday();
+    const dp = tdParseDue(a.due, today);
+    if (dp.err) return fail(errOut("bad_due", dp.err));
+    const due = dp.due || "";
+    const people = await tdPeople();
+    const owner = people.find((p) => p.key === TD_OWNER)!;
+    const asked = (Array.isArray(a.to) ? a.to : (a.to == null || a.to === "" ? [] : [a.to]))
+      .flatMap((x: any) => String(x ?? "").split(/\s*,\s*|\s+и\s+/)).map((x: string) => x.trim()).filter(Boolean);
+    if (asked.length > 5) return fail(errOut("too_many", "Най-много 5 души в една команда."));
+    const targets: TdPerson[] = [];
+    for (const q of asked) {
+      const r = tdResolveOne(q, people);
+      if (r.err) return fail(r.err);
+      if (!targets.some((t) => t.key === r.p!.key)) targets.push(r.p!);
+    }
+    const others = targets.filter((t) => t.key !== owner.key);
+    const forSelf = !targets.length || targets.some((t) => t.key === owner.key);
+    const at = new Date().toISOString();
+    const saved: any[] = [], failed: any[] = [], ownRows: any[] = [];
+    // 1) Задачите при хората.
+    for (const t of others) {
+      const link = "l" + Date.now().toString(36) + randToken().slice(0, 6);
+      const row = { id: tdNewId(), t: text, orig: text, done: 0, at, from: owner.name, byCfg: owner.cfg, link, ...(due ? { due } : {}) };
+      let res: any;
+      try { res = await tdMutate(t.cfg, (items) => [row, ...items]); } catch (e: any) { res = errOut("record_failed", String((e && e.message) || e)); }
+      if (res.error) { failed.push({ person: t.name, reason: res.error.message }); continue; }
+      saved.push({ person: t.name, cfg: t.cfg, id: row.id, link });
+      ownRows.push({ id: tdNewId("s"), t: `→ ${t.name}: ${text}`, done: 0, at, sent: 1, link, toCfg: t.cfg, ...(due ? { due } : {}) });
+    }
+    // 2) Редовете при Данко: неговото напомняне и/или „→ Име: …“.
+    let selfRow: any = null;
+    if (forSelf) { selfRow = { id: tdNewId(), t: text, done: 0, at, ...(due ? { due } : {}) }; ownRows.unshift(selfRow); }
+    let ownErr: any = null;
+    if (ownRows.length) {
+      let res: any;
+      try { res = await tdMutate(owner.cfg, (items) => [...ownRows, ...items]); } catch (e: any) { res = errOut("record_failed", String((e && e.message) || e)); }
+      if (res.error) ownErr = res.error;
+    }
+    if (!saved.length && (ownErr || !forSelf)) {
+      return fail(errOut("record_failed", "Нищо не е записано: " + (ownErr ? ownErr.message : failed.map((f) => `${f.person} — ${f.reason}`).join("; "))));
+    }
+    if (forSelf && !ownErr) saved.unshift({ person: owner.name, cfg: owner.cfg, id: selfRow.id, link: null });
+    const warnings: string[] = [];
+    if (failed.length) warnings.push("НЕ е записано при: " + failed.map((f) => `${f.person} (${f.reason})`).join("; "));
+    if (ownErr) warnings.push(`Задачата Е записана при ${saved.map((s) => s.person).join(", ")}, но редът при Данко не мина (${ownErr.message}).`);
+    const names = saved.map((s) => s.person);
+    const result = {
+      ok: true, text, due: due || null, dueLabel: due ? tdDueLabel(due) : null, saved,
+      ownRows: ownErr ? [] : ownRows.map((r) => ({ id: r.id, text: r.t })), warnings,
+      message: `Записано${names.length ? " при " + names.join(" и ") : ""}${due ? " за " + tdDueLabel(due) : ""}: ${text}`,
+    };
+    await mcpAudit("add_todo", logIn, { ok: true, by: owner.name, to: names, text, due: due || null, saved, warnings }, null, null, true);
+    return result;
+  },
+});
+
+/* Общата част на „свършено“ и „изтрий“: намира реда (по id или по дума) в списъка на човека. */
+async function tdPick(a: any, people: TdPerson[], openOnly: boolean): Promise<{ p?: TdPerson; row?: any; err?: any }> {
+  const who = String(a.person ?? "").trim();
+  const r = who ? tdResolveOne(who, people) : { p: people.find((p) => p.key === TD_OWNER)! };
+  if (r.err) return { err: r.err };
+  const p = r.p!, today = sofiaToday();
+  const items = (await tdRead(p.cfg)).items.filter((i: any) => i && typeof i === "object");
+  const id = String(a.id ?? "").trim(), match = tdText(a.match).toLowerCase();
+  if (id) {
+    const row = items.find((i: any) => String(i.id) === id);
+    return row ? { p, row } : { err: errOut("not_found", `Няма ред с id ${id} в списъка на ${p.name} — виж list_todos.`) };
+  }
+  if (!match) return { err: errOut("bad_input", "Подай id на реда (от list_todos) или match — дума от текста му.") };
+  const pool = items.filter((i: any) => (openOnly ? !i.done : true) && String(i.t || "").toLowerCase().includes(match));
+  if (!pool.length) return { err: errOut("not_found", `Няма ${openOnly ? "отворен " : ""}ред с „${tdText(a.match)}“ в списъка на ${p.name}.`) };
+  if (pool.length > 1) return { err: { ...errOut("ambiguous_todo", `${pool.length} реда съдържат „${tdText(a.match)}“ — попитай Данко с бутони кой точно и подай id.`), data: { person: p.name, candidates: pool.slice(0, 12).map((i: any) => tdRowOut(i, today)) } } };
+  return { p, row: pool[0] };
+}
+
+WRITE_TOOLS.push({
+  name: "complete_todo",
+  description: "ЗАПИС (веднага): отбелязва ред от бележника като свършен („Готово е …“). Вход: person (празно = Данко) и id (от list_todos) ИЛИ match — дума от текста. match с повече от един отворен ред → ambiguous_todo със списъка: питаш Данко с бутони и викаш пак с id. Ако редът е задача, дадена на друг (или получена от друг), отмята се и свързаният ред при другия човек. Текстът на реда не се променя.",
+  inputSchema: { type: "object", properties: {
+    person: { type: "string", description: "Чий списък (празно = Данко)" },
+    id: { type: "string" }, match: { type: "string", description: "Дума/част от текста на реда" },
+  } },
+  run: async (a) => {
+    const logIn = { person: a.person, id: a.id, match: a.match };
+    const fail = async (r: any) => { await mcpAudit("complete_todo", logIn, r, null, null, false); return r; };
+    const people = await tdPeople();
+    const owner = people.find((p) => p.key === TD_OWNER)!;
+    const pk = await tdPick(a, people, !String(a.id ?? "").trim());
+    if (pk.err) return fail(pk.err);
+    const p = pk.p!, id = String(pk.row.id);
+    let res: any;
+    try {
+      res = await tdMutate(p.cfg, (items, ctx) => {
+        const it = items.find((i: any) => i && String(i.id) === id);
+        if (!it) return errOut("not_found", "Редът вече го няма в списъка.");
+        ctx.row = { ...it }; ctx.was = !!it.done;
+        if (it.done) { ctx.unchanged = true; return items; }
+        it.done = 1;
+        if (it.byCfg && it.byCfg !== p.cfg) it.notified = 1;   // разписката/връзката се уреждат оттук — Системата да не праща втора
+        return items;
+      });
+    } catch (e: any) { res = errOut("record_failed", String((e && e.message) || e)); }
+    if (res.error) return fail(res);
+    const row = res.ctx.row;
+    const warnings: string[] = [];
+    let linked: any = null;
+    const lc = tdLinkedCfg(row, p.cfg);
+    if (lc && people.some((x) => x.cfg === lc)) {
+      try {
+        const r2: any = await tdMutate(lc, (items, ctx) => {
+          const it = items.find((i: any) => i && i.link === row.link && String(i.id) !== id);
+          if (!it) { ctx.unchanged = true; return items; }
+          ctx.row = { ...it };
+          if (it.done) { ctx.unchanged = true; return items; }
+          it.done = 1;
+          if (row.sent && it.byCfg) it.notified = 1;
+          return items;
+        });
+        if (r2.error) warnings.push("Свързаният ред не се отметна: " + r2.error.message);
+        else if (r2.ctx.row) linked = { person: (people.find((x) => x.cfg === lc) || { name: lc }).name, id: String(r2.ctx.row.id), text: String(r2.ctx.row.t || "") };
+      } catch (e: any) { warnings.push("Свързаният ред не се отметна: " + String((e && e.message) || e)); }
+    } else if (!row.link && row.byCfg && !row.notified && !res.ctx.was && tdCfgOk(row.byCfg) && row.byCfg !== p.cfg && row.byCfg !== owner.cfg && people.some((x) => x.cfg === row.byCfg)) {
+      // Стара задача без връзка, възложена от друг шеф → същата разписка като от Системата.
+      try { await tdMutate(row.byCfg, (items) => [{ id: tdNewId(), t: `✔ ${p.name} свърши: ${row.orig || row.t}`, done: 0, at: new Date().toISOString() }, ...items]); } catch (_e) { /* разписката не е критична */ }
+    }
+    const result = {
+      ok: true, person: p.name, id, text: String(row.t || ""), alreadyDone: !!res.ctx.was, ...(linked ? { linked } : {}), warnings,
+      message: res.ctx.was ? `Редът вече беше отбелязан като свършен: ${row.t}` : `Отбелязано като свършено${p.key !== owner.key ? " при " + p.name : ""}: ${row.t}${linked ? ` (и при ${linked.person})` : ""}`,
+    };
+    await mcpAudit("complete_todo", logIn, { ok: true, by: owner.name, person: p.name, id, text: row.t, linked, warnings }, null, null, true);
+    return result;
+  },
+});
+
+WRITE_TOOLS.push({
+  name: "delete_todo",
+  description: "ЗАПИС: изтрива ред от бележника (и свързания ред при другия човек, ако е възложена задача). САМО след бутон „Изтрий“ от Данко — преди това му покажи точния текст на реда с бутони „Изтрий“ / „Остави“. Вход: person (празно = Данко), id (от list_todos).",
+  inputSchema: { type: "object", required: ["id"], properties: { person: { type: "string", description: "Чий списък (празно = Данко)" }, id: { type: "string" } } },
+  run: async (a) => {
+    const logIn = { person: a.person, id: a.id };
+    const fail = async (r: any) => { await mcpAudit("delete_todo", logIn, r, null, null, false); return r; };
+    if (!String(a.id ?? "").trim()) return fail(errOut("bad_input", "Подай id на реда (от list_todos)."));
+    const people = await tdPeople();
+    const owner = people.find((p) => p.key === TD_OWNER)!;
+    const pk = await tdPick({ person: a.person, id: a.id }, people, false);
+    if (pk.err) return fail(pk.err);
+    const p = pk.p!, id = String(pk.row.id);
+    let res: any;
+    try {
+      res = await tdMutate(p.cfg, (items, ctx) => {
+        const it = items.find((i: any) => i && String(i.id) === id);
+        if (!it) return errOut("not_found", "Редът вече го няма в списъка.");
+        ctx.row = { ...it };
+        return items.filter((i: any) => !(i && String(i.id) === id));
+      });
+    } catch (e: any) { res = errOut("record_failed", String((e && e.message) || e)); }
+    if (res.error) return fail(res);
+    const row = res.ctx.row;
+    const warnings: string[] = [];
+    let linked: any = null;
+    const lc = tdLinkedCfg(row, p.cfg);
+    if (lc && people.some((x) => x.cfg === lc)) {
+      try {
+        const r2: any = await tdMutate(lc, (items, ctx) => {
+          const it = items.find((i: any) => i && i.link === row.link);
+          if (!it) { ctx.unchanged = true; return items; }
+          ctx.row = { ...it };
+          return items.filter((i: any) => i !== it);
+        });
+        if (r2.error) warnings.push("Свързаният ред не се изтри: " + r2.error.message);
+        else if (r2.ctx.row) linked = { person: (people.find((x) => x.cfg === lc) || { name: lc }).name, id: String(r2.ctx.row.id), text: String(r2.ctx.row.t || "") };
+      } catch (e: any) { warnings.push("Свързаният ред не се изтри: " + String((e && e.message) || e)); }
+    }
+    const result = { ok: true, person: p.name, deleted: { id, text: String(row.t || "") }, ...(linked ? { linked } : {}), warnings,
+      message: `Изтрито${p.key !== owner.key ? " при " + p.name : ""}: ${row.t}${linked ? ` (и при ${linked.person})` : ""}` };
+    await mcpAudit("delete_todo", logIn, { ok: true, by: owner.name, person: p.name, deletedRow: row, linked, warnings }, null, null, true);
+    return result;
+  },
+});
+export const _tdTest = { tdParseDue, tdFind, TD_PEOPLE_DEFAULT, tdDueLabel };
+
 export const _oaTest = { oaLetter, oaIsBg, oaNum };
 
 export const _coTest = { coTok, coScore, coNoShape, coWordEq };
 
-const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft", "create_order_draft", "confirm_order", "clone_product_draft", "confirm_product_clone", "order_confirmation_draft", "send_order_confirmation"]);
+const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft", "create_order_draft", "confirm_order", "clone_product_draft", "confirm_product_clone", "order_confirmation_draft", "send_order_confirmation", "add_todo", "complete_todo", "delete_todo"]);
 
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.10.0" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.11.0" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }
@@ -4705,7 +5086,7 @@ async function handleRpc(msg: any, access: Access): Promise<any | null> {
       serverInfo: SERVER_INFO,
       instructions: "Справки от ERP-то на Данко Системс (металообработка, Пловдив). Суми: EUR без ДДС, освен където е казано друго. Отговаряй на български."
         + (writeOn
-          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft. Клиентски заявки: find_client → match_order_lines → изясняваш с Данко неясните изделия и цени (с бутони) → create_order_draft → показваш клиент, адрес, редове, цени, сума, срок и предупрежденията с бутони „Създай заявката“ / „Поправи“ / „Откажи“ → confirm_order САМО след „Създай заявката“; при „Откажи“ — discard_draft с orderDraftId. След създадена заявка предложи потвърждение към клиента („получена и планирана“): order_confirmation_draft → показваш получателя, темата и целия текст с бутони „Изпрати потвърждението“ / „Не пращай“ → send_order_confirmation САМО след „Изпрати потвърждението“. Никога не пускай заявка в производство и не променяй съществуващи заявки. Ново изделие по образец („като X, но с други …“): product_tree на образеца → изясняваш с Данко кои вложени детайли са различни и суфикса на варианта → clone_product_draft → показваш новото дърво (нови/общи), имената, себестойността преди/след и кои чакат чертеж с бутони „Създай изделието“ / „Поправи“ / „Откажи“ → confirm_product_clone САМО след „Създай изделието“; при „Откажи“ — discard_draft с cloneDraftId. Старото изделие и рецептата му никога не се променят; чертежите на новите детайли ги качва офисът."
+          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft. Клиентски заявки: find_client → match_order_lines → изясняваш с Данко неясните изделия и цени (с бутони) → create_order_draft → показваш клиент, адрес, редове, цени, сума, срок и предупрежденията с бутони „Създай заявката“ / „Поправи“ / „Откажи“ → confirm_order САМО след „Създай заявката“; при „Откажи“ — discard_draft с orderDraftId. След създадена заявка предложи потвърждение към клиента („получена и планирана“): order_confirmation_draft → показваш получателя, темата и целия текст с бутони „Изпрати потвърждението“ / „Не пращай“ → send_order_confirmation САМО след „Изпрати потвърждението“. Никога не пускай заявка в производство и не променяй съществуващи заявки. Ново изделие по образец („като X, но с други …“): product_tree на образеца → изясняваш с Данко кои вложени детайли са различни и суфикса на варианта → clone_product_draft → показваш новото дърво (нови/общи), имената, себестойността преди/след и кои чакат чертеж с бутони „Създай изделието“ / „Поправи“ / „Откажи“ → confirm_product_clone САМО след „Създай изделието“; при „Откажи“ — discard_draft с cloneDraftId. Старото изделие и рецептата му никога не се променят; чертежите на новите детайли ги качва офисът. Задачи и напомняния (бележникът „Какво имам да правя“): add_todo записва веднага (без чернова) и показваш какво и при кого е записано; „какво имам да правя“ / „какво има Таня“ → list_todos; „готово е …“ → complete_todo; при неясен човек или ред — питаш с бутони; delete_todo само след бутон „Изтрий“."
           : " Само четене — никакъв запис."),
     });
   }

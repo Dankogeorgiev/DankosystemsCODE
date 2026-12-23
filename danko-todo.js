@@ -1,7 +1,15 @@
 /* Данко Системс — 📝 Личните To do списъци (под „Добре дошли" + плаващ бутон).
    ВСЕКИ офис профил (isAdmin) има СВОЙ списък и вижда САМО него.
    Хранилище: app_config id = "todo_<имейл>" (исторически: Данко → danko_todo,
-   Григор → todo_grigor). Формат: { items: [{id, t, done, at, from?, byCfg?, orig?, notified?}] }.
+   Григор → todo_grigor). Формат: { items: [{id, t, done, at, from?, byCfg?, orig?, notified?,
+   sent?, link?, toCfg?, due?}] }. link връзва задачата при човека с реда „→ Име: …“ при
+   възложителя (отметне ли я човекът, отмята се и при възложителя); due = ГГГГ-ММ-ДД
+   (идва от Claude в чата: „напомни ми в петък…“). В СЪЩИТЕ списъци пише и Claude
+   (MCP: add_todo / complete_todo / delete_todo) — форматът там е огледало на този файл.
+
+   ЗАПИСЪТ Е ПО ЕДИН РЕД (todoMutate): чете се пресният списък, променя се само
+   нужният ред и се записва условно (по updated_at); при разминаване — наново.
+   Така ред, добавен междувременно от чата или от колега, не се губи.
 
    ВЪЗЛАГАНЕ (само Данко, Григор и Миро): пишеш „Кажи на Юлия да оправи
    крепежите на ЕГТ" → в списъка на Юлия излиза „от Данко: Юлия, моля те
@@ -30,14 +38,37 @@ function todoMe() {
 function todoAllowed() { return !!todoMe(); }
 
 /* ---------- Облакът ---------- */
-async function todoFetch(cfgId) {
-  const { data } = await sb.from("app_config").select("data").eq("id", cfgId).maybeSingle();
-  return (data && data.data && data.data.items) || [];
-}
-async function todoStore(cfgId, items) {
-  const { error } = await sb.from("app_config")
-    .upsert({ id: cfgId, data: { items: items || [] }, updated_at: new Date().toISOString() });
+async function todoFetchRow(cfgId) {
+  const { data, error } = await sb.from("app_config").select("data,updated_at").eq("id", cfgId).maybeSingle();
   if (error) throw error;
+  return data || null;
+}
+async function todoFetch(cfgId) {
+  const row = await todoFetchRow(cfgId);
+  return (row && row.data && Array.isArray(row.data.items)) ? row.data.items : [];
+}
+/* Една промяна по списък: fn получава КОПИЕ на пресните редове и връща новите.
+   Записва условно — ако някой (колега, Claude в чата) е писал между прочита и
+   записа, чете наново и прилага промяната върху новото. Връща записаните редове. */
+async function todoMutate(cfgId, fn) {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const row = await todoFetchRow(cfgId);
+    const cur = (row && row.data && Array.isArray(row.data.items)) ? row.data.items : [];
+    const next = fn(cur.map(x => (x && typeof x === "object" ? { ...x } : x))) || cur;
+    const nowIso = new Date().toISOString();
+    if (!row) {
+      const { error } = await sb.from("app_config").insert({ id: cfgId, data: { items: next }, updated_at: nowIso });
+      if (!error) return next;
+      if (String(error.code) === "23505") continue;       // създаден междувременно → наново
+      throw error;
+    }
+    let q = sb.from("app_config").update({ data: { ...(row.data || {}), items: next }, updated_at: nowIso }).eq("id", cfgId);
+    q = row.updated_at ? q.eq("updated_at", row.updated_at) : q.is("updated_at", null);
+    const { data: wrote, error } = await q.select("id");
+    if (error) throw error;
+    if (wrote && wrote.length) return next;
+  }
+  throw new Error("списъкът се променя в момента и от другаде — опитай пак след малко");
 }
 async function todoLoad() {
   const me = todoMe();
@@ -46,20 +77,32 @@ async function todoLoad() {
   try { TODO_ITEMS = await todoFetch(me.cfg); } catch (e) { TODO_ITEMS = []; }
   return TODO_ITEMS;
 }
-async function todoSave() {
+/* Промяна по МОЯ списък; екранът взима пресните редове (вкл. добавените от чата). */
+async function todoMine(fn) {
   const me = todoMe();
-  if (!me) return;
-  try { await todoStore(me.cfg, TODO_ITEMS || []); }
-  catch (e) { alert("Грешка при запис на To do: " + (e.message || e)); }
+  if (!me) return false;
+  try { TODO_ITEMS = await todoMutate(me.cfg, fn); return true; }
+  catch (e) { alert("Грешка при запис на To do: " + (e.message || e)); return false; }
 }
 /* Пуска запис в чужд списък (възлагане / разписка „свършено"). */
 async function todoPushTo(cfgId, item) {
-  try {
-    const items = await todoFetch(cfgId);
-    items.unshift(item);
-    await todoStore(cfgId, items);
-    return true;
-  } catch (e) { alert("Не успях да пратя задачата: " + (e.message || e)); return false; }
+  try { await todoMutate(cfgId, items => [item, ...items]); return true; }
+  catch (e) { alert("Не успях да пратя задачата: " + (e.message || e)); return false; }
+}
+const todoIsCfg = c => typeof c === "string" && /^(danko_todo|todo_[a-z0-9_]{1,60})$/.test(c) && c !== "todo_people";
+function todoToday() {
+  try { return new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Sofia" }); }
+  catch (e) { return new Date().toISOString().slice(0, 10); }
+}
+const todoDueOk = d => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ""));
+/* Подредба: несвършените горе; сред тях първо просрочените и днешните (по срок), после най-новите. */
+function todoSorted(items) {
+  const today = todoToday();
+  const hot = i => (!i.done && todoDueOk(i.due) && i.due <= today) ? 0 : 1;
+  return (items || []).slice().sort((a, b) =>
+    ((a.done ? 1 : 0) - (b.done ? 1 : 0)) || (hot(a) - hot(b)) ||
+    (hot(a) === 0 ? String(a.due).localeCompare(String(b.due)) : 0) ||
+    String(b.at || "").localeCompare(String(a.at || "")));
 }
 
 /* ---------- „Кажи на Юлия да …" ---------- */
@@ -92,33 +135,51 @@ function todoRenderInto(box) {
     const s = String(iso || "").slice(0, 10).split("-");
     return s.length === 3 ? `${s[2]}.${s[1]}.${s[0].slice(2)}` : "";
   };
-  const items = (TODO_ITEMS || []).slice()
-    .sort((a, b) => (a.done - b.done) || String(b.at || "").localeCompare(String(a.at || "")));
+  const items = todoSorted(TODO_ITEMS);
+  const today = todoToday();
   box.innerHTML = items.map(i => {
     const remind = !i.done && /напомни\s*ми/i.test(i.t || "");
+    const due = todoDueOk(i.due) ? i.due : "";
+    const dueCls = !due || i.done ? "" : (due < today ? " late" : (due === today ? " today" : ""));
+    const dueTxt = due ? (dueCls === " today" ? "днес" : fmtD(due).slice(0, 5)) : "";
     return `
-    <div class="todo-row ${i.done ? "done" : ""}${remind ? " remind" : ""}${i.sent ? " sent" : ""}" data-id="${i.id}">
+    <div class="todo-row ${i.done ? "done" : ""}${remind ? " remind" : ""}${i.sent ? " sent" : ""}${dueCls ? " due" + dueCls.trim() : ""}" data-id="${esc(i.id)}">
       <input type="checkbox" class="todo-chk" ${i.done ? "checked" : ""} title="Свършено" />
       <span class="todo-text">${i.from ? `<b class="todo-from">от ${esc(i.from)}:</b> ` : ""}${remind ? "⏰ " : ""}${esc(i.t)}</span>
+      ${due ? `<span class="todo-due${dueCls}" title="${dueCls === " late" ? "Просрочено — срокът беше " : "Срок: "}${fmtD(due)}">📅 ${dueTxt}</span>` : ""}
       <span class="todo-date" title="Записана на">${fmtD(i.at)}</span>
       <button class="todo-del" title="Изтрий">×</button>
     </div>`;
   }).join("") || `<p class="todo-empty">Списъкът е празен — запиши си първата задача.</p>`;
   box.querySelectorAll(".todo-chk").forEach(cb => cb.addEventListener("change", async () => {
-    const it = (TODO_ITEMS || []).find(x => String(x.id) === cb.closest(".todo-row").dataset.id);
-    if (!it) return;
-    it.done = cb.checked ? 1 : 0;
-    // Разписка към възложителя: „✔ Юлия свърши: …" (само първия път).
-    if (it.done && it.byCfg && !it.notified && me && it.byCfg !== me.cfg) {
-      it.notified = 1;
-      todoPushTo(it.byCfg, { id: String(Date.now()), t: `✔ ${me.name} свърши: ${it.orig || it.t}`, done: 0, at: new Date().toISOString() });
+    const id = cb.closest(".todo-row").dataset.id;
+    const done = cb.checked ? 1 : 0;
+    let it = null, receipt = false;
+    const ok = await todoMine(items => {
+      const x = items.find(r => r && String(r.id) === id);
+      if (!x) return items;
+      x.done = done;
+      // Разписка към възложителя: „✔ Юлия свърши: …" (само първия път).
+      receipt = !!(done && x.byCfg && !x.notified && me && x.byCfg !== me.cfg);
+      if (receipt) x.notified = 1;
+      it = { ...x };
+      return items;
+    });
+    if (ok && it && it.byCfg && me && it.byCfg !== me.cfg && todoIsCfg(it.byCfg) && (receipt || it.link)) {
+      // При възложителя: редът „→ Име: …" (по link) следва отметката; при първото „свършено" — и разписка.
+      try {
+        await todoMutate(it.byCfg, items => {
+          if (it.link) { const l = items.find(r => r && r.link === it.link && r.sent); if (l) l.done = done; }
+          return receipt ? [{ id: String(Date.now()), t: `✔ ${me.name} свърши: ${it.orig || it.t}`, done: 0, at: new Date().toISOString() }, ...items] : items;
+        });
+      } catch (e) { /* разписката не спира работата */ }
     }
-    await todoSave(); todoRender();
+    todoRender();
   }));
   box.querySelectorAll(".todo-del").forEach(b => b.addEventListener("click", async () => {
     const id = b.closest(".todo-row").dataset.id;
-    TODO_ITEMS = (TODO_ITEMS || []).filter(x => String(x.id) !== id);
-    await todoSave(); todoRender();
+    await todoMine(items => items.filter(x => !(x && String(x.id) === id)));
+    todoRender();
   }));
 }
 function todoRender() {
@@ -141,25 +202,23 @@ async function todoAdd(inputId) {
   // Възлагане: „Кажи на Юлия да …" → отива в НЕЙНИЯ списък.
   const asg = todoParseAssign(t);
   if (asg) {
+    const link = "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     const ok = await todoPushTo(asg.target.cfg, {
       id: String(Date.now()), t: asg.text, orig: asg.orig, done: 0,
-      at: new Date().toISOString(), from: me.name, byCfg: me.cfg,
+      at: new Date().toISOString(), from: me.name, byCfg: me.cfg, link,
     });
     if (ok) {
-      // Копие и при изпращача: „→ Юлия: …" — да се вижда какво е възложено.
-      TODO_ITEMS = TODO_ITEMS || [];
-      TODO_ITEMS.unshift({ id: "s" + Date.now(), t: `→ ${asg.target.name}: ${asg.orig}`, done: 0, at: new Date().toISOString(), sent: 1 });
-      await todoSave(); todoRender();
+      // Копие и при изпращача: „→ Юлия: …" — да се вижда какво е възложено (link го връзва със задачата).
+      await todoMine(items => [{ id: "s" + Date.now(), t: `→ ${asg.target.name}: ${asg.orig}`, done: 0, at: new Date().toISOString(), sent: 1, link, toCfg: asg.target.cfg }, ...items]);
+      todoRender();
       inp.value = "";
       inp.placeholder = `✓ изпратено в To do на ${asg.target.name}`;
       setTimeout(() => { inp.placeholder = todoPlaceholder(); }, 2500);
     }
     return;
   }
-  TODO_ITEMS = TODO_ITEMS || [];
-  TODO_ITEMS.unshift({ id: String(Date.now()), t, done: 0, at: new Date().toISOString() });
-  inp.value = "";
-  await todoSave(); todoRender();
+  if (await todoMine(items => [{ id: String(Date.now()), t, done: 0, at: new Date().toISOString() }, ...items])) inp.value = "";
+  todoRender();
   inp.focus();
 }
 function todoPlaceholder() {
@@ -225,8 +284,7 @@ function todoPrint() {
     const s = String(iso || "").slice(0, 10).split("-");
     return s.length === 3 ? `${s[2]}.${s[1]}.${s[0]}` : "";
   };
-  const items = (TODO_ITEMS || []).slice()
-    .sort((a, b) => (a.done - b.done) || String(b.at || "").localeCompare(String(a.at || "")));
+  const items = todoSorted(TODO_ITEMS);
   const w = window.open("", "_blank");
   if (!w) { alert("Браузърът блокира прозореца — разреши popups."); return; }
   const today = new Date().toLocaleDateString("bg-BG");
@@ -245,7 +303,7 @@ function todoPrint() {
   </style></head><body>
     <h1>📝 To do — ${esc(me.name)}</h1>
     <div class="sub">${today}${items.length ? ` · ${items.filter(i => !i.done).length} за правене` : ""}</div>
-    ${items.map(i => `<div class="row${i.done ? " done" : ""}"><div class="bx"></div><div class="tx">${i.from ? `<span class="from">от ${esc(i.from)}:</span> ` : ""}${esc(i.t)}</div><div class="dt">${fmtD(i.at)}</div></div>`).join("") || `<p style="font-size:16pt">Списъкът е празен.</p>`}
+    ${items.map(i => `<div class="row${i.done ? " done" : ""}"><div class="bx"></div><div class="tx">${i.from ? `<span class="from">от ${esc(i.from)}:</span> ` : ""}${esc(i.t)}${todoDueOk(i.due) ? ` <b>(срок ${fmtD(i.due)})</b>` : ""}</div><div class="dt">${fmtD(i.at)}</div></div>`).join("") || `<p style="font-size:16pt">Списъкът е празен.</p>`}
     <button class="noprint" onclick="window.print()">🖨 Печат</button>
   </body></html>`);
   w.document.close();

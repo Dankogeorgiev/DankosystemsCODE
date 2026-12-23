@@ -1851,6 +1851,14 @@ body.samples-hidden .btn-todo-fab { left: 18px; }
 
 /* To do: пратените към другите („→ Юлия: …") — в синьо */
 .todo-row.sent .todo-text { color: #1d4ed8; }
+/* Срок на напомняне (идва от чата: „напомни ми в петък…“): днешните и просрочените са най-горе. */
+.todo-due { flex: 0 0 auto; font-size: 12px; line-height: 1.5; padding: 0 7px; border-radius: 10px; background: #e0e7ff; color: #3730a3; white-space: nowrap; margin-top: 1px; }
+.todo-due.today { background: #fef3c7; color: #92400e; font-weight: 700; }
+.todo-due.late { background: #fee2e2; color: #b91c1c; font-weight: 700; }
+.todo-row.duelate .todo-text { color: #b91c1c; }
+.todo-row.done .todo-due { opacity: .55; }
+/* Тесен екран: полето се свива, за да не избутва ↻ и 🖨 извън екрана. */
+.todo-addrow input { min-width: 0; }
 
 /* (махнато 26.09: Отчет Времена вече е раздел в ЕРП, не отваря Цехове отгоре;
    вдигнат z-index на tasks-modal слагаше Съобщенията ПОД Цеховете) */
