@@ -617,9 +617,13 @@ function erpFlowSteps(s, opts) {
   const noNetTop = !!(opts && opts.noNetTop);
   const nodes = [];      // { key, product, code, ops:[{operation,workshop,qty}], isTop }
   const nodeGate = {};   // node.key -> [seriesKey на директните части] — първата операция ги чака
-  // walk връща { hasOps, make, outKeys }: outKeys = ключовете, чието завършване
-  // означава „този подрод е готов за родителя" (за ЙЕРАРХИЧНО гейтване — всеки
-  // възел чака своите директни части, не само финалът).
+  // walk връща { hasOps, make, outKeys, covered }: outKeys = ключовете, чието
+  // завършване означава „този подрод е готов за родителя" (за ЙЕРАРХИЧНО гейтване
+  // — всеки възел чака своите директни части, не само финалът).
+  // covered = „прозрачен" възел (комплект/група без собствени операции), който
+  // ИМА вложени детайли и нито един от тях не липсва — всеки е или с операции,
+  // или изцяло от склада, или сам е покрит комплект. Такъв възел НЕ е липсващ
+  // детайл: частите му са налични и сглобяването на родителя може да тръгне.
   (function walk(pid, mult, anc, depth) {
     // Нетна потребност: колко от този детайл има на склад -> толкова не се прави.
     // Върхът (depth 0) НЕ се нетва само при „производство ЗА склад" (noNetTop).
@@ -641,6 +645,7 @@ function erpFlowSteps(s, opts) {
     const key = (p.code || p.name || String(pid));
     const ops = [];
     let childHasOps = false;
+    let childCount = 0, childMissing = false;   // за „покрит комплект" (covered)
     const childOutKeys = [];   // изходите на директните деца (родителят ги чака)
     const nodeMats = {};       // material_id -> бройка за 1 бр. от този детайл (per)
     (ERP.linesByProduct[pid] || []).forEach(l => {
@@ -667,12 +672,16 @@ function erpFlowSteps(s, opts) {
       } else if (l.child_product_id && !anc.has(l.child_product_id)) {
         const need = make * (Number(l.quantity) || 1);
         const res = walk(l.child_product_id, need, new Set([...anc, l.child_product_id]), depth + 1);
+        childCount++;
         if (res.hasOps) childHasOps = true;
-        else if (res.make > 0) {
+        else if (res.make > 0 && !res.covered) {
           // Дете-детайл без нито една операция в целия си подрод и не е на склад:
           // не може да се произведе (липсва рецепта) — записваме го като липсващ.
+          // НЕ важи за покрит комплект (res.covered): той няма свои операции, но
+          // всичките му части са налични — нищо не липсва.
           const cp = ERP.prodById[l.child_product_id] || {};
           missing.push({ code: cp.code || "", name: cp.name || "", qty: res.make });
+          childMissing = true;
         }
         // outKeys носят и НУЖНОТО количество за ТОЗИ възел (не сумата на серията),
         // за да не чака заваряването споделен детайл да се произведе за други изделия.
@@ -704,7 +713,9 @@ function erpFlowSteps(s, opts) {
       return { hasOps: true, make, outKeys: [{ key: key + "¦" + ops[ops.length - 1].operation + sfx, need: make, stock: usedStock }] };
     }
     // Възел без свои операции: изходите му са изходите на децата (pass-through).
-    return { hasOps: childHasOps, make, outKeys: childOutKeys };
+    // covered: има вложени детайли и никой не липсва. Продукт без нито един
+    // вложен детайл (без рецепта) си остава липсващ.
+    return { hasOps: childHasOps, make, outKeys: childOutKeys, covered: childCount > 0 && !childMissing };
   })(s.erpProductId, qty, new Set([s.erpProductId]), 0);
 
   // Ако има липсващи детайли (без рецепта и не на склад) — НЕ пускаме финалното
