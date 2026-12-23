@@ -5318,6 +5318,670 @@ WRITE_TOOLS.push({
   },
 });
 
+/* ============ ПУСКАНЕ НА ЗАЯВКА В ПРОИЗВОДСТВО ============
+   Огледало на бутона „🏭 Пусни в производство“ (erpCOProduce → erpFlowApply,
+   erp-customer-orders.js / erp-orders.js). Сметката е пренесена ЕДНО КЪМ ЕДНО:
+   rlFlowSteps = erpFlowSteps, маршрутите = erp-operations.js, нетването срещу
+   склада и резервациите (flow_netting) = стъпки 0–1 на erpFlowApply. Тестът
+   test-mcp-rl.ts пуска ИСТИНСКИЯ код на бутона и този тук върху едни и същи
+   данни и сравнява задачите поле по поле — промяна в едното място иска
+   промяна и в другото.
+   ОТТУК СЕ ПУСКА САМО ЗА ПЪРВИ ПЪТ: заявка „нова“, без production и без
+   заварени задачи. Пре-пускане, изтегляне и ръчен избор на бройки от склада
+   остават в Системата. Материали и склад не се изписват при пускане — както
+   и при бутона (излизат при рязане / сглобяване). */
+const RL_ROUTING_SEED: { kw: string[]; primary: string; alt?: string[] }[] = [
+  { kw: ["лазер"], primary: "Лазери" },
+  { kw: ["боядис"], primary: "Бояджийно" },
+  { kw: ["завар"], primary: "Заваръчно" },
+  { kw: ["фрезов", "фрезенк"], primary: "CNC цех" },
+  { kw: ["огъв"], primary: "Абкант" },
+  { kw: ["занитв"], primary: "Занитване" },
+  { kw: ["малък бял", "италия", "45 градус", "потащящ", "зачистване от боя"], primary: "ЦЕХ РОГОШ" },
+  { kw: ["лентоотрез", "лентоорез", "разкрой тръб"], primary: "РАЗКРОЙ ТРЪБИ" },
+  { kw: ["зачистван"], primary: "Заготовки" },
+  { kw: ["поцинк", "галван", "гълван"], primary: "Външна услуга" },
+  { kw: ["монтаж"], primary: "Сглобяване" },
+  { kw: ["опакова"], primary: "Опаковане/Експедиция" },
+  { kw: ["пробиване бормашина"], primary: "Преси", alt: ["Абкант"] },
+  { kw: ["щанц"], primary: "Лазери", alt: ["Преси"] },
+  { kw: ["резбов", "набиване", "оребр", "пробиван", "сечене", "гилотина", "преса"], primary: "Преси" },
+];
+function rlToNum(v: any): number {   // = erpToNum
+  if (v === null || v === undefined || v === "") return 0;
+  if (typeof v === "number") return v;
+  const s = String(v).replace(/\s+/g, "").replace(",", ".").replace(/[^\d.\-]/g, "");
+  const n = parseFloat(s);
+  return isNaN(n) ? 0 : n;
+}
+function rlSeedRoute(name: string): { primary: string; alt: string[] } {
+  const s = (name || "").toLowerCase();
+  if (s.includes("огъв") && /прес|хидравли|ексцентр|щанц/.test(s)) return { primary: "Преси", alt: ["Абкант"] };
+  for (const r of RL_ROUTING_SEED) if (r.kw.some((k) => s.includes(k))) return { primary: r.primary, alt: (r.alt || []).slice() };
+  return { primary: "", alt: [] };
+}
+function rlHardRoute(name: any): string {
+  const s = String(name || "");
+  if (/лент[а-я]*рез/i.test(s)) return "РАЗКРОЙ ТРЪБИ";
+  if (/завар/i.test(s) && /точков/i.test(s)) return "Заготовки";
+  return "";
+}
+type RlErp = { prodById: Record<string, any>; linesByProduct: Record<string, any[]>; opById: Record<string, any>; matById: Record<string, any>; opRoutingSaved: Record<string, any>; detailRouting: Record<string, any> };
+function rlEffectiveRoute(E: RlErp, op: any): { primary: string; alt: string[] } {
+  const hw = rlHardRoute(op && op.name);
+  if (hw) return { primary: hw, alt: [] };
+  const saved = E.opRoutingSaved[op.code];
+  if (saved && saved.primary !== undefined) return { primary: saved.primary || "", alt: (saved.alt || []).slice() };
+  const seed = rlSeedRoute(op.name);
+  if (seed.primary) return seed;
+  return { primary: op.workshop || "", alt: [] };
+}
+const rlDetailRouteKey = (code: any, product: any, operation: any) => String(code || product || "") + "¦" + String(operation || "");
+const rlIsAssemblyOp = (name: any) => /заваряв|занитв|нитов|сглоб|монтаж|залеп|скрепя|болтов|асембл/.test(String(name || "").toLowerCase());
+function rlDirectStockComponents(E: RlErp, pid: any, anc?: Set<any>): { pid: any; per: number }[] {
+  anc = anc || new Set([pid]);
+  const out: { pid: any; per: number }[] = [];
+  (E.linesByProduct[pid] || []).forEach((l: any) => {
+    if (!l.child_product_id || anc!.has(l.child_product_id)) return;
+    const per = Number(l.quantity) || 1;
+    const childHasOp = (E.linesByProduct[l.child_product_id] || []).some((x: any) => x.operation_id);
+    if (childHasOp) out.push({ pid: l.child_product_id, per });
+    else rlDirectStockComponents(E, l.child_product_id, new Set([...anc!, l.child_product_id])).forEach((g) => out.push({ pid: g.pid, per: (Number(g.per) || 0) * per }));
+  });
+  return out;
+}
+// = erpFlowSteps (erp-orders.js) — ред по ред.
+function rlFlowSteps(E: RlErp, s: { erpProductId: any; erpQty: any }, opts: any): { steps: any[]; external: any[]; missing: any[]; materials: Record<string, number> } {
+  const qty = rlToNum(s.erpQty) || 1;
+  const steps: any[] = [], external: any[] = [], missing: any[] = [], materials: Record<string, number> = {};
+  const stock = (opts && opts.stock) || null;
+  const consumed = (opts && opts.consumed) || null;
+  const sfx = (opts && opts.keySuffix) || "";
+  const toStockTop = !!(opts && opts.toStockTop);
+  const noNetTop = !!(opts && opts.noNetTop);
+  const nodes: any[] = [];
+  const nodeGate: Record<string, any[]> = {};
+  const walk = (pid: any, mult: number, anc: Set<any>, depth: number): { hasOps: boolean; make: number; outKeys: any[] } => {
+    let make = mult;
+    let usedStock = 0;
+    if (stock && !(depth === 0 && noNetTop)) {
+      const have = Math.max(0, Number(stock[pid]) || 0);
+      const use = Math.min(have, mult);
+      if (use > 0) {
+        stock[pid] = have - use;
+        if (consumed) consumed[pid] = (consumed[pid] || 0) + use;
+        make = mult - use;
+        usedStock = use;
+      }
+    }
+    if (make <= 0) return { hasOps: false, make: 0, outKeys: [] };
+    const p = E.prodById[pid] || {};
+    const key = (p.code || p.name || String(pid));
+    const ops: any[] = [];
+    let childHasOps = false;
+    const childOutKeys: any[] = [];
+    const nodeMats: Record<string, number> = {};
+    (E.linesByProduct[pid] || []).forEach((l: any) => {
+      if (l.operation_id) {
+        const op = E.opById[l.operation_id] || {};
+        let ws = (rlEffectiveRoute(E, op).primary) || "";
+        let dovr = (E.detailRouting || {})[rlDetailRouteKey(p.code, p.name, op.name)];
+        if (dovr && rlHardRoute(op.name)) dovr = "";
+        if (dovr) ws = dovr;
+        const perUnit = Number(l.quantity) || 1;
+        if (!ws || ws === "Външна услуга") { external.push({ op: op.name || "", product: p.name || "" }); return; }
+        ops.push({ operation: op.name || "", workshop: ws, qty: make, opsPerUnit: perUnit });
+      } else if (l.material_id) {
+        const mid = (opts && opts.matSubs && opts.matSubs[l.material_id]) ? Number(opts.matSubs[l.material_id]) : l.material_id;
+        const per = Number(l.quantity) || 1;
+        materials[mid] = (materials[mid] || 0) + make * per;
+        nodeMats[mid] = (nodeMats[mid] || 0) + per;
+      } else if (l.child_product_id && !anc.has(l.child_product_id)) {
+        const need = make * (Number(l.quantity) || 1);
+        const res = walk(l.child_product_id, need, new Set([...anc, l.child_product_id]), depth + 1);
+        if (res.hasOps) childHasOps = true;
+        else if (res.make > 0) {
+          const cp = E.prodById[l.child_product_id] || {};
+          missing.push({ code: cp.code || "", name: cp.name || "", qty: res.make });
+        }
+        (res.outKeys || []).forEach((o) => childOutKeys.push(o));
+      }
+    });
+    if (ops.length) {
+      const mats = Object.keys(nodeMats).map((mid) => ({ mid: Number(mid), per: nodeMats[mid] }));
+      nodes.push({ pid, key, product: p.name || "", code: p.code || "", ops, isTop: depth === 0, mats, make });
+      if (childOutKeys.length) {
+        const byKey: Record<string, number> = {}, byStock: Record<string, number> = {};
+        childOutKeys.forEach((o) => {
+          byKey[o.key] = (byKey[o.key] || 0) + (Number(o.need) || 0);
+          byStock[o.key] = (byStock[o.key] || 0) + (Number(o.stock) || 0);
+        });
+        nodeGate[key] = Object.keys(byKey).map((k) => {
+          const need = byKey[k], stk = byStock[k] || 0;
+          return { key: k, need, stock: stk, per: make > 0 ? (need + stk) / make : (need + stk) };
+        });
+      }
+      return { hasOps: true, make, outKeys: [{ key: key + "¦" + ops[ops.length - 1].operation + sfx, need: make, stock: usedStock }] };
+    }
+    return { hasOps: childHasOps, make, outKeys: childOutKeys };
+  };
+  walk(s.erpProductId, qty, new Set([s.erpProductId]), 0);
+  const blockFinal = missing.length > 0;
+  nodes.forEach((n) => {
+    if (n.isTop && blockFinal) return;
+    const lastIdx = n.ops.length - 1;
+    const gate = nodeGate[n.key];
+    let gateIdx = -1;
+    if (gate && gate.length) {
+      gateIdx = n.ops.findIndex((o: any) => rlIsAssemblyOp(o.operation));
+      if (gateIdx < 0) gateIdx = lastIdx;
+    }
+    const stockComps = rlDirectStockComponents(E, n.pid);
+    let consumeIdx = -1;
+    if (stockComps.length) {
+      consumeIdx = n.ops.findIndex((o: any) => rlIsAssemblyOp(o.operation));
+      if (consumeIdx < 0) consumeIdx = lastIdx;
+    }
+    n.ops.forEach((op: any, i: number) => {
+      steps.push({
+        product: n.product, code: n.code, operation: op.operation, workshop: op.workshop, qty: op.qty,
+        opsPerUnit: op.opsPerUnit || 1,
+        seriesKey: n.key + "¦" + op.operation + sfx,
+        prevKey: i > 0 ? (n.key + "¦" + n.ops[i - 1].operation + sfx) : null,
+        gate: (i === gateIdx && gate && gate.length) ? gate.slice() : null,
+        consumes: (i === consumeIdx && stockComps.length) ? stockComps.slice() : null,
+        materials: (i === 0 && n.mats && n.mats.length) ? n.mats.slice() : null,
+        step: i, role: n.isTop ? "final" : "part", make: n.make,
+        pid: n.pid, last: i === lastIdx, toStock: n.isTop && toStockTop,
+      });
+    });
+  });
+  return { steps, external, missing, materials };
+}
+function rlOrderRemainFactor(d: any): number {   // = erpOrderRemainFactor
+  const lines = (d && d.lines) || [];
+  let tot = 0, del = 0;
+  lines.forEach((l: any) => { const q = rlToNum(l.qty) || 0; tot += q; del += Math.min(q, Number(l.delivered) || 0); });
+  if (!(tot > 0)) return 1;
+  return Math.max(0, Math.min(1, 1 - del / tot));
+}
+const RL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Рецептите на изделията от заявката — само тяхното поддърво (не целият каталог).
+async function rlLoadErp(rootPids: any[], matSubs: any): Promise<RlErp> {
+  const linesByProduct: Record<string, any[]> = {};
+  const seen = new Set<number>();
+  let wave = [...new Set(rootPids.map((x) => Number(x)).filter((x) => x > 0))];
+  const allLines: any[] = [];
+  for (let depth = 0; wave.length && depth < 40; depth++) {
+    wave.forEach((x) => seen.add(x));
+    const got: any[] = [];
+    for (let i = 0; i < wave.length; i += 120) got.push(...await dbFetch(`recipe_lines?select=id,product_id,position,quantity,unit,material_id,child_product_id,operation_id&product_id=${pcIn(wave.slice(i, i + 120))}`));
+    allLines.push(...got);
+    wave = [...new Set(got.map((l) => Number(l.child_product_id)).filter((x) => x > 0 && !seen.has(x)))];
+  }
+  if (allLines.length >= 20000) throw new Error("Рецептата е твърде голяма за пускане оттук — пусни заявката от Системата.");
+  allLines.sort((a, b) => Number(a.id) - Number(b.id));
+  allLines.forEach((l) => { (linesByProduct[l.product_id] = linesByProduct[l.product_id] || []).push(l); });
+  Object.values(linesByProduct).forEach((arr) => arr.sort((a, b) => (a.position || 0) - (b.position || 0)));
+  const pids = [...seen];
+  const prodById: Record<string, any> = {};
+  for (let i = 0; i < pids.length; i += 150) (await dbFetch(`products?select=id,code,name,drawings&id=${pcIn(pids.slice(i, i + 150))}`)).forEach((p: any) => { prodById[p.id] = p; });
+  const opById: Record<string, any> = {};
+  (await dbFetch("operations?select=id,code,name,workshop")).forEach((o: any) => { opById[o.id] = o; });
+  const mids = new Set<number>();
+  allLines.forEach((l) => { if (l.material_id) mids.add(Number(l.material_id)); });
+  Object.values(matSubs || {}).forEach((v: any) => { if (Number(v) > 0) mids.add(Number(v)); });
+  const matById: Record<string, any> = {};
+  const midArr = [...mids];
+  for (let i = 0; i < midArr.length; i += 150) {
+    const part = midArr.slice(i, i + 150);
+    const [ms, st] = await Promise.all([dbFetch(`materials?select=id,code,name,unit&id=${pcIn(part)}`), dbFetch(`v_material_stock?select=id,stock&id=${pcIn(part)}`)]);
+    const sb: Record<string, number> = {};
+    st.forEach((r: any) => { sb[r.id] = Number(r.stock) || 0; });
+    ms.forEach((m: any) => { matById[m.id] = { ...m, stock: sb[m.id] || 0 }; });
+  }
+  const [r1, r2x] = await Promise.all([cfg("erp_op_routing"), cfg("erp_detail_routing")]);
+  return { prodById, linesByProduct, opById, matById, opRoutingSaved: (r1 && r1.byCode) || {}, detailRouting: (r2x && r2x.byKey) || {} };
+}
+const rlWorkDaysBetween = (from: string, to: string) => {   // работни дни (пн–пт) от утре до срока включително
+  let n = 0;
+  for (let d = addDays(from, 1); d <= to && n < 400; d = addDays(d, 1)) { const wd = new Date(d + "T12:00:00Z").getUTCDay(); if (wd !== 0 && wd !== 6) n++; }
+  return n;
+};
+const rlOrderHead = (row: any) => {
+  const o = row.data || {};
+  return { orderId: row.id, orderNo: String(o.ourNo || ""), client: o.clientName || "", clientNo: o.clientNo || null, date: o.date || null, deadline: o.deadline || null,
+    status: o.status || "нова", totalEur: r2(toEur(lineNet(o.lines || []), o.currency || "EUR")),
+    lines: (o.lines || []).map((l: any) => ({ code: l.code || "", name: l.name || "", qty: rlToNum(l.qty) || 0 })) };
+};
+/* Целият план без нито един запис. mode: "use" = ползвай свободното от склада
+   (бутонът „Ползвай избраните“ с предложените бройки), "none" = произведи
+   всичко наново (складът не се пипа). */
+async function rlPlan(row: any, mode: string): Promise<any> {
+  const o = row.data || {};
+  const sid = String(row.id);
+  const head = rlOrderHead(row);
+  const blocks: string[] = [], warnings: string[] = [];
+  const st = o.status || "нова";
+  if (st !== "нова") blocks.push(`Заявка № ${head.orderNo} е със статус „${st}“ — оттук се пускат само нови заявки.`);
+  if (o.production && (o.production.at || o.production.count != null)) blocks.push(`Заявка № ${head.orderNo} вече е пускана в производство${o.production.at ? " на " + fmtDMY(String(o.production.at).slice(0, 10)) : ""} — втори път не се пуска оттук.`);
+  if (o.releaseClaim && Date.now() - Date.parse(o.releaseClaim.at || "") < 3 * 60000) blocks.push("Заявката се пуска в момента от друго място — изчакай малко.");
+  if (blocks.length) return { head, blocks, warnings };
+  const allLines: any[] = Array.isArray(o.lines) ? o.lines : [];
+  const lines = allLines.filter((l) => l && l.productId).map((l) => ({ productId: l.productId, qty: rlToNum(l.qty) || 1 }));
+  // Ред с код на изделие, но без връзка към него: бутонът в Системата го връзва при запис — тук не гадаем.
+  const loose = allLines.filter((l) => l && !l.productId && String(l.code || "").trim());
+  if (loose.length) {
+    const codes = [...new Set(loose.map((l) => String(l.code).trim()))];
+    const hit = await dbFetch(`products?select=id,code&code=in.(${codes.map((c) => `"${c.replace(/"/g, "")}"`).map(encodeURIComponent).join(",")})`).catch(() => []);
+    const known = new Set(hit.map((p: any) => String(p.code).trim().toLowerCase()));
+    const bad = loose.filter((l) => known.has(String(l.code).trim().toLowerCase()));
+    if (bad.length) blocks.push(`Ред „${bad.map((l) => `${l.code} ${l.name || ""}`.trim()).join("“, „")}“ не е вързан с изделието от каталога — отвори заявката в Системата и я запази (тя го връзва сама), после я пусни.`);
+    const rest = loose.filter((l) => !known.has(String(l.code).trim().toLowerCase()));
+    if (rest.length) warnings.push(`Редове без изделие в каталога не се произвеждат (стока за препродажба): ${rest.map((l) => `${l.code} ${l.name || ""}`.trim()).join("; ")}.`);
+  }
+  if (!lines.length) blocks.push("Заявката няма редове с изделия за производство.");
+  if (blocks.length) return { head, blocks, warnings };
+  // Заварени следи от предишно пускане → само от Системата (там пре-пускането пази отчетеното).
+  const likeKey = encodeURIComponent("*зая:" + sid + "*");
+  const [oldSeries, oldPlain, oldPm, oldSm] = await Promise.all([
+    dbFetchRange(`tasks?select=id&data->source->>seriesKey=like.${likeKey}`, 0, 1),
+    dbFetchRange(`tasks?select=id&data->source->>sampleId=eq.${encodeURIComponent(sid)}`, 0, 1),
+    dbFetchRange(`product_movements?select=id&ref=eq.${encodeURIComponent("order:" + sid)}`, 0, 1),
+    dbFetchRange(`stock_movements?select=id&ref=eq.${encodeURIComponent("order:" + sid)}`, 0, 1),
+  ]);
+  if (oldSeries.length || oldPlain.length || oldPm.length || oldSm.length) {
+    blocks.push(`По заявка № ${head.orderNo} вече има задачи или движения от предишно пускане — пусни я от Системата (ЕРП → Заявки → заявката → „Пусни в производство“), там вече отчетеното се запазва.`);
+    return { head, blocks, warnings };
+  }
+  const matSubs = (o.matSubs && typeof o.matSubs === "object" && Object.keys(o.matSubs).length) ? o.matSubs : null;
+  const E = await rlLoadErp(lines.map((l) => l.productId), matSubs);
+  const lineName = (pid: any) => { const p = E.prodById[pid] || {}; const l = allLines.find((x) => String(x.productId) === String(pid)) || {}; return `${p.code || l.code || ""} ${p.name || l.name || "изделие " + pid}`.trim(); };
+  // А) Брутна проверка (без склад) — както бутонът преди потвърждението.
+  let totalSteps = 0;
+  let grossExternal: any[] = [];
+  const noRecipe: string[] = [], noTasks: string[] = [];
+  const grossMiss: Record<string, any> = {};
+  lines.forEach((l) => {
+    if (!E.prodById[l.productId]) { noRecipe.push(`изделие ${l.productId} (няма го в каталога)`); return; }
+    const r = rlFlowSteps(E, { erpProductId: l.productId, erpQty: l.qty }, { matSubs });
+    totalSteps += r.steps.length; grossExternal = grossExternal.concat(r.external);
+    (r.missing || []).forEach((m: any) => { const k = m.code || m.name; const c = grossMiss[k] || (grossMiss[k] = { code: m.code, name: m.name, qty: 0 }); c.qty += Number(m.qty) || 0; });
+    if (!(E.linesByProduct[l.productId] || []).length) noRecipe.push(lineName(l.productId));
+    else if (!r.steps.length && !r.missing.length) noTasks.push(lineName(l.productId));
+  });
+  if (noRecipe.length) blocks.push(`Без рецепта: ${[...new Set(noRecipe)].join("; ")} — първо се прави рецептата в Системата (ЕРП → Продукти).`);
+  const gm = Object.values(grossMiss);
+  if (!totalSteps && !noRecipe.length) blocks.push(gm.length
+    ? `Детайли без рецепта и без наличност: ${gm.map((m: any) => `${m.code ? m.code + " " : ""}${m.name} (${m.qty} бр.)`).join("; ")} — няма какво да се пусне. Направи им рецепта с операции или ги заприходи в Склад детайли.`
+    : "Няма операции за пускане — изделията нямат рецепта с операции в наш цех.");
+  if (blocks.length) return { head, blocks, warnings };
+  if (noTasks.length) warnings.push(`За ${[...new Set(noTasks)].join("; ")} няма да се създадат задачи — рецептата е само с материали или външни операции.`);
+  // Б) Нетване срещу Склад детайли — стъпки 0–0д на erpFlowApply.
+  const noNet = mode === "none";
+  const avail: Record<string, number> = {};
+  const stockOn = !noNet;
+  const expectedWip: Record<string, number> = {};
+  let flowNet: Record<string, any> = {};
+  let useStock: Record<string, number> | null = null;
+  const pidsAll = Object.keys(E.prodById).map(Number);
+  if (stockOn) {
+    const stockRows: any[] = [];
+    for (let i = 0; i < pidsAll.length; i += 150) stockRows.push(...await dbFetch(`v_product_stock?select=id,stock&id=${pcIn(pidsAll.slice(i, i + 150))}`));
+    stockRows.forEach((r) => { avail[r.id] = Number(r.stock) || 0; });
+    Object.keys(avail).forEach((k) => { if (avail[k] < 0) avail[k] = 0; });
+    // 0б) очакваното от „Производство за склад“
+    const wipRows = await dbFetch("tasks?select=id,closed:data->closed,qty:data->qty,source:data->source&data->source->>stock=eq.true");
+    wipRows.forEach((r: any) => {
+      const src = r.source || {};
+      if (r.closed) return;
+      if (src.kind !== "series" || !src.flow || !src.last || !src.pid) return;
+      if (String(src.seriesKey || "").includes("¦арх:")) return;
+      const rem = Math.max(0, (Number(r.qty) || 0) - (Number(src.stocked) || 0));
+      if (rem > 0) expectedWip[src.pid] = (Number(expectedWip[src.pid]) || 0) + rem;
+    });
+    Object.keys(expectedWip).forEach((pid) => { avail[pid] = (Number(avail[pid]) || 0) + expectedWip[pid]; });
+    // 0в) резервациите на другите заявки
+    const fn0 = await cfg("flow_netting");
+    const rawByOrder: Record<string, any> = JSON.parse(JSON.stringify((fn0 && fn0.byOrder) || {}));
+    flowNet = JSON.parse(JSON.stringify(rawByOrder));
+    const oids = Object.keys(flowNet).filter((k) => String(k) !== sid);
+    if (oids.length) {
+      const valid = oids.filter((k) => RL_UUID.test(k));
+      const cos: any[] = [];
+      for (let i = 0; i < valid.length; i += 60) cos.push(...await dbFetch(`customer_orders?select=id,status:data->>status,lines:data->lines&id=in.(${valid.slice(i, i + 60).join(",")})`));
+      const seenO = new Set(cos.map((r) => String(r.id)));
+      cos.forEach((r) => {
+        if ((r.status || "") === "завършена") { delete flowNet[String(r.id)]; return; }
+        const fx = rlOrderRemainFactor({ lines: r.lines });
+        const m = flowNet[String(r.id)];
+        if (!m) return;
+        if (!(fx > 0)) { delete flowNet[String(r.id)]; return; }
+        if (fx < 1) Object.keys(m).forEach((pid) => { const v = Math.round((Number(m[pid]) || 0) * fx); if (v > 0) m[pid] = v; else delete m[pid]; });
+      });
+      oids.forEach((k) => { if (!seenO.has(String(k))) delete flowNet[String(k)]; });
+    }
+    const reserved: Record<string, number> = {};
+    Object.keys(flowNet).forEach((oid) => {
+      if (String(oid) === sid) return;
+      const perPid = flowNet[oid] || {};
+      Object.keys(perPid).forEach((pid) => { reserved[pid] = (reserved[pid] || 0) + (Number(perPid[pid]) || 0); });
+    });
+    Object.keys(reserved).forEach((pid) => { avail[pid] = Math.max(0, (Number(avail[pid]) || 0) - reserved[pid]); });
+    // Диалогът „За тази заявка има налични бройки“ (erpCOStockPreview) с предложените стойности.
+    const pStock: Record<string, number> = {};
+    stockRows.forEach((r) => { pStock[r.id] = Math.max(0, Number(r.stock) || 0); });
+    Object.entries(rawByOrder).forEach(([oid, per]) => {
+      if (String(oid) === sid) return;
+      Object.entries(per || {}).forEach(([pid, q]) => { pStock[pid] = Math.max(0, (Number(pStock[pid]) || 0) - (Number(q) || 0)); });
+    });
+    const pCons: Record<string, number> = {};
+    lines.forEach((l) => { rlFlowSteps(E, { erpProductId: l.productId, erpQty: l.qty }, { stock: pStock, consumed: pCons, matSubs }); });
+    const ready = Object.entries(pCons).filter(([, q]) => (Number(q) || 0) > 0);
+    // (полето в диалога е цяло число: min(свободни, round(свободни)) — както го чете бутонът)
+    if (ready.length) { useStock = {}; ready.forEach(([pid, q]) => { const use = Number(q) || 0; useStock![pid] = Math.min(use, Math.max(0, Math.round(use))); }); }
+    // 0д) ръчният избор реже наличността по детайл
+    if (useStock) {
+      Object.keys(avail).forEach((pid) => {
+        const cap = (Number(useStock![pid]) || 0) + (Number(expectedWip[pid]) || 0);
+        if ((Number(avail[pid]) || 0) > cap) avail[pid] = cap;
+      });
+    }
+  }
+  const shelfAvail: Record<string, number> = {};
+  Object.keys(avail).forEach((pid) => { shelfAvail[pid] = Math.max(0, (Number(avail[pid]) || 0) - (Number(expectedWip[pid]) || 0)); });
+  // 1) приносите на заявката по серии
+  const meta = { clientName: o.clientName || "", deadline: o.deadline || "", sampleId: row.id, sampleType: "customer_order", orderNo: o.ourNo || "" };
+  const mine: Record<string, { qty: number; st: any }> = {};
+  const externalAll: any[] = [];
+  const consumed: Record<string, number> = {};
+  const missingMap: Record<string, any> = {};
+  const matNeed: Record<string, number> = {};
+  lines.forEach((line) => {
+    const q = rlToNum(line.qty) || 0;
+    if (!q) return;
+    const stepsOpts = stockOn ? { stock: avail, consumed, toStockTop: true, noNetTop: noNet, matSubs } : { toStockTop: true, noNetTop: noNet, matSubs };
+    const { steps, external, missing, materials } = rlFlowSteps(E, { erpProductId: line.productId, erpQty: q }, stepsOpts);
+    Object.keys(materials || {}).forEach((mid) => { matNeed[mid] = (Number(matNeed[mid]) || 0) + Number(materials[mid] || 0); });
+    external.forEach((e) => externalAll.push(e));
+    (missing || []).forEach((m) => {
+      const k = m.code || m.name;
+      const cur = missingMap[k] || (missingMap[k] = { code: m.code, name: m.name, qty: 0 });
+      cur.qty += Number(m.qty) || 0;
+    });
+    const own = "¦зая:" + sid;
+    const ren: Record<string, string> = {};
+    steps.forEach((s2) => { if (!String(s2.seriesKey).endsWith(own)) ren[s2.seriesKey] = s2.seriesKey + own; });
+    if (Object.keys(ren).length) steps.forEach((s2) => {
+      if (ren[s2.seriesKey]) s2.seriesKey = ren[s2.seriesKey];
+      if (s2.prevKey && ren[s2.prevKey]) s2.prevKey = ren[s2.prevKey];
+      if (Array.isArray(s2.gate)) s2.gate = s2.gate.map((g: any) => {
+        if (typeof g === "string") return ren[g] || g;
+        return (g && g.key && ren[g.key]) ? { ...g, key: ren[g.key] } : g;
+      });
+    });
+    steps.forEach((s2) => {
+      const cur = mine[s2.seriesKey] || (mine[s2.seriesKey] = { qty: 0, st: s2 });
+      cur.qty += s2.qty;
+    });
+  });
+  const myKeys = Object.keys(mine);
+  const missingList = Object.values(missingMap);
+  if (missingList.length) {
+    // Възел без собствени операции, чиито части идват изцяло от склада, Системата също брои за „липсващ“
+    // (заварена особеност на erpFlowSteps) — казваме го отделно, за да не се търси несъществуваща рецепта.
+    const isKit = (m: any) => Object.values(E.prodById).some((p: any) => (p.code || "") === (m.code || "") && (p.name || "") === (m.name || "") && (E.linesByProduct[p.id] || []).some((l: any) => l.child_product_id));
+    const kits = missingList.filter(isKit), plain = missingList.filter((m: any) => !isKit(m));
+    const lst = (arr: any[]) => arr.map((m: any) => `${m.code ? m.code + " " : ""}${m.name} (${m.qty} бр.)`).join("; ");
+    if (plain.length) blocks.push(`Детайли без рецепта и без наличност: ${lst(plain)} — сглобяването не може да тръгне. Направи им рецепта или ги заприходи, после пусни пак.`);
+    if (kits.length) blocks.push(`${lst(kits)}: възел без собствени операции, чиито части в момента се покриват изцяло от склада — при такъв случай Системата не пуска сглобяването (заварена особеност). Може да се пусне с „произведи всичко наново“ (stock: none) или от Системата.`);
+  }
+  const mineNet: Record<string, number> = {};
+  if (stockOn) Object.keys(consumed).forEach((pid) => { const u = Number(consumed[pid]) || 0; if (u > 0) mineNet[pid] = u; });
+  const fromStock: any[] = [];
+  if (stockOn) Object.keys(consumed).forEach((pid) => {
+    const qtyUsed = Number(consumed[pid]) || 0;
+    if (qtyUsed <= 0) return;
+    const p = E.prodById[pid] || {};
+    const wip = Math.min(Math.max(0, qtyUsed - (Number(shelfAvail[pid]) || 0)), Number(expectedWip[pid]) || 0);
+    fromStock.push({ pid: Number(pid), code: p.code || "", name: p.name || "", qty: qtyUsed, wip });
+  });
+  const materialsAll: any[] = [], materialsShort: any[] = [];
+  Object.keys(matNeed).forEach((mid) => {
+    const q = Number(matNeed[mid]) || 0;
+    if (q <= 0) return;
+    const m = E.matById[mid] || {};
+    const have = Number(m.stock) || 0;
+    const rowM = { code: m.code || "", name: m.name || "", unit: m.unit || "", need: q, have };
+    materialsAll.push(rowM);
+    if (q > have) materialsShort.push(rowM);
+  });
+  // 4) новите задачи (всички са нови — първо пускане)
+  const rows: any[] = myKeys.map((k) => {
+    const add = mine[k], s2 = add.st;
+    const myGateStock: Record<string, number> = {};
+    if (Array.isArray(s2.gate)) s2.gate.forEach((g: any) => { if (g && g.key != null) myGateStock[g.key] = Number(g.stock) || 0; });
+    const ord: any = { id: meta.sampleId, no: meta.orderNo || "", client: meta.clientName || "", due: meta.deadline || "", qty: add.qty };
+    if (Object.keys(myGateStock).length) ord.gateStock = myGateStock;
+    const orders = [ord];
+    const gate = (Array.isArray(s2.gate) && s2.gate.length)
+      ? s2.gate.map((g: any) => ({ key: g.key, per: (g.per != null) ? Number(g.per) : null, stock: orders.reduce((s: number, x: any) => s + ((x.gateStock && Number(x.gateStock[g.key])) || 0), 0) }))
+      : null;
+    const files: any[] = [];
+    const dr = Array.isArray((E.prodById[s2.pid] || {}).drawings) ? E.prodById[s2.pid].drawings : [];
+    dr.forEach((f: any) => { if (f && f.path && !files.some((g) => g.path === f.path)) files.push({ name: f.name, type: f.type, path: f.path, url: f.url }); });
+    return {
+      client: orders[0].client || "", product: s2.product, code: s2.code, operation: s2.operation, workshop: s2.workshop,
+      qty: add.qty, opsPerUnit: s2.opsPerUnit || 1, produced: 0, due: orders[0].due || "", thickness: "", files, logs: [],
+      source: {
+        kind: "series", flow: true, seriesKey: k, prevKey: s2.prevKey || null, gate,
+        consumes: s2.consumes || null, materials: s2.materials || null,
+        step: s2.step, role: s2.role || "part", code: s2.code, product: s2.product,
+        orders, orderIds: orders.map((x: any) => String(x.id)), sampleType: meta.sampleType,
+        pid: s2.pid, last: !!s2.last, toStock: !!s2.toStock, stock: false, stocked: 0, consumedUnits: 0, matConsumed: 0,
+      },
+    };
+  });
+  // Чакат чертеж (изделията по образец, създадени през чата)
+  const waitingDrawing: any[] = [];
+  try {
+    const reg = await cfg(PC_REG);
+    const need = new Set<number>();
+    ((reg && reg.list) || []).forEach((r: any) => (r.items || []).forEach((it: any) => { if (it && it.needsDrawing) need.add(Number(it.id)); }));
+    const inPlan = new Set(rows.map((r) => Number(r.source.pid)));
+    [...inPlan].forEach((pid) => { const p = E.prodById[pid]; if (p && need.has(pid) && !pcHasDrawing(p)) waitingDrawing.push({ code: p.code || "", name: p.name || "" }); });
+  } catch (_e) { /* без регистъра — без това предупреждение */ }
+  if (waitingDrawing.length) warnings.push(`Без чертеж (чакат чертеж): ${waitingDrawing.map((x) => `${x.code} ${x.name}`.trim()).join("; ")} — задачите ще тръгнат без чертеж към цеха.`);
+  if (materialsShort.length) warnings.push(`Няма да стигне материал: ${materialsShort.map((m) => `${m.code ? m.code + " " : ""}${m.name} — нужно ${+m.need.toFixed(3)}, налично ${+m.have.toFixed(3)} ${m.unit}`).join("; ")}. Пускането е възможно; материалът може да се поръча (поръчка на материали).`);
+  const today = sofiaToday();
+  const dl = String(o.deadline || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dl)) warnings.push("Заявката няма срок.");
+  else if (dl < today) warnings.push(`Срокът ${fmtDMY(dl)} вече е минал.`);
+  else { const wd = rlWorkDaysBetween(today, dl); if (wd < 5) warnings.push(`До срока ${fmtDMY(dl)} остават ${wd} работни дни (под 5).`); }
+  if (grossExternal.length) warnings.push(`${grossExternal.length} външни операции (напр. поцинковане) са за подизпълнител — за тях не се създават задачи.`);
+  if (matSubs) warnings.push(`Сменен материал за тази поръчка: ${Object.entries(matSubs).map(([a2, b2]) => `${(E.matById[a2] || {}).name || "материал " + a2} → ${(E.matById[b2 as any] || {}).name || "материал " + b2}`).join("; ")}.`);
+  const wipTotal = fromStock.reduce((s, f) => s + (Number(f.wip) || 0), 0);
+  const readyNow = (myKeys.length === 0) && !missingList.length && !wipTotal;
+  const newStatus = readyNow ? "готова за продажба" : "в производство";
+  const hash = (await sha256hex(canonJson({
+    sid, upd: row.updated_at || null, mode: noNet ? "none" : "use", st: newStatus,
+    rows: rows.map((r) => [r.source.seriesKey, r.qty, r.workshop, r.opsPerUnit, r.source.prevKey, r.source.gate, r.source.consumes, r.source.materials, r.source.last, r.source.toStock, r.files.length]),
+    fs: fromStock, net: mineNet,
+  }))).slice(0, 32);
+  return { head, blocks, warnings, rows, mineNet, stockOn, flowNetClean: flowNet, fromStock, materialsAll, materialsShort, external: externalAll, grossExternal, waitingDrawing, newStatus, wipTotal, hash, mode: noNet ? "none" : "use", sid };
+}
+async function rlFindOrders(a: any): Promise<{ rows?: any[]; err?: any }> {
+  const id = String(a.orderId || "").trim(), no = String(a.orderNo ?? "").trim().replace(/^№\s*/, ""), cl = String(a.client || "").trim().toLowerCase();
+  if (id) {
+    if (!RL_UUID.test(id)) return { err: errOut("bad_input", "orderId не е валиден — вземи го от orders_list или подай orderNo.") };
+    const rows = await dbFetch(`customer_orders?select=id,updated_at,data&id=eq.${encodeURIComponent(id)}`);
+    return rows.length ? { rows } : { err: errOut("not_found", "Няма такава заявка.") };
+  }
+  if (no) {
+    const rows = await dbFetch(`customer_orders?select=id,updated_at,data&data->>ourNo=eq.${encodeURIComponent(no)}`);
+    return rows.length ? { rows } : { err: errOut("not_found", `Няма заявка с наш № ${no}.`) };
+  }
+  if (cl) {
+    const rows = (await dbFetch("customer_orders?select=id,updated_at,data")).filter((r: any) => {
+      const d = r.data || {};
+      return (d.status || "нова") === "нова" && !d.production && !d.mcpDraft && String(d.ourNo || "").trim() && String(d.clientName || "").toLowerCase().includes(cl);
+    });
+    return rows.length ? { rows } : { err: errOut("not_found", `Няма НОВИ (непуснати) заявки на клиент „${a.client}“.`) };
+  }
+  return { err: errOut("bad_input", "Подай orderNo (нашия № на заявката), orderId или client (име на клиента).") };
+}
+async function rlTokenMake(pl: any): Promise<string | null> {
+  const key = ENV("MCP_WRITE_KEY");
+  if (!key) return null;
+  const body = b64u(JSON.stringify({ k: "rl", ...pl }));
+  return body + "." + await hmacHex(key, "rl|" + body);
+}
+async function rlTokenCheck(token: string): Promise<{ pl?: any; err?: any }> {
+  const key = ENV("MCP_WRITE_KEY");
+  const [body, sig] = String(token || "").split(".");
+  const bad = errOut("token_invalid", "Липсва или е грешен кодът за потвърждение — първо release_order_preview.");
+  if (!key || !body || !sig) return { err: bad };
+  if (!tokenEq(await hmacHex(key, "rl|" + body), sig)) return { err: bad };
+  let pl: any = null;
+  try { pl = JSON.parse(unb64u(body)); } catch { /* долу */ }
+  if (!pl || pl.k !== "rl") return { err: bad };
+  if (Date.now() > Number(pl.e || 0)) return { err: errOut("token_expired", "Кодът е изтекъл (важи 30 минути) — направи прегледа отново с release_order_preview.") };
+  return { pl };
+}
+function rlPlanOut(P: any) {
+  const byWs: Record<string, any[]> = {};
+  (P.rows || []).forEach((r: any) => { (byWs[r.workshop] = byWs[r.workshop] || []).push({ code: r.code, product: r.product, operation: r.operation, qty: r.qty }); });
+  const workshops = Object.keys(byWs).sort((x, y) => x.localeCompare(y, "bg")).map((w) => ({ workshop: w, tasks: byWs[w].length, list: byWs[w] }));
+  return {
+    tasksTotal: (P.rows || []).length, workshops,
+    externalOperations: (P.grossExternal || []).map((e: any) => ({ operation: e.op, product: e.product })),
+    fromStock: (P.fromStock || []).map((f: any) => ({ code: f.code, name: f.name, qty: f.qty, ...(f.wip ? { expectedFromStockProduction: f.wip } : {}) })),
+    materials: (P.materialsAll || []).map((m: any) => ({ code: m.code, name: m.name, unit: m.unit, need: +m.need.toFixed(4), have: +m.have.toFixed(4), ...(m.need > m.have ? { short: +(m.need - m.have).toFixed(4) } : {}) })),
+    materialsShort: (P.materialsShort || []).length, waitingDrawing: P.waitingDrawing || [],
+    stockMode: P.mode === "none" ? "всичко се произвежда наново — складът не се пипа" : "ползва се свободното от Склад детайли",
+    statusAfter: P.newStatus,
+  };
+}
+
+WRITE_TOOLS.push({
+  name: "release_order_preview",
+  description: "ПУСКАНЕ В ПРОИЗВОДСТВО — ПРЕГЛЕД, без никакъв запис. Вход: orderNo (нашият № на заявката), orderId или client (име на клиента). По избор stock: \"use\" (по подразбиране — ползва свободното от Склад детайли, останалото се произвежда) или \"none\" (произведи всичко наново, складът не се пипа). При няколко НОВИ заявки на клиента връща списък choose (№, дата, клиент, сума, срок) — питаш Данко с бутони и нищо не пускаш преди избора. За една заявка връща: № / клиент / дата / срок / редове, колко задачи по кой цех ще се създадат (със списък детайл–операция–брой), външните операции, какво се покрива от склада, нужните материали срещу наличността (кои не стигат), детайлите без чертеж, предупрежденията и confirmToken (30 мин). Смята точно това, което смята бутонът „Пусни в производство“ в Системата. При blocked (заявката не е „нова“, вече е пускана, изделие без рецепта …) няма код и не се пуска. Покажи на Данко №, клиент, редове, срок, задачите по цехове, склада и недостига с бутони „Пусни в производство“ / „Откажи“ (при недостиг на материал — и „Поръчай материала“); release_order — САМО след „Пусни в производство“.",
+  inputSchema: { type: "object", properties: {
+    orderNo: { type: "string", description: "Нашият № на заявката" },
+    orderId: { type: "string", description: "Id на заявката (от orders_list)" },
+    client: { type: "string", description: "Име на клиента (или част) — търси новите му заявки" },
+    stock: { type: "string", description: "use (по подразбиране) или none — произведи всичко наново" },
+  } },
+  run: async (a) => {
+    const f = await rlFindOrders(a);
+    if (f.err) { await mcpAudit("release_order_preview", a, f.err, null, null, false); return f.err; }
+    if (f.rows!.length > 1) {
+      return { choose: f.rows!.map(rlOrderHead).map((h: any) => ({ orderId: h.orderId, orderNo: h.orderNo, client: h.client, date: h.date, deadline: h.deadline, status: h.status, totalEur: h.totalEur, lines: h.lines.length })),
+        message: `Има ${f.rows!.length} заявки — попитай Данко коя (бутони с №, дата, клиент, сума). Нищо не се пуска преди избора; после извикай пак с orderId.` };
+    }
+    const mode = String(a.stock || "use").toLowerCase() === "none" ? "none" : "use";
+    const P = await rlPlan(f.rows![0], mode);
+    if (P.blocks.length) {
+      const out = { blocked: true, order: P.head, problems: P.blocks, warnings: P.warnings, message: "Заявката НЕ може да се пусне оттук: " + P.blocks.join(" ") };
+      await mcpAudit("release_order_preview", a, { blocked: true, problems: P.blocks }, null, P.head.orderNo, false);
+      return out;
+    }
+    const exp = Date.now() + 30 * 60000;
+    const token = await rlTokenMake({ id: P.sid, h: P.hash, m: P.mode, e: exp });
+    return {
+      order: P.head, ...rlPlanOut(P), warnings: P.warnings, confirmToken: token, expiresAt: new Date(exp).toISOString(),
+      next: "Покажи на Данко №, клиент, дата, редове и срок, после задачите по цехове, покритото от склада и недостига — с бутони „Пусни в производство“ / „Откажи“" + (P.materialsShort.length ? " / „Поръчай материала“" : "") + ". release_order — САМО след „Пусни в производство“.",
+    };
+  },
+});
+
+WRITE_TOOLS.push({
+  name: "release_order",
+  description: "ЗАПИС: ПУСКА заявка в производство — САМО след бутон „Пусни в производство“ от Данко и само с confirmToken от release_order_preview. Вход: orderId и confirmToken. Всичко се преизчислява: ако заявката е записана междувременно, складът се е променил така, че задачите излизат други, или заявката вече е пусната — отказ (plan_changed / already_released) и се прави нов преглед. При успех: създава задачите по цеховете (същите, които създава бутонът в Системата), записва резервацията на взетото от склада, заявката става „в производство“ (или „готова за продажба“, ако всичко е налично) с production.by = mcp:Данко. Връща броя задачи по цехове. Материали и детайли НЕ се изписват при пускане — излизат при рязане и сглобяване. Връщане от производство оттук няма — става в Системата (бутон „Изтегли от производство“).",
+  inputSchema: { type: "object", required: ["orderId", "confirmToken"], properties: {
+    orderId: { type: "string", description: "Id на заявката от release_order_preview" },
+    confirmToken: { type: "string", description: "Кодът от release_order_preview (важи 30 минути)" },
+  } },
+  run: async (a) => {
+    const fail = async (r: any, no?: any) => { await mcpAudit("release_order", { orderId: a.orderId }, r, null, no ?? null, false); return r; };
+    const tk = await rlTokenCheck(a.confirmToken);
+    if (tk.err) return fail(tk.err);
+    const pl = tk.pl;
+    if (String(a.orderId || "") !== String(pl.id)) return fail(errOut("token_invalid", "Кодът не е за тази заявка — първо release_order_preview."));
+    const f = await rlFindOrders({ orderId: pl.id });
+    if (f.err) return fail(f.err);
+    const row = f.rows![0];
+    const P = await rlPlan(row, pl.m === "none" ? "none" : "use");
+    if (P.blocks.length) {
+      const already = (row.data || {}).production || ((row.data || {}).status || "нова") !== "нова";
+      return fail(errOut(already ? "already_released" : "blocked", "Заявката НЕ е пусната: " + P.blocks.join(" ")), P.head.orderNo);
+    }
+    if (P.hash !== pl.h) return fail(errOut("plan_changed", "Заявката или складът са се променили след прегледа — нищо не е пуснато. Направи нов преглед с release_order_preview и го покажи пак на Данко."), P.head.orderNo);
+    const sid = P.sid, nowIso = new Date().toISOString();
+    // 1) Заемане на заявката (никога две пускания едновременно).
+    const claim = await oaPatch(sid, (d: any) => {
+      if ((d.status || "нова") !== "нова" || d.production) return errOut("already_released", "Заявката междувременно е пусната — нищо не е направено.");
+      if (d.releaseClaim && Date.now() - Date.parse(d.releaseClaim.at || "") < 3 * 60000) return errOut("in_progress", "Заявката се пуска в момента от друго място — изчакай малко.");
+      return { ...d, releaseClaim: { at: nowIso, by: "mcp" } };
+    });
+    if (claim && claim.error) return fail(claim, P.head.orderNo);
+    const unclaim = async () => { try { await oaPatch(sid, (d: any) => { const n = { ...d }; if (n.releaseClaim && n.releaseClaim.at === nowIso) delete n.releaseClaim; return n; }); } catch (_e) { /* изтича само след 3 мин */ } };
+    // 2) Резервацията на взетото от склада (свежо четене, пипа се само нашият ключ + изтеклите).
+    let netSaved = false;
+    const netWrite = async (mineNet: Record<string, number> | null, clean: Record<string, any> | null) => {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const rows = await dbFetch("app_config?id=eq.flow_netting&select=data,updated_at");
+        const fresh: Record<string, any> = JSON.parse(JSON.stringify((rows[0] && rows[0].data && rows[0].data.byOrder) || {}));
+        if (clean) {
+          Object.keys(fresh).forEach((k) => { if (String(k) !== sid && !(k in clean)) delete fresh[k]; });
+          Object.keys(clean).forEach((k) => { if (String(k) !== sid && !(k in fresh)) fresh[k] = clean[k]; });
+        }
+        if (mineNet && Object.keys(mineNet).length) fresh[sid] = mineNet; else delete fresh[sid];
+        const body = { data: { ...((rows[0] && rows[0].data) || {}), byOrder: fresh }, updated_at: new Date().toISOString() };
+        if (!rows.length) {
+          const res = await fetch(ENV("SUPABASE_URL").replace(/\/$/, "") + "/rest/v1/app_config", { method: "POST", headers: dbHeaders({ Prefer: "return=minimal" }), body: JSON.stringify({ id: "flow_netting", ...body }) });
+          if (res.ok) return true;
+          if (res.status !== 409) throw new Error(`База: HTTP ${res.status} за app_config/flow_netting`);
+          continue;
+        }
+        const cond = rows[0].updated_at ? `updated_at=eq.${encodeURIComponent(rows[0].updated_at)}` : "updated_at=is.null";
+        if ((await dbWrite("PATCH", `app_config?id=eq.flow_netting&${cond}`, body)).length) return true;
+      }
+      return false;
+    };
+    try {
+      if (P.stockOn) {
+        if (!(await netWrite(P.mineNet, P.flowNetClean))) { await unclaim(); return fail(errOut("conflict", "Резервациите на склада се записват в момента от Системата — нищо не е пуснато, опитай пак."), P.head.orderNo); }
+        netSaved = true;
+      }
+      // 3) Задачите — наведнъж.
+      if (P.rows.length) {
+        await dbWrite("POST", "tasks", P.rows.map((d: any) => ({ data: d })));
+      }
+    } catch (e: any) {
+      // Задачите се записват с ЕДНА заявка към базата (всички или нито една) — при грешка няма
+      // създадени; освобождаваме само резервацията и заемането.
+      let cleaned = true;
+      if (netSaved) { try { await netWrite(null, null); } catch (_e) { cleaned = false; } }
+      await unclaim();
+      return fail(errOut("release_failed", "Пускането НЕ стана: " + String((e && e.message) || e).slice(0, 240) + (cleaned ? " Нищо не е останало наполовина." : " Резервацията на склада може да е останала — отвори заявката в Системата и я пусни оттам (тя подрежда сама).")), P.head.orderNo);
+    }
+    // 4) Заявката: production + статус.
+    const production = { at: nowIso, count: P.rows.length, flow: true, external: P.grossExternal.length, fromStock: P.fromStock.length, stockCover: P.fromStock, by: "mcp:Данко" };
+    const warn: string[] = [...P.warnings];
+    let saved: any = null;
+    try {
+      saved = await oaPatch(sid, (d: any) => { const n = { ...d, production, status: P.newStatus }; delete n.releaseClaim; return n; });
+    } catch (e: any) { saved = errOut("record_failed", String((e && e.message) || e)); }
+    if (saved && saved.error) warn.unshift(`⚠ Задачите са създадени, но статусът на заявката НЕ се записа (${saved.error.message}). Отвори заявката в Системата и натисни „Пусни в производство“ — тя ще довърши, без да дублира.`);
+    const out = { ok: true, released: !(saved && saved.error), order: { orderId: sid, orderNo: P.head.orderNo, client: P.head.client, deadline: P.head.deadline }, status: P.newStatus, ...rlPlanOut(P), warnings: warn,
+      message: P.rows.length ? `Заявка № ${P.head.orderNo} е пусната: ${P.rows.length} задачи по цеховете.` : `Заявка № ${P.head.orderNo}: всичко е налично в склада — няма какво да се произвежда, статусът е „${P.newStatus}“.` };
+    await mcpAudit("release_order", { orderId: sid }, { orderNo: P.head.orderNo, client: P.head.client, tasks: P.rows.length, workshops: out.workshops.map((w: any) => `${w.workshop}: ${w.tasks}`), fromStock: P.fromStock.length, status: P.newStatus, mode: P.mode, statusSaved: out.released }, null, P.head.orderNo, true);
+    return out;
+  },
+});
+export const _rlTest = { rlFlowSteps, rlSeedRoute, rlHardRoute, rlWorkDaysBetween };
+
 /* ============ ЗАДАЧИ И НАПОМНЯНИЯ („📝 Какво имам да правя“) ============
    Същите списъци и същият формат като бележника на заглавната страница
    (danko-todo.js): app_config <cfg>.data.items[] = {id, t, done, at, from?,
@@ -5703,11 +6367,11 @@ export const _oaTest = { oaLetter, oaIsBg, oaNum };
 
 export const _coTest = { coTok, coScore, coNoShape, coWordEq };
 
-const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft", "create_order_draft", "confirm_order", "clone_product_draft", "confirm_product_clone", "order_confirmation_draft", "send_order_confirmation", "add_todo", "complete_todo", "delete_todo", "invoice_draft_from_sale", "overdue_reminder_draft", "send_overdue_reminder"]);
+const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft", "create_order_draft", "confirm_order", "clone_product_draft", "confirm_product_clone", "order_confirmation_draft", "send_order_confirmation", "add_todo", "complete_todo", "delete_todo", "invoice_draft_from_sale", "overdue_reminder_draft", "send_overdue_reminder", "release_order_preview", "release_order"]);
 
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.12.0" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.13.0" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }
@@ -5745,7 +6409,7 @@ async function handleRpc(msg: any, access: Access): Promise<any | null> {
       serverInfo: SERVER_INFO,
       instructions: "Справки от ERP-то на Данко Системс (металообработка, Пловдив). Суми: EUR без ДДС, освен където е казано друго. Отговаряй на български."
         + (writeOn
-          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Фактура за вече направена продажба: unbilled_sales („кои продажби не са фактурирани“) → invoice_draft_from_sale (по номерата на продажбите; няколко продажби на един клиент → една фактура само ако Данко каже така) → показваш номер, суми, предупрежденията и PDF → issue_document САМО след „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft. Клиентски заявки: find_client → match_order_lines → изясняваш с Данко неясните изделия и цени (с бутони) → create_order_draft → показваш клиент, адрес, редове, цени, сума, срок и предупрежденията с бутони „Създай заявката“ / „Поправи“ / „Откажи“ → confirm_order САМО след „Създай заявката“; при „Откажи“ — discard_draft с orderDraftId. След създадена заявка предложи потвърждение към клиента („получена и планирана“): order_confirmation_draft → показваш получателя, темата и целия текст с бутони „Изпрати потвърждението“ / „Не пращай“ → send_order_confirmation САМО след „Изпрати потвърждението“. Никога не пускай заявка в производство и не променяй съществуващи заявки. Ново изделие по образец („като X, но с други …“): product_tree на образеца → изясняваш с Данко кои вложени детайли са различни и суфикса на варианта → clone_product_draft → показваш новото дърво (нови/общи), имената, себестойността преди/след и кои чакат чертеж с бутони „Създай изделието“ / „Поправи“ / „Откажи“ → confirm_product_clone САМО след „Създай изделието“; при „Откажи“ — discard_draft с cloneDraftId. Старото изделие и рецептата му никога не се променят; чертежите на новите детайли ги качва офисът. Просрочени вземания („направи справка на X за просрочените и им пиши“): overdue_reminder_draft → показваш получател, тема, целия текст и таблицата с бутони „Прати“ / „Поправи“ / „Не пращай“ → send_overdue_reminder САМО след „Прати“; без просрочени фактури казваш „нищо просрочено“ и не пращаш нищо; друг получател — само ако Данко изрично го е написал, с нова чернова. Задачи и напомняния (бележникът „Какво имам да правя“): add_todo записва веднага (без чернова) и показваш какво и при кого е записано; „какво имам да правя“ / „какво има Таня“ → list_todos; „готово е …“ → complete_todo; при неясен човек или ред — питаш с бутони; delete_todo само след бутон „Изтрий“."
+          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Фактура за вече направена продажба: unbilled_sales („кои продажби не са фактурирани“) → invoice_draft_from_sale (по номерата на продажбите; няколко продажби на един клиент → една фактура само ако Данко каже така) → показваш номер, суми, предупрежденията и PDF → issue_document САМО след „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft. Клиентски заявки: find_client → match_order_lines → изясняваш с Данко неясните изделия и цени (с бутони) → create_order_draft → показваш клиент, адрес, редове, цени, сума, срок и предупрежденията с бутони „Създай заявката“ / „Поправи“ / „Откажи“ → confirm_order САМО след „Създай заявката“; при „Откажи“ — discard_draft с orderDraftId. След създадена заявка предложи потвърждение към клиента („получена и планирана“): order_confirmation_draft → показваш получателя, темата и целия текст с бутони „Изпрати потвърждението“ / „Не пращай“ → send_order_confirmation САМО след „Изпрати потвърждението“. Пускане в производство: намираш заявката (по № или клиент; при няколко нови — питаш с бутони) → показваш №, клиент, дата, редове и срок → release_order_preview → показваш задачите по цехове, покритото от склада и недостига на материал с бутони „Пусни в производство“ / „Откажи“ (при недостиг — и „Поръчай материала“) → release_order САМО след „Пусни в производство“. Изтегляне от производство и пре-пускане оттук няма — стават в Системата. Съществуващи заявки не се променят по друг начин. Ново изделие по образец („като X, но с други …“): product_tree на образеца → изясняваш с Данко кои вложени детайли са различни и суфикса на варианта → clone_product_draft → показваш новото дърво (нови/общи), имената, себестойността преди/след и кои чакат чертеж с бутони „Създай изделието“ / „Поправи“ / „Откажи“ → confirm_product_clone САМО след „Създай изделието“; при „Откажи“ — discard_draft с cloneDraftId. Старото изделие и рецептата му никога не се променят; чертежите на новите детайли ги качва офисът. Просрочени вземания („направи справка на X за просрочените и им пиши“): overdue_reminder_draft → показваш получател, тема, целия текст и таблицата с бутони „Прати“ / „Поправи“ / „Не пращай“ → send_overdue_reminder САМО след „Прати“; без просрочени фактури казваш „нищо просрочено“ и не пращаш нищо; друг получател — само ако Данко изрично го е написал, с нова чернова. Задачи и напомняния (бележникът „Какво имам да правя“): add_todo записва веднага (без чернова) и показваш какво и при кого е записано; „какво имам да правя“ / „какво има Таня“ → list_todos; „готово е …“ → complete_todo; при неясен човек или ред — питаш с бутони; delete_todo само след бутон „Изтрий“."
           : " Само четене — никакъв запис."),
     });
   }
