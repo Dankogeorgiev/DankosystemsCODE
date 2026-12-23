@@ -5388,7 +5388,10 @@ function rlDirectStockComponents(E: RlErp, pid: any, anc?: Set<any>): { pid: any
     if (childHasOp) out.push({ pid: l.child_product_id, per });
     else rlDirectStockComponents(E, l.child_product_id, new Set([...anc!, l.child_product_id])).forEach((g) => out.push({ pid: g.pid, per: (Number(g.per) || 0) * per }));
   });
-  return out;
+  // = erpDirectStockComponents: една и съща част през няколко комплекта се СЪБИРА в един ред (и редът е по id).
+  const byPid: Record<string, number> = {};
+  out.forEach((g) => { byPid[g.pid] = (byPid[g.pid] || 0) + (Number(g.per) || 0); });
+  return Object.keys(byPid).map((k) => ({ pid: Number(k), per: byPid[k] }));
 }
 // = erpFlowSteps (erp-orders.js) — ред по ред.
 function rlFlowSteps(E: RlErp, s: { erpProductId: any; erpQty: any }, opts: any): { steps: any[]; external: any[]; missing: any[]; materials: Record<string, number> } {
@@ -5401,7 +5404,7 @@ function rlFlowSteps(E: RlErp, s: { erpProductId: any; erpQty: any }, opts: any)
   const noNetTop = !!(opts && opts.noNetTop);
   const nodes: any[] = [];
   const nodeGate: Record<string, any[]> = {};
-  const walk = (pid: any, mult: number, anc: Set<any>, depth: number): { hasOps: boolean; make: number; outKeys: any[] } => {
+  const walk = (pid: any, mult: number, anc: Set<any>, depth: number): { hasOps: boolean; make: number; outKeys: any[]; covered?: boolean } => {
     let make = mult;
     let usedStock = 0;
     if (stock && !(depth === 0 && noNetTop)) {
@@ -5419,6 +5422,7 @@ function rlFlowSteps(E: RlErp, s: { erpProductId: any; erpQty: any }, opts: any)
     const key = (p.code || p.name || String(pid));
     const ops: any[] = [];
     let childHasOps = false;
+    let childCount = 0, childMissing = false;   // за „покрит комплект“ (covered)
     const childOutKeys: any[] = [];
     const nodeMats: Record<string, number> = {};
     (E.linesByProduct[pid] || []).forEach((l: any) => {
@@ -5439,10 +5443,12 @@ function rlFlowSteps(E: RlErp, s: { erpProductId: any; erpQty: any }, opts: any)
       } else if (l.child_product_id && !anc.has(l.child_product_id)) {
         const need = make * (Number(l.quantity) || 1);
         const res = walk(l.child_product_id, need, new Set([...anc, l.child_product_id]), depth + 1);
+        childCount++;
         if (res.hasOps) childHasOps = true;
-        else if (res.make > 0) {
+        else if (res.make > 0 && !res.covered) {
           const cp = E.prodById[l.child_product_id] || {};
           missing.push({ code: cp.code || "", name: cp.name || "", qty: res.make });
+          childMissing = true;
         }
         (res.outKeys || []).forEach((o) => childOutKeys.push(o));
       }
@@ -5463,7 +5469,8 @@ function rlFlowSteps(E: RlErp, s: { erpProductId: any; erpQty: any }, opts: any)
       }
       return { hasOps: true, make, outKeys: [{ key: key + "¦" + ops[ops.length - 1].operation + sfx, need: make, stock: usedStock }] };
     }
-    return { hasOps: childHasOps, make, outKeys: childOutKeys };
+    // covered = комплект без собствени операции, чиито вложени детайли са покрити (с операции или от склада).
+    return { hasOps: childHasOps, make, outKeys: childOutKeys, covered: childCount > 0 && !childMissing };
   };
   walk(s.erpProductId, qty, new Set([s.erpProductId]), 0);
   const blockFinal = missing.length > 0;
@@ -5728,13 +5735,10 @@ async function rlPlan(row: any, mode: string): Promise<any> {
   const myKeys = Object.keys(mine);
   const missingList = Object.values(missingMap);
   if (missingList.length) {
-    // Възел без собствени операции, чиито части идват изцяло от склада, Системата също брои за „липсващ“
-    // (заварена особеност на erpFlowSteps) — казваме го отделно, за да не се търси несъществуваща рецепта.
-    const isKit = (m: any) => Object.values(E.prodById).some((p: any) => (p.code || "") === (m.code || "") && (p.name || "") === (m.name || "") && (E.linesByProduct[p.id] || []).some((l: any) => l.child_product_id));
-    const kits = missingList.filter(isKit), plain = missingList.filter((m: any) => !isKit(m));
+    // Комплект (възел без собствени операции), чиито части са покрити от склада, вече НЕ е „липсващ“
+    // (covered в rlFlowSteps / erpFlowSteps) — тук остават само истински липсващите детайли.
     const lst = (arr: any[]) => arr.map((m: any) => `${m.code ? m.code + " " : ""}${m.name} (${m.qty} бр.)`).join("; ");
-    if (plain.length) blocks.push(`Детайли без рецепта и без наличност: ${lst(plain)} — сглобяването не може да тръгне. Направи им рецепта или ги заприходи, после пусни пак.`);
-    if (kits.length) blocks.push(`${lst(kits)}: възел без собствени операции, чиито части в момента се покриват изцяло от склада — при такъв случай Системата не пуска сглобяването (заварена особеност). Може да се пусне с „произведи всичко наново“ (stock: none) или от Системата.`);
+    blocks.push(`Детайли без рецепта и без наличност: ${lst(missingList)} — сглобяването не може да тръгне. Направи им рецепта или ги заприходи, после пусни пак.`);
   }
   const mineNet: Record<string, number> = {};
   if (stockOn) Object.keys(consumed).forEach((pid) => { const u = Number(consumed[pid]) || 0; if (u > 0) mineNet[pid] = u; });
@@ -5980,7 +5984,7 @@ WRITE_TOOLS.push({
     return out;
   },
 });
-export const _rlTest = { rlFlowSteps, rlSeedRoute, rlHardRoute, rlWorkDaysBetween };
+export const _rlTest = { rlFlowSteps, rlSeedRoute, rlHardRoute, rlWorkDaysBetween, rlPlan };
 
 /* ============ ЗАДАЧИ И НАПОМНЯНИЯ („📝 Какво имам да правя“) ============
    Същите списъци и същият формат като бележника на заглавната страница
@@ -6371,7 +6375,7 @@ const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "em
 
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.13.0" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.13.1" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }
