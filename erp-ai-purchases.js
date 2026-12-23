@@ -130,8 +130,11 @@ function puNitKey(text) {
 /* ВАЛУТА НА ДОКУМЕНТА (огледало на piBuildDraft в чата — пипаш ли едното,
    пипаш и другото): празна → приема се ЕВРО (България е в еврозоната; преди
    v1241 празната се делеше на 1.95583 и сумите излизаха ~2 пъти по-ниски);
-   изрично лева → ÷ 1.95583; друга (USD, GBP…) → НЕ се превръща, а
-   „✓ Потвърди“ чака човек да въведе цените в евро. */
+   изрично лева → ÷ 1.95583, но САМО за документ с дата преди 01.01.2026;
+   от 2026 нататък „BGN“ НЕ се дели само̀, а пита (v1243: разчитането надписа
+   като BGN 19 фактури в евро от юли–декември 2026 и Системата ги занижи
+   наполовина) — вид „bgnAsk“ в erpPuAIRender; друга (USD, GBP…) → НЕ се
+   превръща, а „✓ Потвърди“ чака човек да въведе цените в евро. */
 function erpPuAICurKind(cur) {
   const c = String(cur || "").trim();
   if (!c) return "empty";
@@ -228,8 +231,12 @@ async function erpPuAIRender(parsed, fileInfo, usage) {
   const payStatus = (!termDays && prof && prof.payStatus) ? prof.payStatus : "deferred";
   // ЕВРО НАВСЯКЪДЕ: фактура в ЛЕВА се конвертира по фиксинга 1.95583. Празна
   // валута = евро (с предупреждение); чужда валута не се пипа (erpPuAICurBox).
-  const curKind = erpPuAICurKind(parsed.currency);
+  let curKind = erpPuAICurKind(parsed.currency);
   const docCur = String(parsed.currency || "").trim();
+  // От 01.01.2026 фактурите са в евро: „BGN“ на такъв документ почти винаги е
+  // грешно разчитане → не делим сами, а питаме (жълтото каре с бутона).
+  const docDate = /^\d{4}-\d{2}-\d{2}/.test(String(parsed.order_date || "")) ? String(parsed.order_date) : new Date().toISOString().slice(0, 10);
+  if (curKind === "bgn" && docDate >= "2026-01-01") curKind = "bgnAsk";
   let bgnConverted = false;
   if (curKind === "bgn") { erpPuAIBgnToEur(rows, parsed); bgnConverted = true; }
   // „Разчети подобна": ако AI не позна доставчика/вида разход — взимаме ги от предишната фактура.
@@ -352,9 +359,12 @@ function erpPuAICurBox() {
   const box = document.getElementById("pai-curwarn"); if (!box) return;
   const s = PAI; box.innerHTML = "";
   if (!s) return;
-  if (s.curKind === "empty") {
+  if (s.curKind === "empty" || s.curKind === "bgnAsk") {
+    const why = s.curKind === "empty"
+      ? `<b>Валутата не е разчетена — приех ЕВРО, провери.</b>`
+      : `<b>Разчетено е „${escapeHtml(s.docCur)}“, но фактурата е от ${escapeHtml(erpDMY(s.date))} — от 01.01.2026 фактурите са в евро. Приех ЕВРО и НЕ делих сумите, провери.</b>`;
     box.innerHTML = `<div style="margin:6px 0;padding:8px 10px;border:1px solid #f0c36d;background:#fff8e1;border-radius:10px;color:#7a4b00">
-      ⚠ <b>Валутата не е разчетена — приех ЕВРО, провери.</b> Сумите долу са както са на документа. Ако фактурата е в лева, натисни:
+      ⚠ ${why} Сумите долу са както са на документа. Ако фактурата наистина е в лева, натисни:
       <button type="button" class="btn btn-small" id="pai-cur-bgn">Фактурата е в лева → превърни ÷ 1,95583</button></div>`;
     box.querySelector("#pai-cur-bgn").addEventListener("click", () => {
       if (!confirm("Всички цени и суми ще се разделят на 1,95583 (лева → евро). Продължавам?")) return;
