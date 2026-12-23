@@ -254,6 +254,35 @@ async function erpRenderReceivables() {
     return groupHead + invRows;
   }).join("") : `<tr><td colspan="${colspan}" class="report-empty">${recvFilter === "paid" ? "Няма платени (архив)." : "Няма вземания. Издай фактура или импортирай от GenCloud."}</td></tr>`;
 
+  // ✓ Платени (архив) — Данко, 24.12.2026: „най-отгоре последните постъпили
+  // плащания“. Архивът НЕ се групира по клиент (там старите плащания на клиента
+  // се смесваха с новите), а ПО ДЕН НА ПЛАЩАНЕ — най-новият ден е най-отгоре,
+  // клиентът е колона. Редовете с грешна/липсваща дата отиват най-отдолу.
+  let paidBody = "";
+  if (recvFilter === "paid") {
+    const payDay = x => { const m = String(x || "").match(/^(\d{4})-(\d{2})-(\d{2})/); return m && +m[2] >= 1 && +m[2] <= 12 && +m[3] >= 1 && +m[3] <= 31 ? m[0] : ""; };
+    const byDay = {};
+    rows.forEach(p => { const d = payDay(p.paidDate); (byDay[d] = byDay[d] || []).push(p); });
+    const days = Object.keys(byDay).sort((a, b) => (a === "") - (b === "") || b.localeCompare(a));
+    paidBody = days.map(d => {
+      const items = byDay[d].slice().sort((a, b) => String(a.client || "").localeCompare(String(b.client || ""), "bg", { sensitivity: "base" }) || String(a.invoiceNo || "").localeCompare(String(b.invoiceNo || ""), undefined, { numeric: true }));
+      const head = `<tr class="recv-client-row">
+        <td colspan="5"><b>${d ? "Платени на " + recvFmt(d) : "⚠ С грешна или липсваща дата на плащане"}</b> <span class="erp-muted">· ${items.length} ${items.length === 1 ? "плащане" : "плащания"}${d ? "" : " — върни ги с ↩ и ги отбележи пак с вярната дата"}</span></td>
+        <td class="num"><b>${recvMoney(sum(items))} EUR</b></td><td></td><td></td>
+      </tr>`;
+      return head + items.map(p => `<tr class="recv-inv-row" data-id="${p.id}">
+        <td><b>${escapeHtml(p.client || "—")}</b></td>
+        <td>${escapeHtml(p.invoiceNo || "")}</td>
+        <td>${recvFmt(p.docDate)}</td>
+        <td>${recvFmt(p.dueDate)}</td>
+        <td>${escapeHtml(p.docType || "Фактура")}</td>
+        <td class="num ${recvNum(p.amount) < 0 ? "pay-neg" : ""}"><b>${recvMoney(p.amount)}</b></td>
+        <td>${escapeHtml(p.payMethod || "Банка")}</td>
+        <td>${d ? recvFmt(p.paidDate) : `<span class="pay-neg">${escapeHtml(String(p.paidDate || "няма дата"))}</span>`} <button class="btn btn-small" data-unpay="${p.id}" title="Върни като неплатена">↩</button></td>
+      </tr>`).join("");
+    }).join("") || `<tr><td colspan="8" class="report-empty">Няма платени (архив).</td></tr>`;
+  }
+
   v.innerHTML = `
     <div class="erp-toolbar">
       ${tab("all", "⏳ Всички за събиране")}
@@ -274,11 +303,12 @@ async function erpRenderReceivables() {
     </div>
     <div class="pay-scroll"><table class="report-table erp-table pay-table recv-table">
       <thead><tr>
-        ${recvFilter === "paid" ? "" : '<th class="pay-chk"></th>'}
-        <th>Падеж</th><th class="num">Дни</th><th>№ Фактура</th><th>Дата док.</th><th>Тип</th>
-        <th class="num">Сума (EUR)</th><th>Плащане</th>${recvFilter === "paid" ? "<th>Платена на</th>" : "<th></th>"}
+        ${recvFilter === "paid"
+          ? `<th>Клиент</th><th>№ Фактура</th><th>Дата док.</th><th>Падеж</th><th>Тип</th><th class="num">Сума (EUR)</th><th>Плащане</th><th>Платена на</th>`
+          : `<th class="pay-chk"></th><th>Падеж</th><th class="num">Дни</th><th>№ Фактура</th><th>Дата док.</th><th>Тип</th>
+        <th class="num">Сума (EUR)</th><th>Плащане</th><th></th>`}
       </tr></thead>
-      <tbody>${body}</tbody>
+      <tbody>${recvFilter === "paid" ? paidBody : body}</tbody>
     </table></div>
     ${recvFilter !== "paid" ? `<div class="pay-paybar" id="recv-paybar"></div>` : ""}`;
 
