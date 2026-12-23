@@ -1092,7 +1092,7 @@ let MATREQ_PU_AT = 0;       // кога този екран последно е 
 const MATREQ_PU_TTL = 4 * 60 * 60 * 1000;
 async function erpRenderMatRequests(keepCache) {
   const v = erpView();
-  const wantsPurch = MATREQ_NAV.view === "folders" || MATREQ_NAV.view === "bymat";
+  const wantsPurch = MATREQ_NAV.view === "folders" || MATREQ_NAV.view === "bymat" || MATREQ_NAV.view === "journal";
   const puStale = !keepCache && (!MATREQ_PU_AT || Date.now() - MATREQ_PU_AT > MATREQ_PU_TTL);
   const needPurch = wantsPurch && ((typeof erpPurchases === "undefined" || !erpPurchases) || puStale);
   if (!keepCache || !MATREQ || needPurch) v.innerHTML = `<p class="erp-loading">Зареждане…</p>`;
@@ -1121,6 +1121,7 @@ async function erpRenderMatRequests(keepCache) {
       <button class="btn btn-small ${view === "bymat" ? "btn-primary" : ""}" id="mr-v-bymat" title="Намери материала по име/код → виж от кой доставчик е купуван → 🛒 заявка">🔎 Търсене по материал</button>
       <button class="btn btn-small ${view === "breakdown" ? "btn-primary" : ""}" id="mr-breakdown" title="Избери клиентска заявка → суровините за остатъка ѝ срещу наличното — какво трябва да се поръча">🧮 Разбивка по заявка</button>
       <button class="btn btn-small ${view === "planned" ? "btn-primary" : ""}" id="mr-v-plan" title="Материалите, маркирани в 🔬 Симулацията с „Планувай за поръчка" — избираш с тикчета и поръчваш, с предложен доставчик от историята">🗓 Планувани за поръчка${(MATREQ_PLANNED || []).length ? ` (${MATREQ_PLANNED.length})` : ""}</button>
+      <button class="btn btn-small ${view === "journal" ? "btn-primary" : ""}" id="mr-v-jrn" title="Какви материали са влезли по фактурите от доставчици и за коя заявка са използвани">📒 Дневник покупки</button>
       <span class="spacer"></span>
       <button class="btn btn-small" id="mr-refresh" title="Проверява за НОВИ фактури и доставчици и казва какво е намерил. Твоята подредба (преместеното и скритото) НЕ се пипа — тя е записана в облака.">↻ Обнови</button>
       <button class="btn btn-small btn-primary" id="mr-new" title="Заявка на свободен текст — за доставчик или материал без история в Покупки">+ Нова заявка (свободна)</button>
@@ -1131,6 +1132,7 @@ async function erpRenderMatRequests(keepCache) {
   v.querySelector("#mr-v-miss").addEventListener("click", () => { if (MATREQ_NAV.view !== "missing") { MATREQ_NAV.view = "missing"; erpRenderMatRequests(); } });
   v.querySelector("#mr-v-bymat").addEventListener("click", () => { if (MATREQ_NAV.view !== "bymat") { MATREQ_NAV.view = "bymat"; erpRenderMatRequests(); } });
   v.querySelector("#mr-v-plan").addEventListener("click", () => { if (MATREQ_NAV.view !== "planned") { MATREQ_NAV.view = "planned"; erpRenderMatRequests(); } });
+  v.querySelector("#mr-v-jrn").addEventListener("click", () => { if (MATREQ_NAV.view !== "journal") { MATREQ_NAV.view = "journal"; erpRenderMatRequests(); } });
   v.querySelector("#mr-new").addEventListener("click", () => erpMatReqCompose([]));
   v.querySelector("#mr-breakdown").addEventListener("click", () => { if (MATREQ_NAV.view !== "breakdown") { MATREQ_NAV.view = "breakdown"; erpRenderMatRequests(); } });
   v.querySelector("#mr-refresh").addEventListener("click", async () => {
@@ -1138,7 +1140,9 @@ async function erpRenderMatRequests(keepCache) {
     // Подредбата на Данко е в облака и обновяването НЕ я пипа — тук само
     // проверяваме и ДОКЛАДВАМЕ кое е новото.
     let before = null;
+    const inJournal = MATREQ_NAV.view === "journal";   // там „Обнови" само чете наново — без доклад за доставчици
     try {
+      if (inJournal) throw 0;
       const g0 = matreqFolderData();
       before = { sups: new Map(), docs: (((typeof erpPurchases !== "undefined" && erpPurchases) || []).length) };
       g0.forEach(m => m.forEach((r, sk) => before.sups.set(sk, r.name)));
@@ -1146,6 +1150,7 @@ async function erpRenderMatRequests(keepCache) {
     MATREQ_PU_AT = 0;                                     // следващият рендер тегли наново
     try { if (typeof erpPurchases !== "undefined") erpPurchases = null; } catch (e) {}
     try { SUPP_BOUGHT = null; } catch (e) {}              // агрегатите да се преизчислят
+    try { PJ_CACHE = null; } catch (e) {}                 // 📒 Дневникът да прочете движенията наново
     await erpRenderMatRequests();
     try {
       if (!before) return;
@@ -1163,6 +1168,10 @@ async function erpRenderMatRequests(keepCache) {
   else if (view === "breakdown") matreqRenderBreakdown(box);
   else if (view === "bymat") matreqRenderByMat(box);
   else if (view === "planned") matreqRenderPlanned(box);
+  else if (view === "journal") {
+    if (typeof erpRenderPurchaseJournal === "function") erpRenderPurchaseJournal(box);
+    else box.innerHTML = `<p class="erp-warn">Модулът „Дневник покупки" не е зареден.</p>`;
+  }
   else if (view === "missing") {
     if (typeof erpRenderMissingMaterials === "function") erpRenderMissingMaterials(box);
     else box.innerHTML = `<p class="erp-warn">Модулът „Липсващи материали" не е зареден.</p>`;

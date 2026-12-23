@@ -1264,6 +1264,12 @@ tr.times-click:hover td { background: #ecfdf5; }
 
 /* Липсващи материали по заявки — чипове за заявките */
 .mm-order { display: inline-block; background: #eef2ff; border: 1px solid #c7d2fe; color: #3730a3; border-radius: 999px; padding: 1px 8px; font-size: 12px; margin: 1px 2px; white-space: nowrap; }
+/* 📒 Дневник покупки — чиповете „за коя поръчка" */
+.mm-order.pj-used { background: #dcfce7; border-color: #86efac; color: #166534; }
+.mm-order.pj-wait { background: #fef3c7; border-color: #fcd34d; color: #92400e; }
+.mm-order.pj-other { background: #f1f5f9; border-color: #cbd5e1; color: #475569; }
+.pj-table .mm-order { white-space: normal; border-radius: 10px; }
+@media (max-width: 760px) { .pj-table .pj-c { text-align: right; min-width: 0; } }
 
 /* 🔧 ЦЕХ РОГОШ — дневен отчет (удобно и на телефон) */
 #rogosh-view .rog-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
