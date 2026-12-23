@@ -174,11 +174,31 @@ function todoRenderInto(box) {
         });
       } catch (e) { /* разписката не спира работата */ }
     }
+    // Обратната посока: отмятам своя ред „→ Име: …" → отмята се и задачата при човека (без разписка до мен).
+    if (ok && it && it.sent && it.link && me && todoIsCfg(it.toCfg) && it.toCfg !== me.cfg) {
+      try {
+        await todoMutate(it.toCfg, items => {
+          const l = items.find(r => r && r.link === it.link && !r.sent);
+          if (l) { l.done = done; if (done && l.byCfg) l.notified = 1; }
+          return items;
+        });
+      } catch (e) { /* свързаният ред не спира работата */ }
+    }
     todoRender();
   }));
   box.querySelectorAll(".todo-del").forEach(b => b.addEventListener("click", async () => {
     const id = b.closest(".todo-row").dataset.id;
-    await todoMine(items => items.filter(x => !(x && String(x.id) === id)));
+    let gone = null;
+    const ok = await todoMine(items => {
+      gone = items.find(x => x && String(x.id) === id) || null;
+      return items.filter(x => !(x && String(x.id) === id));
+    });
+    // Възложена задача: трие се и другият ѝ край (редът „→ Име: …" при възложителя / задачата при човека).
+    const other = gone && gone.link ? (gone.sent ? gone.toCfg : gone.byCfg) : "";
+    if (ok && other && me && todoIsCfg(other) && other !== me.cfg) {
+      try { await todoMutate(other, items => items.filter(r => !(r && r.link === gone.link && !!r.sent !== !!gone.sent))); }
+      catch (e) { /* другият край остава — може да се изтрие и оттам */ }
+    }
     todoRender();
   }));
 }
@@ -190,6 +210,50 @@ async function todoRefresh() {
   TODO_ITEMS = null;
   try { await todoLoad(); } catch (e) {}
   todoRender();
+}
+
+/* ---------- Еднократно свързване на старите възложени задачи ----------
+   Преди v1235 редът „→ Име: текст" при възложителя и задачата при човека не
+   носеха общ link. Тук всеки мой несвързан ред „→ Име: …" намира своята задача
+   при човека (от мен, същият текст, записана до 15 секунди от него) и двата
+   получават общ link. Върви тихо при вход; пипа само полетата link/toCfg. */
+async function todoLinkOld() {
+  const me = todoMe();
+  if (!me) return 0;
+  const mine = (TODO_ITEMS || []).filter(r => r && r.sent && !r.link && /^→ [^:]+: /.test(r.t || ""));
+  if (!mine.length) return 0;
+  const lists = {};
+  let n = 0;
+  for (const r of mine) {
+    const m = String(r.t).match(/^→ ([^:]+): ([\s\S]*)$/);
+    const who = m[1].trim().toLowerCase(), text = m[2].trim();
+    const person = Object.values(TODO_PEOPLE).find(p => p.name.toLowerCase() === who);
+    if (!person || person.cfg === me.cfg) continue;
+    try {
+      if (!lists[person.cfg]) lists[person.cfg] = await todoFetch(person.cfg);
+      const at = Date.parse(r.at || "");
+      const hit = lists[person.cfg].find(x => x && !x.link && !x.sent && x.byCfg === me.cfg &&
+        (String(x.orig || "").trim() === text || String(x.t || "").trim() === text) &&
+        Math.abs(Date.parse(x.at || "") - at) <= 15000);
+      if (!hit) continue;
+      const link = "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      let done = false;
+      await todoMutate(person.cfg, items => {
+        const x = items.find(i => i && String(i.id) === String(hit.id) && !i.link);
+        if (x) { x.link = link; done = true; }
+        return items;
+      });
+      if (!done) continue;
+      hit.link = link;
+      TODO_ITEMS = await todoMutate(me.cfg, items => {
+        const x = items.find(i => i && String(i.id) === String(r.id) && !i.link);
+        if (x) { x.link = link; x.toCfg = person.cfg; }
+        return items;
+      });
+      n++;
+    } catch (e) { /* остава несвързан — нищо не се чупи */ }
+  }
+  return n;
 }
 
 /* ---------- Добавяне ---------- */
@@ -246,7 +310,7 @@ async function todoApplyAccess() {
   const wt = document.getElementById("todo-wtitle"); if (wt) wt.textContent = `📝 Какво имам да правя (${me.name})`;
   ["todo-new", "todo-new-w"].forEach(id => { const el = document.getElementById(id); if (el) el.placeholder = todoPlaceholder(); });
   TODO_ITEMS = null;
-  todoLoad().then(todoRender).catch(() => {});
+  todoLoad().then(todoRender).then(todoLinkOld).then(n => { if (n) todoRender(); }).catch(() => {});
   // Комуникацията диша: опресняване на всеки 5 минути.
   if (!window._todoTimer) window._todoTimer = setInterval(() => { if (todoMe()) todoRefresh(); }, 5 * 60000);
   if (!fab.dataset.wired) {
