@@ -1135,7 +1135,10 @@ function erpOpenCO(id) {
   // Сравнение по СТРИНГ: id-то идва ту като текст (dataset), ту като число —
   // строгото === пропускаше тихо (бъгът „Отвори не отваря" от телефона, 31.10).
   const o = (erpCOList || []).find(x => String(x.id) === String(id));
-  if (o) erpRenderCOForm(JSON.parse(JSON.stringify(o)));
+  if (!o) return null;
+  const c = JSON.parse(JSON.stringify(o));
+  erpRenderCOForm(c);
+  return c;   // обектът на отворената форма (за действия веднага след отварянето)
 }
 
 /* ---------- Получателят (Consignee): предложения от събраното ----------
@@ -1303,7 +1306,7 @@ async function erpRenderCOForm(o) {
         <button class="btn btn-small" id="co-nitplan" title="Праща продуктите на заявката като приоритети в „План за седмицата" на Занитване">🗓 В плана на Занитване</button>
         ${o.production ? '<button class="btn btn-small" id="co-live-status" title="Жив статус — докъде е стигнало, къде е спряло и какво чака">📊 Статус на поръчката</button>' : ""}
         ${o.production ? '<button class="btn btn-small btn-danger" id="co-withdraw">⬅ Изтегли от производство</button>' : ""}
-        <button class="btn btn-small" id="co-email" title="Отваря готово писмо до клиента, че поръчката е готова">✉ Съобщи на клиента (готова)</button>
+        <button class="btn btn-small" id="co-email" title="Готово писмо до клиента: потвърждение, че заявката е получена и планирана; кога ще е готова (срок); че е готова">✉ Съобщи на клиента${o.ackMail && o.ackMail.at ? " ✓" : ""}</button>
         <button class="btn btn-small" id="co-sale">🧾 Създай продажба</button>
         ${o.id && typeof pmOpen === "function" ? `<button class="btn btn-small" id="co-palman" title="Ръчен палетен опис: пишеш код и бройка, името и килограмите излизат сами (и се пренаписват на ръка). Пази се на заявката; печата бланката с „ПАЛЕТ № 1, 2, 3…“.">📋 Палетен опис${o.palletManual && (o.palletManual.pallets || []).some(p => (p.rows || []).length) ? " ✓" : ""}</button>` : ""}
       </div>
@@ -1802,6 +1805,11 @@ async function erpCOSaveClick(o) {
   }
   const btn = document.getElementById("co-save");
   if (btn) { btn.disabled = true; btn.textContent = "Записва…"; }
+  const wasNew = !o.id;
+  // Заявка от „📥 Входящи“/AI, създадена без срок, чака потвърждението към
+  // клиента до първия запис със срок (флагът се маха със самия запис).
+  const ackPend = !!o.ackPending && !!String(o.deadline || "").trim();
+  if (ackPend) delete o.ackPending;
   try {
     await erpSaveCO(o);
     // ЗАВЪРШЕНА заявка → задачите ѝ не висят по Цеховете (Данко, 01.12.2026).
@@ -1821,7 +1829,13 @@ async function erpCOSaveClick(o) {
     }
     await erpLoadCustomerOrders();
     if (btn) { btn.disabled = false; btn.textContent = "✓ Записано"; setTimeout(() => { if (btn) btn.textContent = "💾 Запази"; }, 1500); }
+    // НОВА заявка → готово писмо до клиента „получена и планирана“ (Данко,
+    // 23.12.2026). Нищо не тръгва само: „Изпрати“ или „Пропусни“.
+    if ((wasNew || ackPend) && o.id && !o.ackMail && (o.status || "") !== "завършена" && typeof erpMailOrderAck === "function") {
+      try { await erpMailOrderAck(o, { afterSave: true }); } catch (e4) { console.warn("потвърждение до клиента:", e4); }
+    }
   } catch (e) {
+    if (ackPend && !o.ackMail) o.ackPending = true;   // записът не мина — писмото остава да чака
     if (btn) { btn.disabled = false; btn.textContent = "💾 Запази"; }
     alert("Грешка при запис: " + (e.message || e));
   }

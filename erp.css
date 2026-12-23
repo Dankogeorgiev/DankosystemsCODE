@@ -958,6 +958,8 @@ button.co-mob-card:active { background: #eff6ff; }
    чертежите и редакцията на бройки/цени/статус. */
 @media (max-width: 760px) {
   .erp-co-form input, .erp-co-form select, .erp-co-form textarea { font-size: 16px; }
+  /* Прозорецът за писмо (изскача след запис на заявка) — без iOS зуум при писане. */
+  .erp-dialog-box #mc-to, .erp-dialog-box #mc-extra, .erp-dialog-box #mc-subject, .erp-dialog-box #mc-text { font-size: 16px; }
   .erp-co-form .co-qty { width: 96px !important; }
   .erp-co-form .co-price { width: 110px !important; }
   .co-draw { font-size: 15px; padding: 9px 14px; }

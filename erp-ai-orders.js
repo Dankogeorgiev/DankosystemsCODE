@@ -508,6 +508,8 @@ async function erpAIConfirm() {
       status: "нова",
       note: "",
       ...(s.consignee && (s.consignee.city || s.consignee.name) ? { consignee: s.consignee } : {}),
+      // Без срок потвърждението към клиента чака първия запис със срок (erpCOSaveClick).
+      ...(s.parsed.due_date ? {} : { ackPending: true }),
       aiParsed: s.parsed,                 // одитна следа: суровият отговор
       files: [s.fileInfo],                // оригиналът, вързан за заявката
       lines: s.rows.map(r => {
@@ -526,7 +528,13 @@ async function erpAIConfirm() {
     try { await erpAILearnAliases(s.clientId, s.clientName, pairs); } catch (e) { console.warn(e); }
     await erpLoadCustomerOrders();
     AI_STATE = null;
-    if (typeof erpOpenCO === "function") erpOpenCO(o.id); else erpRenderCustomerOrders();
+    if (typeof erpOpenCO === "function") {
+      const fo = erpOpenCO(o.id);
+      // Готово писмо до клиента „получена и планирана“ — „Изпрати“ или „Пропусни“.
+      if (fo && String(fo.deadline || "").trim() && !fo.ackMail && typeof erpMailOrderAck === "function") {
+        try { await erpMailOrderAck(fo, { afterSave: true }); } catch (e4) { console.warn("потвърждение до клиента:", e4); }
+      }
+    } else erpRenderCustomerOrders();
   } catch (e) {
     st.textContent = "⚠ Грешка: " + (e.message || e);
     if (btn) { btn.disabled = false; btn.textContent = "✓ Потвърди и създай заявка"; }

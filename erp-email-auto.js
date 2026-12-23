@@ -3,7 +3,8 @@
    от името на FROM_EMAIL (настроен в Supabase secrets, напр. Gmail адреса,
    потвърден като подател в Brevo).
    Дава: erpMailSend (универсално), erpMailDiag (диагностика кое къса),
-   erpMailInvoice (фактура към клиента), erpMailOrderDialog (заявка: готова/срок).
+   erpMailInvoice (фактура към клиента), erpMailOrderDialog (заявка: получена и
+   планирана / срок / готова), erpMailOrderAck (потвърждение след запис).
    Пада меко: ако функцията не тръгне, отваря старото Gmail compose (erp-email.js). */
 
 // Личният мейл на влезлия потребител — праща му се копие (CC) на всичко изпратено
@@ -122,9 +123,10 @@ async function erpMailLastToSave(clientKey, toV) {
 }
 
 /* ---------- Общ прозорец за изпращане ---------- */
-function erpMailComposeDialog({ title, to, subject, html, text, onSent, clientKey, extra, attachments }) {
+function erpMailComposeDialog({ title, to, subject, html, text, onSent, clientKey, extra, attachments, note, cancelLabel }) {
   const { wrap, close } = erpDialog(`
     <h3>${escapeHtml(title || "✉ Изпращане на имейл")}</h3>
+    ${note ? `<p class="hint" style="margin:0 0 8px">${escapeHtml(note)}</p>` : ""}
     <label>До <input type="email" id="mc-to" list="mc-contacts" value="${escapeAttr(to || "")}" placeholder="имейл на получателя (или избери от Контактите)" /></label>
     ${typeof erpMailContactsDatalist === "function" ? erpMailContactsDatalist() : ""}
     <label>Още получатели <input type="text" id="mc-extra" value="${escapeAttr((extra || []).join(", "))}" placeholder="втори, трети имейл — през запетая" />${clientKey ? '<span class="erp-muted" style="font-size:12px">запомнят се за клиента</span>' : ""}</label>
@@ -138,7 +140,7 @@ function erpMailComposeDialog({ title, to, subject, html, text, onSent, clientKe
     ${erpMailMyCc() ? `<p class="hint" style="margin:6px 0 0">📩 Копие ще получиш и ти: <b>${escapeHtml(erpMailMyCc())}</b></p>` : ""}
     ${html ? '<p class="hint" style="margin:6px 0 0">Писмото ще включи и оформена таблица с данните (HTML).</p>' : ""}
     <div id="mc-result" style="margin-top:8px"></div>
-    <div class="erp-dialog-actions"><button class="btn" id="mc-cancel">Отказ</button><button class="btn btn-primary" id="mc-send">📤 Изпрати</button></div>`);
+    <div class="erp-dialog-actions"><button class="btn" id="mc-cancel">${escapeHtml(cancelLabel || "Отказ")}</button><button class="btn btn-primary" id="mc-send">📤 Изпрати</button></div>`);
   // По-голям прозорец (Данко, 20.10.2026): широк + просторно поле за писмото.
   wrap.querySelector(".erp-dialog-box").classList.add("erp-dialog-wide");
   const mcTxt = wrap.querySelector("#mc-text");
@@ -379,9 +381,9 @@ async function erpMailInvoice(o) {
 }
 
 /* ---------- Заявка: „готова" / „кога ще е готова" ---------- */
-async function erpMailOrderDialog(o) {
-  // Клиентът от КОНТАКТИ (таб Контакти) — основният източник за имейл и лице;
-  // партньорите остават като резервен вариант.
+/* Клиентът за писмо по заявка: имейл и лице от КОНТАКТИ (таб Контакти) —
+   основният източник; партньорите са резерва и дават държавата (за езика). */
+async function erpMailOrderClient(o) {
   try { if (typeof CONTACTS !== "undefined" && (!CONTACTS || !CONTACTS.length) && typeof cLoad === "function") await cLoad(); } catch (e) {}
   const cn = String(o.clientName || "").trim().toLowerCase();
   let con = null;
@@ -390,9 +392,119 @@ async function erpMailOrderDialog(o) {
       || CONTACTS.find(c => (c.company || "").trim() && String(c.company).toLowerCase().includes(cn))
       || CONTACTS.find(c => (c.company || "").trim() && cn.includes(String(c.company).trim().toLowerCase()));
   }
-  const rec = (typeof erpPartnerEmail === "function") ? await erpPartnerEmail("customer", o.clientId, o.clientName) : null;
-  const person = (con && con.contact_person) || (rec && rec.person) || "";
-  const toMail = (con && (con.email || con.invoice_email)) || (rec && rec.email) || "";
+  let rec = null;
+  try {
+    if (o.clientId != null) {
+      const { data } = await sb.from("partners").select("email,person,name,country").eq("id", o.clientId).maybeSingle();
+      rec = data || null;
+    }
+    if (!rec && o.clientName) {
+      const { data } = await sb.from("partners").select("email,person,name,country").eq("kind", "customer").ilike("name", String(o.clientName).trim()).limit(1);
+      rec = (data && data[0]) || null;
+    }
+  } catch (e) { /* без партньор — имейлът се пише на ръка */ }
+  return {
+    con, rec,
+    person: (con && con.contact_person) || (rec && rec.person) || "",
+    toMail: (con && (con.email || con.invoice_email)) || (rec && rec.email) || "",
+    country: (rec && rec.country) || "",
+  };
+}
+
+/* ---------- Потвърждение „заявката е получена и планирана“ (Данко, 23.12.2026) ----------
+   Език по държавата на клиента: България → български, всички други → английски.
+   Без държава в картона: име на кирилица → български. Писмото носи нашия и
+   клиентския №, изделията с бройките и срока — БЕЗ цени. Нищо не тръгва само:
+   след записа на НОВА заявка писмото се показва готово, с „Изпрати“ / „Пропусни“. */
+function erpMailClientIsBg(o, country) {
+  const c = String(country || "").trim().toLowerCase().replace(/\./g, "");
+  if (c) return /^(bg|bgr|bulgaria|българия|р българия|република българия)$/.test(c);
+  return /[а-яё]/i.test(String(o.clientName || ""));
+}
+function erpMailOrderAckTpl(o, person, bg, cnames) {
+  const no = String(o.ourNo || "").trim(), cno = String(o.clientNo || "").trim();
+  const due = erpDMY(o.deadline) || "";
+  const qtyOf = l => (l.qty !== "" && l.qty != null && erpToNum(l.qty)) ? erpNum(erpToNum(l.qty)) : "";
+  const unitEn = u => { const x = String(u || "").trim().toLowerCase().replace(/\./g, ""); return (!x || x === "бр") ? "pcs" : (x === "кг" ? "kg" : (x === "м" ? "m" : (x === "к-т" || x === "компл" ? "set" : u))); };
+  const rows = (o.lines || []).map(l => {
+    const q = qtyOf(l);
+    if (bg) {
+      const nm = String(l.name || l.code || "").trim();
+      return nm ? `• ${nm}${q ? " — " + q + " " + (l.unit || "бр.") : ""}` : "";
+    }
+    // За чужд клиент — името, с което ТОЙ познава изделието (от реда или от ценовата му листа).
+    const nm = String(l.clientName || (cnames && l.productId && cnames[l.productId]) || l.name || l.code || "").trim();
+    const cc = String(l.clientCode || "").trim();
+    return nm ? `• ${cc && !nm.includes(cc) ? cc + " " : ""}${nm}${q ? " — " + q + " " + unitEn(l.unit) : ""}` : "";
+  }).filter(Boolean).join("\n");
+  if (bg) return {
+    subject: "Потвърждение на поръчка" + (no ? " №" + no : "") + (cno ? " (Ваш № " + cno + ")" : ""),
+    text: `Здравейте${person ? " " + person : ""},
+
+Благодарим Ви за поръчката. Получихме я и я включихме в производствения си план.
+
+${no ? "Наш № на поръчката: " + no + "\n" : ""}${cno ? "Ваш №: " + cno + "\n" : ""}Очаквана дата на готовност: ${due || "(попълни дата)"}
+${rows ? "\nПоръчани изделия:\n" + rows + "\n" : ""}
+Ако забележите неточност в изделията или количествата, моля, отговорете на това писмо.
+Ще Ви уведомим, щом поръчката бъде готова за експедиция.
+
+Поздрави,
+екип Данко Системс`,
+  };
+  return {
+    subject: "Order confirmation" + (no ? " No. " + no : "") + (cno ? " (your ref. " + cno + ")" : "") + " — DANKO Systems",
+    text: `Hello${person ? " " + person : ""},
+
+Thank you for your order. We have received it and scheduled it for production.
+
+${no ? "Our order No.: " + no + "\n" : ""}${cno ? "Your reference: " + cno + "\n" : ""}Expected readiness date: ${due || "(fill in the date)"}
+${rows ? "\nItems ordered:\n" + rows + "\n" : ""}
+If anything in the items or quantities is not correct, please reply to this e-mail.
+We will let you know as soon as the order is ready for dispatch.
+
+Best regards,
+DANKO Systems team`,
+  };
+}
+// Отбелязва на заявката, че потвърждението е изпратено (без да пипа друго по нея).
+async function erpMailOrderAckMark(o, to) {
+  const mark = { at: new Date().toISOString(), to: to || "" };
+  o.ackMail = mark;
+  if (!o.id) return;
+  try {
+    const { data: row } = await sb.from("customer_orders").select("data").eq("id", o.id).maybeSingle();
+    if (row && row.data) await sb.from("customer_orders").update({ data: { ...row.data, ackMail: mark } }).eq("id", o.id);
+  } catch (e) { console.warn("отбелязване на потвърждението:", e); }
+}
+async function erpMailOrderAck(o, opts) {
+  opts = opts || {};
+  const cl = opts.client || await erpMailOrderClient(o);
+  const bg = erpMailClientIsBg(o, cl.country);
+  let cnames = null;
+  if (!bg && o.clientId != null) {
+    try {
+      const { data } = await sb.from("app_config").select("data").eq("id", "pricelist_" + o.clientId).maybeSingle();
+      const en = (data && data.data && data.data.entries) || {};
+      cnames = {};
+      Object.keys(en).forEach(pid => { const c = String((en[pid] || {}).cname || "").trim(); if (c) cnames[pid] = c; });
+    } catch (e) { cnames = null; }
+  }
+  const tpl = erpMailOrderAckTpl(o, cl.person, bg, cnames);
+  const no = o.ourNo ? "№" + o.ourNo : "";
+  erpMailComposeDialog({
+    title: "✉ Потвърждение до клиента — заявка " + no + " е получена и планирана",
+    note: opts.afterSave
+      ? `Заявката е записана. Това е готовото писмо до ${o.clientName || "клиента"} — провери го и натисни „Изпрати“, или „Пропусни“. Можеш да го пратиш и по-късно от бутона „✉ Съобщи на клиента“ в заявката.`
+      : (o.ackMail && o.ackMail.at ? `Внимание: потвърждение вече е изпращано на ${erpDMY(String(o.ackMail.at).slice(0, 10))}${o.ackMail.to ? " до " + o.ackMail.to : ""}.` : ""),
+    to: cl.toMail, subject: tpl.subject, text: tpl.text,
+    cancelLabel: opts.afterSave ? "Пропусни" : "",
+    onSent: toV => { erpMailOrderAckMark(o, toV); },
+  });
+}
+
+async function erpMailOrderDialog(o) {
+  const cl = await erpMailOrderClient(o);
+  const con = cl.con, person = cl.person, toMail = cl.toMail;
   const no = o.ourNo || "";
   const products = (o.lines || []).map(l => `• ${l.name || l.code || ""}${l.qty ? " — " + erpNum(l.qty) + " бр." : ""}`).filter(x => x.trim() !== "•").join("\n");
   const ready = {
@@ -407,13 +519,16 @@ async function erpMailOrderDialog(o) {
     <h3>✉ Имейл до клиента</h3>
     <p class="hint" style="margin:0 0 8px">👤 Клиент: <b>${escapeHtml(o.clientName || "—")}</b>${con ? ` · 📇 ${escapeHtml(con.contact_person || "")}${con.phone ? " · ☎ " + escapeHtml(con.phone) : ""} · ${toMail ? escapeHtml(toMail) : '<span class="erp-warn">няма имейл в Контакти</span>'}` : (toMail ? " · " + escapeHtml(toMail) : ' · <span class="erp-warn">не е намерен в Контакти — попълни имейла ръчно</span>')}</p>
     <p class="hint" style="margin:0 0 8px">Избери какво да съобщим на клиента за заявка ${escapeHtml(no ? "№" + no : "")}:</p>
-    <div class="erp-dialog-actions" style="justify-content:flex-start">
+    ${o.ackMail && o.ackMail.at ? `<p class="hint" style="margin:0 0 8px">✓ Потвърждение „получена и планирана“ е изпратено на ${escapeHtml(erpDMY(String(o.ackMail.at).slice(0, 10)))}${o.ackMail.to ? " до " + escapeHtml(o.ackMail.to) : ""}.</p>` : ""}
+    <div class="erp-dialog-actions" style="justify-content:flex-start;flex-wrap:wrap">
+      <button class="btn" id="mo-ack">📥 Получена и планирана</button>
       <button class="btn" id="mo-term">📅 Кога ще е готова (срок)</button>
       <button class="btn btn-primary" id="mo-ready">✅ Готова е</button>
       <span class="spacer" style="flex:1"></span>
       <button class="btn" id="mo-cancel">Отказ</button>
     </div>`);
   const open = tpl => { close(); erpMailComposeDialog({ title: "✉ До клиента — заявка " + (no ? "№" + no : ""), to: toMail, subject: tpl.subject, text: tpl.text }); };
+  wrap.querySelector("#mo-ack").addEventListener("click", () => { close(); erpMailOrderAck(o, { client: cl }); });
   wrap.querySelector("#mo-term").addEventListener("click", () => open(term));
   wrap.querySelector("#mo-ready").addEventListener("click", () => open(ready));
   wrap.querySelector("#mo-cancel").addEventListener("click", close);
