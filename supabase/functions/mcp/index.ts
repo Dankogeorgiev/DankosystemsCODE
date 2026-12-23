@@ -1160,6 +1160,12 @@ async function buildDocumentPdf(o: any, seller: any, draft: boolean): Promise<Ui
   y -= 13;
   text(`${L.date}: `, M, y, 9);
   text(fmtDMY(o.issueDate), M + F.widthOfTextAtSize(`${L.date}: `, 9), y, 9, { bold: true });
+  // Фактура от продажба: данъчното събитие (експедицията) може да е преди датата на издаване.
+  if (o.taxDate && o.taxDate !== o.issueDate && /^\d{4}-\d{2}-\d{2}$/.test(String(o.taxDate))) {
+    const tl = en ? "Date of tax event: " : "Дата на данъчно събитие: ";
+    const tx = M + F.widthOfTextAtSize(`${L.date}: `, 9) + B.widthOfTextAtSize(fmtDMY(o.issueDate), 9) + 16;
+    text(tl, tx, y, 9); text(fmtDMY(o.taxDate), tx + F.widthOfTextAtSize(tl, 9), y, 9, { bold: true });
+  }
   if (s.email) right(`e-mail: ${s.email}`, W - M, y, 9);
   y -= 13;
   text(`${L.order}: `, M, y, 9, { color: grey });
@@ -1356,7 +1362,7 @@ async function storagePdfUrl(docId: any, o: any, pdf: Uint8Array): Promise<{ pdf
 }
 
 /* ---------- Имейл (Brevo — същият подател като Системата) ---------- */
-async function brevoSendDoc(to: string[], cc: string[], subject: string, textBody: string, att: { name: string; content: string } | null, replyTo?: string): Promise<void> {
+async function brevoSendDoc(to: string[], cc: string[], subject: string, textBody: string, att: { name: string; content: string } | { name: string; content: string }[] | null, replyTo?: string): Promise<void> {
   const apiKey = ENV("BREVO_API_KEY").trim();
   const fromEmail = ENV("FROM_EMAIL").trim();
   const fromName = (ENV("FROM_NAME") || "Данко Системс").trim();
@@ -1367,7 +1373,7 @@ async function brevoSendDoc(to: string[], cc: string[], subject: string, textBod
     subject, textContent: textBody || subject,
   };
   if (cc.length) body.cc = cc.map((e) => ({ email: e }));
-  if (att) body.attachment = [att];
+  if (att && (!Array.isArray(att) || att.length)) body.attachment = Array.isArray(att) ? att : [att];
   if (replyTo) body.replyTo = { email: replyTo };
   const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
@@ -1425,7 +1431,10 @@ async function recvAddForInvoice(doc: any): Promise<boolean> {
     payMethod: /каса|брой|cash/i.test(doc.paymentMethod || "") ? "Каса" : "Банка",
     srcInvoiceId: doc.id,
   });
-  await cfgSave("receivables", { ...d, list });
+  // Фактура от продажби: стоковите им вземания („СР №…“) се ЗАМЕНЯТ от фактурното (както erpRecvSyncFromInvoice).
+  const saleSet = new Set((Array.isArray(doc.fromSaleIds) ? doc.fromSaleIds : []).map(String));
+  const kept = saleSet.size ? list.filter((p: any) => !(p.srcSaleId != null && saleSet.has(String(p.srcSaleId)) && !p.paid)) : list;
+  await cfgSave("receivables", { ...d, list: kept });
   return true;
 }
 
@@ -1472,6 +1481,114 @@ async function rememberClientMail(clientName: string, to: string) {
 }
 
 /* ---------- Записващите инструменти ---------- */
+/* Черновата на проформа/фактура — обща за create_document_draft и за
+   invoice_draft_from_sale (extra: полета от продажбата, които се добавят към
+   документа, готови предупреждения и падеж по условието за плащане). */
+async function docDraftCreate(a: any, extra: any): Promise<any> {
+  const toolName = (extra && extra.tool) || "create_document_draft";
+  const kind = String(a.kind || "").trim();
+  if (kind !== "proforma" && kind !== "invoice") {
+    return errOut("invalid_kind", "kind може да е само proforma или invoice. Кредитни/дебитни известия се правят ръчно в Системата.");
+  }
+  // Клиентът: от указателя и/или подаден.
+  let client: any = {};
+  let clientId: any = null;
+  const warnings: string[] = [];
+  if (a.clientId != null) {
+    const rows = await dbFetch(`partners?select=*&kind=eq.customer&id=eq.${Number(a.clientId) || 0}`);
+    if (!rows.length) return errOut("client_not_found", `Няма клиент с id ${a.clientId} в указателя — провери с find_client.`);
+    const p = rows[0];
+    const extra = await cfg("partners_extra").catch(() => null);
+    const x = (extra && extra.byId && extra.byId[String(p.id)]) || {};
+    client = { name: p.name || "", eik: p.eik || x.eik || "", vat: p.vat || "", street: p.street || "", city: p.city || "", country: p.country || "", person: p.mol || x.mol || "" };
+    clientId = p.id;
+  }
+  if (a.client && typeof a.client === "object") {
+    for (const k of ["name", "eik", "vat", "street", "city", "postCode", "country", "person"]) {
+      if (a.client[k] != null && String(a.client[k]).trim() !== "") client[k] = String(a.client[k]).trim();
+    }
+  }
+  if (client.postCode && client.city && !String(client.city).includes(String(client.postCode))) client.city = `${client.postCode} ${client.city}`;
+  delete client.postCode;
+  // От продажба: липсващите реквизити се допълват от последната фактура на клиента (както в Системата).
+  if (extra && extra.clientFill) ["eik", "vat", "city", "street", "country", "person"].forEach((k) => { if (!client[k] && extra.clientFill[k]) client[k] = String(extra.clientFill[k]); });
+  if (extra && Array.isArray(extra.warnings)) warnings.push(...extra.warnings);
+  if (!client.country) client.country = "България";
+  if (!String(client.name || "").trim()) return errOut("client_incomplete", "Липсва името на клиента.");
+  if (!String(client.eik || "").trim() && !String(client.vat || "").trim()) {
+    return errOut("client_incomplete", "Липсва ЕИК или ДДС номер на клиента.");
+  }
+  if (!String(client.city || "").trim() && !String(client.street || "").trim()) {
+    return errOut("client_incomplete", "Липсва адрес (град/улица) на клиента.");
+  }
+  if (!clientId) warnings.push("Клиентът не е в указателя — при издаване ще се запише като нов в Клиенти.");
+
+  const bg = isBG(client.country);
+  const seriesKey = ["1", "2", "3"].includes(String(a.seriesKey)) ? String(a.seriesKey) : (bg && !(extra && extra.exportByRate) ? "2" : "1");
+  const lang = seriesKey === "1" ? "en" : "bg";
+  const vatRate = a.vatRate == null || a.vatRate === "" ? (bg ? 20 : 0) : Number(a.vatRate);
+  if (isNaN(vatRate) || vatRate < 0 || vatRate > 45) return errOut("invalid_line", "Невалидна ДДС ставка.");
+  let vatBasis = String(a.vatBasis || "").trim();
+  if (vatRate === 0 && !vatBasis && extra) {
+    vatBasis = vatBasisFor(client.country);
+    warnings.push(`Основанието за 0% ДДС е сложено по държавата (${client.country}): „${vatBasis}“ — провери го.`);
+  }
+  if (vatRate === 0 && !vatBasis) {
+    const suggested = vatBasisFor(client.country);
+    return errOut("vat_basis_required", `При 0% ДДС основанието е задължително. За ${client.country} стандартното е: „${suggested}“ — подай го като vatBasis, ако е вярното.`);
+  }
+  if (vatRate !== 0) vatBasis = "";
+
+  if (!Array.isArray(a.lines) || !a.lines.length) return errOut("invalid_line", "Няма редове.");
+  const built = buildLines(a.lines, lang);
+  if ((built as any).error) return (built as any).error;
+  const { lines, gross, discount } = built as any;
+  const t = draftTotals(lines, vatRate);
+  const issueDate = /^\d{4}-\d{2}-\d{2}$/.test(String(a.issueDate || "")) ? String(a.issueDate) : sofiaToday();
+  const termDays = Math.max(0, Math.floor(Number(a.termDays) || 0));
+  const dueDate = extra && typeof extra.dueDate === "string" ? extra.dueDate : (termDays > 0 ? addDays(issueDate, termDays) : "");
+
+  // Кодът за потвърждение: връща се ЕДИН път; в базата стои само хешът му.
+  const token = randToken();
+  const nowIso = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  const data: any = {
+    kind, seriesKey, status: "чернова", createdVia: "mcp",
+    compiledBy: "Claude (по нареждане на Данко Георгиев)",
+    issueDate, taxDate: issueDate, dueDate, termDays,
+    payCond: String(a.payCond || ""), paymentMethod: String(a.paymentMethod || (lang === "en" ? "Bank transfer" : "по банка")),
+    client, clientId, lines, vatRate, vatBasis, currency: "EUR",
+    note: String(a.note || ""), orderRef: String(a.orderRef || ""),
+    emailTo: String(a.emailTo || "").trim(),
+    ...((extra && extra.data) || {}),
+    totals: { gross, discount, net: t.net, vat: t.vat, total: t.total, totalEur: t.total },
+    mcp: { tokenHash: await sha256hex(token), expiresAt, draftTs: nowIso },
+  };
+  const ins = await dbWrite("POST", "invoices", { doc_no: null, kind, posted: false, data, updated_at: nowIso });
+  const draftId = ins[0] && ins[0].id;
+
+  // Предварителният номер — само за показване, не се взима.
+  let previewNo = "";
+  try {
+    const serCfg = await cfg("invoice_series");
+    const ser = ((serCfg && serCfg.series) || {})[seriesKey] || {};
+    previewNo = kind === "proforma"
+      ? (ser.pfPrefix != null ? String(ser.pfPrefix) : (ser.lang === "en" ? "PF-" : "ПФ-")) + String(Math.max(1, Math.floor(Number(ser.pfNext) || 1))).padStart(6, "0")
+      : String(ser.next || "");
+  } catch (_e) { /* не е критично */ }
+
+  const result = {
+    draftId, status: "чернова", previewNo: previewNo || null,
+    ...(extra ? { client: client.name, seriesKey, vatRate, vatBasis: vatBasis || null, issueDate, taxDate: data.taxDate, dueDate: dueDate || null, payCond: data.payCond || null,
+      fromSales: data.fromSaleNos || [], lines: lines.map((l: any) => ({ code: l.code, name: l.name, qty: l.qty, unitPrice: l.unitPrice, orderRef: l.orderRef || null })) } : {}),
+    totals: { gross, discount, net: t.net, vat: t.vat, total: t.total },
+    warnings, confirmToken: token, confirmExpiresAt: expiresAt,
+    note: "Номерът НЕ е взет — взима се чак при issue_document, след изрично „ОК“ от Данко. previewNo може да мръдне, ако междувременно офисът издаде документ.",
+  };
+  await mcpAudit(toolName, a, { draftId, totals: result.totals, warnings }, draftId, null, true);
+  return result;
+}
+
 const WRITE_TOOLS: Tool[] = [
   {
     name: "company_profile",
@@ -1544,99 +1661,7 @@ const WRITE_TOOLS: Tool[] = [
       orderRef: { type: "string", description: "№ и дата на поръчката на клиента" },
       emailTo: { type: "string", description: "Имейл, на който после да се изпрати (за email_document без ново потвърждение)" },
     } },
-    run: async (a) => {
-      const kind = String(a.kind || "").trim();
-      if (kind !== "proforma" && kind !== "invoice") {
-        return errOut("invalid_kind", "kind може да е само proforma или invoice. Кредитни/дебитни известия се правят ръчно в Системата.");
-      }
-      // Клиентът: от указателя и/или подаден.
-      let client: any = {};
-      let clientId: any = null;
-      const warnings: string[] = [];
-      if (a.clientId != null) {
-        const rows = await dbFetch(`partners?select=*&kind=eq.customer&id=eq.${Number(a.clientId) || 0}`);
-        if (!rows.length) return errOut("client_not_found", `Няма клиент с id ${a.clientId} в указателя — провери с find_client.`);
-        const p = rows[0];
-        const extra = await cfg("partners_extra").catch(() => null);
-        const x = (extra && extra.byId && extra.byId[String(p.id)]) || {};
-        client = { name: p.name || "", eik: p.eik || x.eik || "", vat: p.vat || "", street: p.street || "", city: p.city || "", country: p.country || "", person: p.mol || x.mol || "" };
-        clientId = p.id;
-      }
-      if (a.client && typeof a.client === "object") {
-        for (const k of ["name", "eik", "vat", "street", "city", "postCode", "country", "person"]) {
-          if (a.client[k] != null && String(a.client[k]).trim() !== "") client[k] = String(a.client[k]).trim();
-        }
-      }
-      if (client.postCode && client.city && !String(client.city).includes(String(client.postCode))) client.city = `${client.postCode} ${client.city}`;
-      delete client.postCode;
-      if (!client.country) client.country = "България";
-      if (!String(client.name || "").trim()) return errOut("client_incomplete", "Липсва името на клиента.");
-      if (!String(client.eik || "").trim() && !String(client.vat || "").trim()) {
-        return errOut("client_incomplete", "Липсва ЕИК или ДДС номер на клиента.");
-      }
-      if (!String(client.city || "").trim() && !String(client.street || "").trim()) {
-        return errOut("client_incomplete", "Липсва адрес (град/улица) на клиента.");
-      }
-      if (!clientId) warnings.push("Клиентът не е в указателя — при издаване ще се запише като нов в Клиенти.");
-
-      const bg = isBG(client.country);
-      const seriesKey = ["1", "2", "3"].includes(String(a.seriesKey)) ? String(a.seriesKey) : (bg ? "2" : "1");
-      const lang = seriesKey === "1" ? "en" : "bg";
-      const vatRate = a.vatRate == null || a.vatRate === "" ? (bg ? 20 : 0) : Number(a.vatRate);
-      if (isNaN(vatRate) || vatRate < 0 || vatRate > 45) return errOut("invalid_line", "Невалидна ДДС ставка.");
-      let vatBasis = String(a.vatBasis || "").trim();
-      if (vatRate === 0 && !vatBasis) {
-        const suggested = vatBasisFor(client.country);
-        return errOut("vat_basis_required", `При 0% ДДС основанието е задължително. За ${client.country} стандартното е: „${suggested}“ — подай го като vatBasis, ако е вярното.`);
-      }
-      if (vatRate !== 0) vatBasis = "";
-
-      if (!Array.isArray(a.lines) || !a.lines.length) return errOut("invalid_line", "Няма редове.");
-      const built = buildLines(a.lines, lang);
-      if ((built as any).error) return (built as any).error;
-      const { lines, gross, discount } = built as any;
-      const t = draftTotals(lines, vatRate);
-      const issueDate = /^\d{4}-\d{2}-\d{2}$/.test(String(a.issueDate || "")) ? String(a.issueDate) : sofiaToday();
-      const termDays = Math.max(0, Math.floor(Number(a.termDays) || 0));
-      const dueDate = termDays > 0 ? addDays(issueDate, termDays) : "";
-
-      // Кодът за потвърждение: връща се ЕДИН път; в базата стои само хешът му.
-      const token = randToken();
-      const nowIso = new Date().toISOString();
-      const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
-      const data: any = {
-        kind, seriesKey, status: "чернова", createdVia: "mcp",
-        compiledBy: "Claude (по нареждане на Данко Георгиев)",
-        issueDate, taxDate: issueDate, dueDate, termDays,
-        payCond: String(a.payCond || ""), paymentMethod: String(a.paymentMethod || (lang === "en" ? "Bank transfer" : "по банка")),
-        client, clientId, lines, vatRate, vatBasis, currency: "EUR",
-        note: String(a.note || ""), orderRef: String(a.orderRef || ""),
-        emailTo: String(a.emailTo || "").trim(),
-        totals: { gross, discount, net: t.net, vat: t.vat, total: t.total, totalEur: t.total },
-        mcp: { tokenHash: await sha256hex(token), expiresAt, draftTs: nowIso },
-      };
-      const ins = await dbWrite("POST", "invoices", { doc_no: null, kind, posted: false, data, updated_at: nowIso });
-      const draftId = ins[0] && ins[0].id;
-
-      // Предварителният номер — само за показване, не се взима.
-      let previewNo = "";
-      try {
-        const serCfg = await cfg("invoice_series");
-        const ser = ((serCfg && serCfg.series) || {})[seriesKey] || {};
-        previewNo = kind === "proforma"
-          ? (ser.pfPrefix != null ? String(ser.pfPrefix) : (ser.lang === "en" ? "PF-" : "ПФ-")) + String(Math.max(1, Math.floor(Number(ser.pfNext) || 1))).padStart(6, "0")
-          : String(ser.next || "");
-      } catch (_e) { /* не е критично */ }
-
-      const result = {
-        draftId, status: "чернова", previewNo: previewNo || null,
-        totals: { gross, discount, net: t.net, vat: t.vat, total: t.total },
-        warnings, confirmToken: token, confirmExpiresAt: expiresAt,
-        note: "Номерът НЕ е взет — взима се чак при issue_document, след изрично „ОК“ от Данко. previewNo може да мръдне, ако междувременно офисът издаде документ.",
-      };
-      await mcpAudit("create_document_draft", a, { draftId, totals: result.totals, warnings }, draftId, null, true);
-      return result;
-    },
+    run: async (a) => await docDraftCreate(a, null),
   },
   {
     name: "issue_document",
@@ -1660,8 +1685,14 @@ const WRITE_TOOLS: Tool[] = [
       const tk = await checkToken(doc, String(a.confirmToken || ""));
       if (!tk.ok) { await mcpAudit("issue_document", a, (tk as any).err, doc.id, null, false); return (tk as any).err; }
       const st = await writeSettings();
-      const issued = await dbRpc("mcp_issue_document", { p_draft_id: Number(doc.id), p_max_total: st.maxAutoTotalEur });
+      // Фактура от продажби: продажбите се заемат ПРЕДИ да се вземе номер.
+      const claim = await fsClaimSales(doc);
+      if (claim.err) { await mcpAudit("issue_document", a, claim.err, doc.id, null, false); return claim.err; }
+      let issued: any;
+      try { issued = await dbRpc("mcp_issue_document", { p_draft_id: Number(doc.id), p_max_total: st.maxAutoTotalEur }); }
+      catch (e) { await claim.release(); throw e; }
       if (!issued || issued.ok !== true) {
+        await claim.release();
         const code = (issued && issued.error) || "issue_failed";
         const msg: any = {
           draft_not_found: "Черновата я няма вече.",
@@ -1677,6 +1708,8 @@ const WRITE_TOOLS: Tool[] = [
       const docNo = issued.docNo;
       const fresh = await loadDoc(doc.id);
       const warnings: string[] = [];
+      // Продажбите носят номера на фактурата (не могат да се фактурират втори път).
+      warnings.push(...await fsMarkSales(fresh, docNo));
       // Фактурата става вземане (проформата — не), клиентът влиза в указателя.
       try { if (await recvAddForInvoice(fresh)) warnings.push("Фактурата е добавена във Вземания."); }
       catch (e) { warnings.push("Вземането не се записа само: " + ((e as any)?.message || e) + " — добави го ръчно във Вземания."); }
@@ -4659,6 +4692,632 @@ WRITE_TOOLS.push({
     return result;
   },
 });
+/* ============ ФАКТУРА ОТ ВЕЧЕ НАПРАВЕНА ПРОДАЖБА ============
+   Огледало на „📄 Фактура“ от екрана Продажби (erpInvOpenFromSales +
+   erpInvApplyClientProfile, erp-invoices.js): редовете идват 1:1 от
+   продажбата, навиците на клиента (серия, ДДС, срок, условие за плащане) —
+   от последните му 5 издадени документа, получателят — от продажбата.
+   Складът НЕ се пипа (изписан е при продажбата). Черновата е същата като от
+   create_document_draft и се издава със същия issue_document; при издаване
+   продажбите получават invoiceNo/invoiceId, а стоковите им вземания се
+   заменят от фактурното. */
+const FS_PAY_CONDITIONS: Record<string, { days: number; eom?: boolean }> = {
+  "5 days": { days: 5 }, "7 days": { days: 7 }, "10 days": { days: 10 }, "10 days with 3% discount": { days: 10 },
+  "14 days": { days: 14 }, "30 days": { days: 30 }, "30 days EOM": { days: 30, eom: true }, "advanced payment": { days: 0 },
+};
+const fsNameKey = (s: any) => String(s ?? "").trim().toLowerCase();
+const fsSaleNet = (s: any) => r2(lineNet(s.lines || []));
+async function fsLoadSales(): Promise<any[]> {
+  const rows = await dbFetch("sales?select=id,posted,updated_at,data");
+  return rows.map((r) => ({ ...(r.data || {}), id: r.id, posted: !!r.posted, updatedAt: r.updated_at || null }));
+}
+const fsUnbilled = (s: any) => s.posted && !s.imported && !s.invoiceNo && !s.invoiceId;
+// Навиците на клиента: огледало на erpInvClientProfile (последните 5 издадени фактури/проформи).
+async function fsClientProfile(name: string): Promise<any | null> {
+  const nm = fsNameKey(name);
+  if (!nm) return null;
+  const rows = await dbFetch("invoices?select=id,kind,client:data->client,issueDate:data->>issueDate,status:data->>status,termDays:data->termDays,paymentMethod:data->>paymentMethod,payCond:data->>payCond,currency:data->>currency,vatRate:data->vatRate,seriesKey:data->>seriesKey,vatBasis:data->>vatBasis,tariffCode:data->>tariffCode,transport:data->transport&posted=eq.true");
+  const mine = rows.filter((x) => x.status !== "анулирана" && (x.kind === "invoice" || x.kind === "proforma" || !x.kind) && x.client && fsNameKey(x.client.name) === nm)
+    .sort((a, b) => String(b.issueDate || "").localeCompare(String(a.issueDate || "")));
+  if (!mine.length) return null;
+  const recent = mine.slice(0, 5);
+  const mode = (get: (x: any) => any) => {
+    const cnt = new Map<string, number>(); let best = "", bestN = 0;
+    recent.forEach((x) => { const v = String(get(x) != null ? get(x) : "").trim(); if (v === "") return; const n = (cnt.get(v) || 0) + 1; cnt.set(v, n); if (n > bestN) { bestN = n; best = v; } });
+    return best;
+  };
+  const lastNonEmpty = (get: (x: any) => any) => { for (const x of recent) { const v = get(x); if (v != null && String(v).trim() !== "") return v; } return ""; };
+  const transport: any = {};
+  ["incoterms", "means", "loadPlace", "destination", "route", "customs", "goodsNature", "palletKg"].forEach((f) => { const v = lastNonEmpty((x) => (x.transport || {})[f]); if (v !== "") transport[f] = v; });
+  const vatModeS = mode((x) => (x.vatRate != null ? String(x.vatRate) : ""));
+  return {
+    count: mine.length, termDays: Number(mode((x) => x.termDays)) || 0, paymentMethod: mode((x) => x.paymentMethod) || "",
+    currency: mode((x) => x.currency) || "EUR", vatRate: vatModeS !== "" ? Number(vatModeS) : 20, seriesKey: mode((x) => x.seriesKey) || "2",
+    vatBasis: lastNonEmpty((x) => x.vatBasis) || "", payCond: mode((x) => x.payCond) || "", tariffCode: lastNonEmpty((x) => x.tariffCode) || "",
+    transport: Object.keys(transport).length ? transport : null, client: mine[0].client || null,
+  };
+}
+function fsSaleOut(s: any, today: string) {
+  const net = fsSaleNet(s), rate = num(s.vatRate);
+  const tax = String(s.taxDate || s.date || "").slice(0, 10);
+  const days = /^\d{4}-\d{2}-\d{2}$/.test(tax) ? Math.round((Date.parse(today + "T12:00:00Z") - Date.parse(tax + "T12:00:00Z")) / 86400000) : null;
+  return {
+    saleId: s.id, saleNo: String(s.saleNo || ""), date: s.date || null, taxDate: tax || null, client: s.clientName || "", clientId: s.clientId ?? null,
+    lines: (s.lines || []).length, net, vatRate: rate, total: r2(net * (1 + rate / 100)), currency: s.currency || "EUR",
+    daysSinceTaxDate: days, ...(days != null && days > 5 ? { late: true } : {}),
+  };
+}
+
+TOOLS.push({
+  name: "unbilled_sales",
+  description: "Продажби БЕЗ фактура: осчетоводените продажби (експедиции), за които още няма издадена фактура — №, дата, клиент, сума, брой редове и колко дни са минали от данъчното събитие (late = над 5 дни, срокът по ЗДДС). Вход: client (част от името), days (колко назад, по подразбиране 60; 0 = всички). Скритите в Системата („фактурирани другаде“) не се показват — броят им е в hiddenCount. Фактура се прави с invoice_draft_from_sale.",
+  inputSchema: { type: "object", properties: {
+    client: { type: "string", description: "Част от името на клиента" },
+    days: { type: "number", description: "Колко дни назад (по подразбиране 60; 0 = всички)" },
+  } },
+  run: async (a) => {
+    const today = sofiaToday();
+    const days = a.days == null || a.days === "" ? 60 : Math.max(0, Math.floor(Number(a.days) || 0));
+    const from = days > 0 ? addDays(today, -days) : "";
+    let list = (await fsLoadSales()).filter(fsUnbilled).filter((s) => !from || String(s.date || "") >= from);
+    if (a.client) list = list.filter((s) => fsNameKey(s.clientName).includes(fsNameKey(a.client)));
+    const hidden = list.filter((s) => s.invoiceSkip).length;
+    list = list.filter((s) => !s.invoiceSkip).sort((x, y) => String(y.date || "").localeCompare(String(x.date || "")) || String(y.saleNo || "").localeCompare(String(x.saleNo || ""), undefined, { numeric: true }));
+    const out = list.map((s) => fsSaleOut(s, today));
+    return {
+      today, since: from || null, count: out.length, hiddenCount: hidden,
+      totalNetEur: r2(list.reduce((t, s) => t + toEur(fsSaleNet(s), s.currency || "EUR"), 0)),
+      lateCount: out.filter((s: any) => s.late).length, sales: out,
+    };
+  },
+});
+
+WRITE_TOOLS.push({
+  name: "invoice_draft_from_sale",
+  description: "ЗАПИС: ЧЕРНОВА на фактура от вече направена продажба (или няколко продажби на ЕДИН клиент → една фактура). Вход: saleNos (номерата на продажбите, напр. [\"389\"]) или saleIds (от unbilled_sales); по избор issueDate и emailTo. Редовете идват 1:1 от продажбата (код, име, бр., ед. цена, клиентски код, № на поръчката на клиента); серията, ДДС, срокът и условието за плащане — от последните фактури на клиента (иначе по държавата: България → серия 2 с 20%, износ → серия 1 с 0% и основание); датата на данъчното събитие — от продажбата. Складът не се пипа. Връща същото като create_document_draft (draftId, предварителен №, суми, предупреждения, confirmToken). После: document_pdf → показваш номер, суми и PDF → issue_document САМО след „ОК“ от Данко; при издаване продажбите се отбелязват като фактурирани. Отказва, ако продажба не е осчетоводена, вече е фактурирана или продажбите са на различни клиенти.",
+  inputSchema: { type: "object", properties: {
+    saleNos: { type: "array", items: { type: "string" }, description: "Номера на продажбите" },
+    saleIds: { type: "array", items: { type: "string" }, description: "Id на продажбите (saleId от unbilled_sales)" },
+    issueDate: { type: "string", description: "Дата на издаване ГГГГ-ММ-ДД (по подразбиране днес)" },
+    emailTo: { type: "string", description: "Имейл, на който после да се изпрати" },
+  } },
+  run: async (a) => {
+    const fail = async (r: any) => { await mcpAudit("invoice_draft_from_sale", a, r, null, null, false); return r; };
+    const arr = (x: any) => (Array.isArray(x) ? x : (x == null || x === "" ? [] : [x])).map((v: any) => String(v ?? "").trim().replace(/^№\s*/, "")).filter(Boolean);
+    const ids = arr(a.saleIds), nos = arr(a.saleNos);
+    if (!ids.length && !nos.length) return fail(errOut("bad_input", "Подай saleNos (номерата на продажбите) или saleIds (от unbilled_sales)."));
+    if (ids.length + nos.length > 20) return fail(errOut("bad_input", "Най-много 20 продажби в една фактура."));
+    const all = await fsLoadSales();
+    const chosen: any[] = [];
+    for (const id of ids) {
+      const s = all.find((x) => String(x.id) === id);
+      if (!s) return fail(errOut("sale_not_found", `Няма продажба с id ${id}.`));
+      if (!chosen.includes(s)) chosen.push(s);
+    }
+    for (const no of nos) {
+      const hit = all.filter((x) => !x.imported && String(x.saleNo || "").trim() === no);
+      if (!hit.length) return fail(errOut("sale_not_found", `Няма продажба № ${no}.`));
+      if (hit.length > 1) return fail({ ...errOut("ambiguous", `Има ${hit.length} продажби с № ${no} — подай saleIds.`), data: { candidates: hit.map((s) => fsSaleOut(s, sofiaToday())) } });
+      if (!chosen.includes(hit[0])) chosen.push(hit[0]);
+    }
+    // Блокиращи проверки.
+    for (const s of chosen) {
+      const lbl = `Продажба № ${s.saleNo || "?"}`;
+      if (s.imported) return fail(errOut("sale_imported", `${lbl} е импорт от стария софтуер — фактурата ѝ е издадена там.`));
+      if (s.invoiceNo || s.invoiceId) return fail(errOut("sale_already_invoiced", `${lbl} вече е фактурирана${s.invoiceNo ? " с № " + s.invoiceNo : ""} — втора фактура не се прави.`));
+      if (!s.posted) return fail(errOut("sale_not_posted", `${lbl} не е осчетоводена — първо се осчетоводява в Системата (складът се изписва от нея), после се фактурира.`));
+      if (String(s.currency || "EUR") !== "EUR") return fail(errOut("unsupported_currency", `${lbl} е във валута ${s.currency} — оттук се издават само документи в EUR; тази се фактурира в Системата.`));
+      if (!(s.lines || []).length) return fail(errOut("invalid_line", `${lbl} няма редове.`));
+    }
+    const s0 = chosen[0];
+    const same = (x: any) => (s0.clientId != null && x.clientId != null) ? Number(s0.clientId) === Number(x.clientId) : fsNameKey(s0.clientName) === fsNameKey(x.clientName);
+    if (!chosen.every(same)) return fail(errOut("different_clients", `Продажбите са на различни клиенти (${[...new Set(chosen.map((s) => s.clientName || "?"))].join(", ")}) — една фактура е за един клиент.`));
+    const warnings: string[] = [];
+    // Клиентът: от указателя (по id, иначе по точното име).
+    let clientId: any = s0.clientId ?? null;
+    if (clientId == null) {
+      const ps = await dbFetch("partners?select=id,name&kind=eq.customer");
+      const hit = ps.filter((p: any) => fsNameKey(p.name) === fsNameKey(s0.clientName));
+      if (hit.length === 1) clientId = hit[0].id;
+    }
+    const prof = await fsClientProfile(s0.clientName || "");
+    // Поръчките на клиента: № и дата от заявката на всяка продажба (ред по ред, както в Системата).
+    const orderIds = [...new Set(chosen.map((s) => s.fromOrderId).filter((x) => x != null && x !== ""))];
+    const orders = new Map<string, any>();
+    for (const oid of orderIds) {
+      try { const r = await dbFetch(`customer_orders?select=id,data&id=eq.${encodeURIComponent(String(oid))}`); if (r[0]) orders.set(String(oid), r[0].data || {}); } catch (_e) { /* без заявка — без № на поръчка */ }
+    }
+    const refBySale: Record<string, string> = {}, orderRefs: string[] = [];
+    chosen.forEach((s) => {
+      const d = s.fromOrderId != null ? orders.get(String(s.fromOrderId)) : null;
+      const no = d && (d.clientNo || d.ourNo);
+      if (no) { const ref = `${no}${d.date ? " " + d.date : ""}`; orderRefs.push(ref); refBySale[String(s.id)] = ref; }
+    });
+    const rawLines: any[] = [];
+    chosen.forEach((s) => (s.lines || []).forEach((l: any, i: number) => {
+      if (!(num(l.unitPrice) > 0)) warnings.push(`Продажба № ${s.saleNo}, ред ${i + 1} („${String(l.name || l.code || "").slice(0, 50)}“) е с цена 0.`);
+      rawLines.push({ code: l.code || "", clientCode: l.clientCode || "", name: l.name || l.code || "", qty: l.qty, unit: l.unit || "бр.", unitPrice: l.unitPrice, productId: l.productId || null, orderRef: l.orderRef || refBySale[String(s.id)] || "" });
+    }));
+    // Цените спрямо заявката.
+    chosen.forEach((s) => {
+      const d = s.fromOrderId != null ? orders.get(String(s.fromOrderId)) : null;
+      if (!d || !Array.isArray(d.lines)) return;
+      (s.lines || []).forEach((l: any) => {
+        const ol = d.lines.find((x: any) => (l.productId != null && x.productId != null && Number(x.productId) === Number(l.productId)) || (l.code && x.code && String(x.code) === String(l.code)));
+        if (ol && ol.unitPrice !== "" && ol.unitPrice != null && Math.abs(num(ol.unitPrice) - num(l.unitPrice)) > 0.005) {
+          warnings.push(`Цената на „${String(l.name || l.code).slice(0, 40)}“ в продажба № ${s.saleNo} (${moneyFmt(num(l.unitPrice))} €) е различна от тази в заявката № ${d.ourNo || "?"} (${moneyFmt(num(ol.unitPrice))} €).`);
+        }
+      });
+    });
+    // Проформа по същата заявка (авансово плащане).
+    if (orderIds.length) {
+      try {
+        const pf = await dbFetch("invoices?select=id,doc_no,fromOrderId:data->>fromOrderId,status:data->>status&kind=eq.proforma&posted=eq.true");
+        const mine = pf.filter((p: any) => p.status !== "анулирана" && p.fromOrderId != null && orderIds.map(String).includes(String(p.fromOrderId)));
+        if (mine.length) warnings.push(`По заявката има издадена проформа № ${mine.map((p: any) => p.doc_no).join(", ")}. Ако е платена авансово, в Системата фактурата се издава ОТ проформата (Фактуриране → проформата → „Фактура от проформа“), за да личи авансът — попитай Данко преди да издадеш тази.`);
+      } catch (_e) { /* проверката не е критична */ }
+    }
+    // Дати: данъчното събитие е от продажбата (при няколко — най-късното).
+    const issueDate = /^\d{4}-\d{2}-\d{2}$/.test(String(a.issueDate || "")) ? String(a.issueDate) : sofiaToday();
+    const taxDates = [...new Set(chosen.map((s) => String(s.taxDate || s.date || "").slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort();
+    const taxDate = taxDates.length ? taxDates[taxDates.length - 1] : issueDate;
+    if (taxDates.length > 1) warnings.push(`Продажбите са с различни дати на данъчно събитие (${taxDates.map(fmtDMY).join(", ")}) — във фактурата влиза последната, ${fmtDMY(taxDate)}.`);
+    const late = taxDates.length ? Math.round((Date.parse(issueDate + "T12:00:00Z") - Date.parse(taxDates[0] + "T12:00:00Z")) / 86400000) : 0;
+    if (late > 5) warnings.push(`От данъчното събитие (${fmtDMY(taxDates[0])}) до датата на фактурата са минали ${late} дни — ЗДДС иска фактура до 5 дни.`);
+    // Серия, ДДС, срок: навиците на клиента; без история — по държавата и по продажбата.
+    const args: any = { kind: "invoice", lines: rawLines, issueDate, emailTo: a.emailTo, orderRef: [...new Set(orderRefs)].join(", ") || ("Продажба № " + chosen.map((s) => s.saleNo || "—").join(", ")) };
+    if (clientId != null) args.clientId = clientId; else args.client = { name: s0.clientName || "" };
+    const saleRate = s0.vatRate != null && s0.vatRate !== "" ? Number(s0.vatRate) : null;
+    const extra: any = { tool: "invoice_draft_from_sale", warnings, data: { taxDate, fromSaleIds: chosen.map((s) => s.id), fromSaleNos: chosen.map((s) => String(s.saleNo || "—")) } };
+    if (s0.consignee && (s0.consignee.name || s0.consignee.street || s0.consignee.city)) extra.data.consignee = JSON.parse(JSON.stringify(s0.consignee));
+    if (prof) {
+      if (String(prof.currency || "EUR") !== "EUR") return fail(errOut("unsupported_currency", `Досегашните фактури на клиента са в ${prof.currency} — оттук се издават само в EUR; тази се фактурира в Системата.`));
+      args.seriesKey = prof.seriesKey; args.vatRate = prof.vatRate; args.termDays = prof.termDays;
+      if (prof.paymentMethod) args.paymentMethod = prof.paymentMethod;
+      if (Number(prof.vatRate) === 0 && prof.vatBasis) args.vatBasis = prof.vatBasis;
+      if (prof.payCond) {
+        args.payCond = prof.payCond;
+        const pc = FS_PAY_CONDITIONS[prof.payCond];
+        if (pc) {
+          args.termDays = pc.days;
+          let due = addDays(issueDate, pc.days);
+          if (pc.eom) { const d = new Date(due + "T12:00:00Z"); due = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0, 12)).toISOString().slice(0, 10); }
+          extra.dueDate = pc.days > 0 || pc.eom ? due : "";
+        }
+      }
+      if (prof.transport) extra.data.transport = prof.transport;
+      if (prof.tariffCode) extra.data.tariffCode = prof.tariffCode;
+      if (prof.client) extra.clientFill = prof.client;
+      if (saleRate != null && saleRate !== Number(prof.vatRate)) warnings.push(`Продажбата е с ${saleRate}% ДДС, а досегашните фактури на клиента — с ${prof.vatRate}%. Черновата е по фактурите (${prof.vatRate}%) — провери с Данко.`);
+    } else {
+      warnings.push("Клиентът няма досегашни фактури — серията и ДДС са по държавата му, без срок за плащане. Провери ги с Данко.");
+      if (saleRate != null) args.vatRate = saleRate;
+      extra.exportByRate = saleRate === 0;
+    }
+    return await docDraftCreate(args, extra);
+  },
+});
+
+/* При издаване: продажбите се ЗАЕМАТ преди номера (никоя да не получи втора
+   фактура), после получават invoiceNo/invoiceId — както erpInvMarkSalesInvoiced. */
+async function fsSalePatch(id: any, fn: (d: any, posted: boolean) => any): Promise<any> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const rows = await dbFetch(`sales?select=id,posted,updated_at,data&id=eq.${encodeURIComponent(String(id))}`);
+    if (!rows.length) return errOut("sale_not_found", "Продажбата вече я няма.");
+    const nd = fn({ ...(rows[0].data || {}) }, !!rows[0].posted);
+    if (nd && nd.error) return nd;
+    const cond = rows[0].updated_at ? `updated_at=eq.${encodeURIComponent(rows[0].updated_at)}` : "updated_at=is.null";
+    const wrote = await dbWrite("PATCH", `sales?id=eq.${encodeURIComponent(String(id))}&${cond}`, { data: nd, updated_at: new Date().toISOString() });
+    if (wrote.length) return nd;
+  }
+  return errOut("conflict", "Продажбата се записва в момента и от Системата — опитай пак след малко.");
+}
+async function fsClaimSales(doc: any): Promise<{ err?: any; release: () => Promise<void> }> {
+  const ids: any[] = Array.isArray(doc.fromSaleIds) ? doc.fromSaleIds : [];
+  const claimed: any[] = [];
+  const stamp = { draftId: Number(doc.id), at: new Date().toISOString() };
+  const release = async () => {
+    for (const id of claimed) {
+      try { await fsSalePatch(id, (d) => { if (d.invoiceClaim && Number(d.invoiceClaim.draftId) === Number(doc.id)) delete d.invoiceClaim; return d; }); } catch (_e) { /* остарялото заемане се презаписва след 3 мин */ }
+    }
+  };
+  for (const id of ids) {
+    // Заемане, останало от прекъснато издаване: ако онази чернова Е издадена, продажбата вече е фактурирана.
+    let healed: any = null;
+    try {
+      const cur = await dbFetch(`sales?select=id,data&id=eq.${encodeURIComponent(String(id))}`);
+      const c = cur[0] && cur[0].data && cur[0].data.invoiceClaim;
+      if (c && Number(c.draftId) !== Number(doc.id) && !cur[0].data.invoiceNo) {
+        const other = await loadDoc(c.draftId);
+        if (other && other.posted && other.docNo) healed = other;
+      }
+    } catch (_e) { /* проверката долу остава */ }
+    const r = await fsSalePatch(id, (d, posted) => {
+      const lbl = `Продажба № ${d.saleNo || "?"}`;
+      if (healed && !d.invoiceNo && !d.invoiceId) { d.invoiceNo = healed.docNo; d.invoiceId = healed.id; delete d.invoiceClaim; return d; }
+      if (d.invoiceNo || d.invoiceId) return errOut("sale_already_invoiced", `${lbl} междувременно е фактурирана${d.invoiceNo ? " с № " + d.invoiceNo : ""} — фактурата НЕ е издадена.`);
+      if (!posted) return errOut("sale_not_posted", `${lbl} вече не е осчетоводена — фактурата НЕ е издадена.`);
+      const c = d.invoiceClaim;
+      if (c && Number(c.draftId) !== Number(doc.id) && Date.now() - Date.parse(c.at || "") < 3 * 60000) return errOut("in_progress", `${lbl} се фактурира в момента от друга чернова — опитай след малко.`);
+      d.invoiceClaim = stamp;
+      return d;
+    });
+    if (r && r.error) { await release(); return { err: r, release }; }
+    if (healed) { await release(); return { err: errOut("sale_already_invoiced", `Продажба № ${r.saleNo || "?"} вече е фактурирана с № ${healed.docNo} — фактурата НЕ е издадена.`), release }; }
+    claimed.push(id);
+  }
+  return { release };
+}
+async function fsMarkSales(doc: any, docNo: any): Promise<string[]> {
+  const warn: string[] = [];
+  for (const id of (Array.isArray(doc.fromSaleIds) ? doc.fromSaleIds : [])) {
+    let r: any;
+    try { r = await fsSalePatch(id, (d) => { d.invoiceNo = docNo; d.invoiceId = doc.id; delete d.invoiceClaim; return d; }); } catch (e: any) { r = errOut("record_failed", String((e && e.message) || e)); }
+    if (r && r.error) warn.push(`Продажбата (id ${id}) НЕ се отбеляза като фактурирана (${r.error.message}) — отвори я в Системата и провери, за да не се фактурира втори път.`);
+  }
+  return warn;
+}
+
+/* ============ ПРОСРОЧЕНИ ВЗЕМАНИЯ: СПРАВКА + НАПОМНИТЕЛНО ПИСМО ============
+   „Направи справка на X за просрочените и им прати мейл.“ Данните са същите
+   като на екрана Вземания (регистър receivables, без стоковите разписки);
+   получателят и тонът следват бутона „✉ Напомни“ (erpRecvRemindMail,
+   erp-email-auto.js). Нищо не се праща без „Прати“ от Данко: черновата връща
+   подписан код (30 мин), а изпращането преизчислява всичко — отбелязано
+   плащане между двете = отказ и нова чернова. След изпращане вземанията
+   получават remindedAt/remindedTo (личи на бутона „✉ Напомни ✓“ във
+   Вземания), а писмото влиза в историята recv_reminders. */
+const orKey = (s: any) => String(s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+const orNormNo = (x: any) => String(x == null ? "" : x).trim().replace(/^0+/, "");
+const orMails = (x: any): string[] => [...new Set(String(x || "").split(/[,;\s]+/).map((s) => s.trim()).filter((s) => OA_EMAIL_RX.test(s)))];
+const orDays = (from: string, to: string) => Math.round((Date.parse(to + "T12:00:00Z") - Date.parse(from + "T12:00:00Z")) / 86400000);
+async function orSettings(): Promise<{ cc: string; replyTo: string; testRecipient: string }> {
+  let d: any = null;
+  try { d = await cfg("mcp_write_settings"); } catch (_e) { /* по подразбиране */ }
+  d = d || {};
+  const mail = (x: any) => (typeof x === "string" && OA_EMAIL_RX.test(x.trim()) ? x.trim() : "");
+  const po = await poSettings();
+  return { cc: d.reminderCc === "" ? "" : (mail(d.reminderCc) || po.officeCc), replyTo: mail(d.reminderReplyTo) || mail(d.reminderCc) || po.replyTo, testRecipient: po.testRecipient };
+}
+// Всичко за едно писмо — смята се еднакво при черновата и при изпращането.
+async function orBuild(a: any): Promise<any> {
+  const q = orKey(a.client);
+  if (!q) return { err: errOut("bad_input", "Подай client — името на клиента (или част от него).") };
+  const today = sofiaToday();
+  const reg = await cfg("receivables");
+  const all: any[] = ((reg && reg.list) || []).filter((p: any) => p && !p.paid && (p.docType || "Фактура") !== "Стокова");
+  const names = new Map<string, string>();
+  all.forEach((p) => { const k = orKey(p.client); if (k && k.includes(q) && !names.has(k)) names.set(k, String(p.client).trim()); });
+  if (!names.size) return { nothing: true, today, client: String(a.client).trim(), message: `„${String(a.client).trim()}“ няма неплатени фактури във Вземания — нищо просрочено.` };
+  let ck = names.has(q) ? q : "";
+  if (!ck) {
+    if (names.size > 1) return { err: { ...errOut("ambiguous_client", `„${a.client}“ съвпада с ${names.size} клиента във Вземания — попитай Данко кой.`), data: { candidates: [...names.values()] } } };
+    ck = [...names.keys()][0];
+  }
+  const clientName = names.get(ck)!;
+  const leftOf = (p: any) => r2(num(p.amount) - (p.payments || []).reduce((s: number, x: any) => s + num(x.amount), 0));
+  const rowOut = (p: any) => {
+    const left = leftOf(p), late = p.dueDate && p.dueDate < today ? orDays(p.dueDate, today) : 0;
+    return { id: p.id, invoiceNo: String(p.invoiceNo || "—"), docDate: p.docDate || null, dueDate: p.dueDate || null, daysLate: late,
+      amount: r2(num(p.amount)), paid: r2(num(p.amount) - left), left, srcInvoiceId: p.srcInvoiceId ?? null, remindedAt: p.remindedAt || null, remindedTo: p.remindedTo || null };
+  };
+  const mine = all.filter((p) => orKey(p.client) === ck);
+  const inv = mine.filter((p) => (p.docType || "Фактура") !== "Кредитно").map(rowOut).filter((r) => r.left > 0);
+  const credits = mine.map(rowOut).filter((r) => r.left < 0);
+  const byDue = (x: any, y: any) => String(x.dueDate || "9999").localeCompare(String(y.dueDate || "9999")) || String(x.invoiceNo).localeCompare(String(y.invoiceNo), undefined, { numeric: true });
+  const overdue = inv.filter((r) => r.daysLate > 0).sort(byDue);
+  const notDue = inv.filter((r) => r.daysLate <= 0).sort(byDue);
+  const sum = (arr: any[]) => r2(arr.reduce((s, r) => s + r.left, 0));
+  const overdueTotal = sum(overdue), notDueTotal = sum(notDue), creditTotal = sum(credits);
+  if (!overdue.length) {
+    return { nothing: true, today, client: clientName, notDue, notDueTotal, creditTotal,
+      message: `${clientName} няма просрочени фактури.${notDue.length ? ` Има ${notDue.length} непадежирали за общо ${moneyFmt(notDueTotal)} EUR${notDue[0].dueDate ? ` (най-близкият падеж е ${fmtDMY(notDue[0].dueDate)})` : ""}.` : ""}` };
+  }
+  // Картонът (държава → език) и фактурите (на кой имейл са пратени).
+  let partner: any = null;
+  try { partner = (await dbFetch("partners?select=id,name,email,country&kind=eq.customer")).find((p: any) => orKey(p.name) === ck) || null; } catch (_e) { /* без картон */ }
+  const lang = a.lang === "bg" || a.lang === "en" ? a.lang : (oaIsBg(clientName, String((partner && partner.country) || "")) ? "bg" : "en");
+  const en = lang === "en";
+  let invs: any[] = [];
+  try { invs = await dbFetch("invoices?select=id,doc_no,kind,client:data->client,emailedTo:data->>emailedTo,emailedAt:data->>emailedAt,status:data->>status&posted=eq.true"); } catch (_e) { /* без фактури — имейлът идва от другаде */ }
+  const invFor = (r: any) => (r.srcInvoiceId != null && invs.find((o) => String(o.id) === String(r.srcInvoiceId)))
+    || (orNormNo(r.invoiceNo) && invs.find((o) => o.kind !== "proforma" && orNormNo(o.doc_no) === orNormNo(r.invoiceNo))) || null;
+  // Адресите на клиента: 1) на който са пратени тези фактури; 2) последната пратена негова фактура;
+  // 3) запомненият фактурен имейл; 4) Контакти (фактурен, после общ); 5) картонът.
+  const known: { mails: string[]; source: string }[] = [];
+  for (const r of overdue) { const i = invFor(r); if (i && orMails(i.emailedTo).length) { known.push({ mails: orMails(i.emailedTo), source: `адресът, на който е пратена фактура № ${r.invoiceNo}` }); break; } }
+  const sentMine = invs.filter((o) => o.emailedTo && orKey(o.client && o.client.name) === ck).sort((x, y) => String(y.emailedAt || "").localeCompare(String(x.emailedAt || "")));
+  if (sentMine[0] && orMails(sentMine[0].emailedTo).length) known.push({ mails: orMails(sentMine[0].emailedTo), source: "адресът на последната пратена фактура" });
+  try { const ex = await cfg("extra_mails"); const m = orMails(ex && ex.lastTo && ex.lastTo[String(clientName).trim().toLowerCase()]); if (m.length) known.push({ mails: m, source: "запомненият фактурен имейл" }); } catch (_e) { /* няма */ }
+  try {
+    const cs = (await dbFetch("contacts?select=id,data")).map((r: any) => r.data || {});
+    const c = cs.find((x: any) => orKey(x.company) === ck);
+    if (c && orMails(c.invoice_email).length) known.push({ mails: orMails(c.invoice_email), source: "фактурният имейл от Контакти" });
+    if (c && orMails(c.email).length) known.push({ mails: orMails(c.email), source: "имейлът от Контакти" });
+  } catch (_e) { /* без Контакти */ }
+  if (partner && orMails(partner.email).length) known.push({ mails: orMails(partner.email), source: "картонът на клиента" });
+  const warnings: string[] = [];
+  let to: string[] = [], toSource = "";
+  if (a.to != null && String(a.to).trim()) {
+    to = orMails(a.to);
+    if (!to.length) return { err: errOut("bad_input", `„${a.to}“ не е валиден имейл.`) };
+    const allKnown = new Set(known.flatMap((k) => k.mails.map((m) => m.toLowerCase())));
+    toSource = "подаден от Данко";
+    const foreign = to.filter((m) => !allKnown.has(m.toLowerCase()));
+    if (foreign.length) warnings.push(`⚠ ${foreign.join(", ")} НЕ е сред адресите на клиента в Системата — прати само ако Данко изрично е написал този адрес.`);
+  } else if (known.length) { to = known[0].mails; toSource = known[0].source; }
+  else return { err: errOut("no_email", `За ${clientName} няма имейл нито по фактурите, нито в Контакти, нито в картона — попитай Данко за адреса и го подай в to.`) };
+  // Второ напомняне: писано е за някоя от тези фактури през последните 14 дни.
+  const lastRem = overdue.map((r) => r.remindedAt).filter(Boolean).sort().pop() || null;
+  const lastRemDay = lastRem ? new Date(new Date(lastRem).getTime() + 2 * 3600e3).toISOString().slice(0, 10) : null;
+  const auto2 = !!(lastRemDay && orDays(lastRemDay, today) <= 14);
+  const second = typeof a.second === "boolean" ? a.second : auto2;
+  const seller = await sellerProfile();
+  const sName = en ? (seller.nameEn || "DANKO SYSTEMS Ltd.") : (seller.name || "Данко Системс");
+  const m2 = (n: number) => en ? n.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : moneyFmt(n);
+  const line = (r: any, withLate: boolean) => {
+    const due = r.dueDate ? (withLate ? (en ? `due ${fmtDMY(r.dueDate)} (overdue by ${r.daysLate} days)` : `падеж ${fmtDMY(r.dueDate)} (изтекъл преди ${r.daysLate} дни)`) : (en ? `due ${fmtDMY(r.dueDate)}` : `падеж ${fmtDMY(r.dueDate)}`)) : (en ? "awaiting payment" : "очаква плащане");
+    const part = r.paid > 0 ? (en ? `, received so far ${m2(r.paid)} EUR` : `, получени до момента ${m2(r.paid)} EUR`) : "";
+    return en
+      ? `• Invoice No ${r.invoiceNo}${r.docDate ? ` dated ${fmtDMY(r.docDate)}` : ""} — ${m2(r.amount)} EUR, ${due}${part}; outstanding: ${m2(r.left)} EUR`
+      : `• Фактура № ${r.invoiceNo}${r.docDate ? ` от ${fmtDMY(r.docDate)}` : ""} — ${m2(r.amount)} EUR, ${due}${part}; остатък: ${m2(r.left)} EUR`;
+  };
+  const nos = overdue.map((r) => r.invoiceNo);
+  const nosTxt = nos.slice(0, 6).join(", ") + (nos.length > 6 ? (en ? ` and ${nos.length - 6} more` : ` и още ${nos.length - 6}`) : "");
+  const one = overdue.length === 1;
+  const subject = en
+    ? `${second ? "Second payment reminder" : "Kind payment reminder"} — ${one ? "invoice" : "invoices"} No ${nosTxt} — ${sName}`
+    : `${second ? "Второ напомняне за плащане" : "Любезно напомняне за плащане"} — ${one ? "фактура" : "фактури"} № ${nosTxt} — ${sName}`;
+  const attachInvoices = a.attachInvoices === true;
+  const note = String(a.note || "").trim().slice(0, 1500);
+  const P: string[] = [];
+  P.push(en ? "Dear Sir or Madam," : "Здравейте,");
+  if (second) {
+    P.push(en
+      ? `This is our second reminder${lastRemDay ? ` — we wrote to you on ${fmtDMY(lastRemDay)}` : ""} about the ${one ? "invoice" : "invoices"} below, whose payment term has expired, and we have not yet received payment (as of ${fmtDMY(today)}):`
+      : `Това е второ напомняне${lastRemDay ? ` — на ${fmtDMY(lastRemDay)} Ви писахме` : ""} за ${one ? "фактурата по-долу, чийто срок за плащане е изтекъл" : "фактурите по-долу, чийто срок за плащане е изтекъл"}, а към ${fmtDMY(today)} плащане не е постъпило:`);
+  } else {
+    P.push(en
+      ? `May we kindly remind you of the following ${one ? "invoice" : "invoices"} whose payment term has expired (as of ${fmtDMY(today)}):`
+      : `Позволяваме си любезно да Ви напомним за ${one ? "следната фактура" : "следните фактури"} с изтекъл срок за плащане (към ${fmtDMY(today)}):`);
+  }
+  P.push(overdue.map((r) => line(r, true)).join("\n"));
+  let tot = en ? `Total overdue: ${m2(overdueTotal)} EUR.` : `Общо просрочено: ${m2(overdueTotal)} EUR.`;
+  if (creditTotal < 0) tot += en ? `\nCredit notes to be deducted: ${m2(creditTotal)} EUR.` : `\nКредитни известия за приспадане: ${m2(creditTotal)} EUR.`;
+  P.push(tot);
+  if (notDue.length) {
+    P.push((en ? "For your information — invoices not yet due:" : "За информация — фактури, чийто срок още не е настъпил:") + "\n" + notDue.map((r) => line(r, false)).join("\n")
+      + "\n" + (en ? `Total not yet due: ${m2(notDueTotal)} EUR.` : `Общо непадежирали: ${m2(notDueTotal)} EUR.`));
+  }
+  if (second) {
+    P.push(en
+      ? "We kindly ask you to arrange the payment within the next 5 working days, or to let us know when we can expect it."
+      : "Молим да наредите плащането в следващите 5 работни дни или да ни пишете кога да го очакваме.");
+  } else {
+    P.push(en
+      ? "We know that our clients value our work and the effort we put into every order, so we are sure this is simply an oversight."
+      : "Знаем, че нашите клиенти ценят нашия труд и усилията, които влагаме във всяка поръчка, затова сме сигурни, че става въпрос за пропуск.");
+  }
+  if (note) P.push(note);
+  P.push(en
+    ? "If the payment has already been arranged, please accept our thanks and kindly disregard this message."
+    : "Ако плащането вече е наредено, моля приемете нашите благодарности и не обръщайте внимание на това писмо.");
+  const bankName = en ? (seller.bankEn || seller.bank) : seller.bank;
+  P.push((en ? `Bank details: IBAN ${seller.iban}` : `Плащане по банка: IBAN ${seller.iban}`) + (seller.bic ? ` · BIC ${seller.bic}` : "") + (bankName ? ` · ${bankName}` : ""));
+  P.push(en
+    ? `Attached: a statement of the outstanding invoices${attachInvoices ? " and copies of the overdue invoices" : ""}.`
+    : `Приложено изпращаме извлечение за неплатените фактури${attachInvoices ? " и копия на просрочените фактури" : ""}.`);
+  P.push(en ? `Best regards,\n${sName}` : `Поздрави,\nекип ${sName}`);
+  const text = P.join("\n\n");
+  const s = await orSettings();
+  const cc = s.cc && !to.some((m) => m.toLowerCase() === s.cc.toLowerCase()) ? s.cc : "";
+  if (s.testRecipient) warnings.push(`🧪 ТЕСТОВ РЕЖИМ: писмото ще отиде до ${s.testRecipient}, НЕ до клиента.`);
+  if (second && auto2) warnings.push(`Това е ВТОРО напомняне — последното е пратено на ${fmtDMY(lastRemDay!)}${overdue.find((r) => r.remindedAt === lastRem)?.remindedTo ? " до " + overdue.find((r) => r.remindedAt === lastRem)!.remindedTo : ""}. Текстът е по-настоятелен.`);
+  if (overdue.some((r) => !r.dueDate)) warnings.push("Има фактура без падеж.");
+  const attInvoiceIds = attachInvoices ? overdue.map((r) => { const i = invFor(r); return i && i.kind !== "proforma" && i.status !== "анулирана" ? i.id : null; }).filter((x) => x != null).slice(0, 10) : [];
+  if (attachInvoices && attInvoiceIds.length < overdue.length) warnings.push(`Копие ще се прикачи за ${attInvoiceIds.length} от ${overdue.length} фактури — останалите не са издадени от Системата (или са над 10).`);
+  const hash = (await sha256hex(canonJson({ ck, to: to.map((m) => m.toLowerCase()), cc: cc.toLowerCase(), subject, text, att: attInvoiceIds, ...(s.testRecipient ? { test: s.testRecipient.toLowerCase() } : {}) }))).slice(0, 32);
+  return { today, ck, clientName, lang, en, to, toSource, cc, replyTo: s.replyTo, testRecipient: s.testRecipient, subject, text, second, lastRemDay,
+    overdue, notDue, credits, overdueTotal, notDueTotal, creditTotal, attachInvoices, attInvoiceIds, warnings, hash, seller, sName, partner };
+}
+// PDF извлечение: неплатените фактури на клиента към днешна дата.
+async function orStatementPdf(B0: any): Promise<Uint8Array> {
+  const { PDFDocument, rgb, fontkit } = await pdfLib();
+  const assets = await pdfAssets();
+  const en = B0.en, seller = B0.seller;
+  const doc = await PDFDocument.create();
+  doc.registerFontkit(fontkit);
+  const F = await doc.embedFont(assets.fontReg, { subset: true });
+  const B = await doc.embedFont(assets.fontBold, { subset: true });
+  const logoImg = assets.logo ? await doc.embedPng(assets.logo) : null;
+  const W = 595.28, H = 841.89, M = 40, CW = W - 2 * M;
+  const black = rgb(0.07, 0.07, 0.07), grey = rgb(0.45, 0.45, 0.45), lineC = rgb(0.75, 0.75, 0.78), red = rgb(0.72, 0.11, 0.11);
+  let page = doc.addPage([W, H]);
+  let y = H - M;
+  const text = (t: any, x: number, yy: number, size: number, opt?: any) => page.drawText(String(t == null ? "" : t), { x, y: yy, size, font: opt?.bold ? B : F, color: opt?.color || black });
+  const right = (t: any, xr: number, yy: number, size: number, opt?: any) => { const f = opt?.bold ? B : F; const s = String(t == null ? "" : t); page.drawText(s, { x: xr - f.widthOfTextAtSize(s, size), y: yy, size, font: f, color: opt?.color || black }); };
+  const m2 = (n: number) => en ? n.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : moneyFmt(n);
+  if (logoImg) { const lh = 42, lw = lh * logoImg.width / logoImg.height; page.drawImage(logoImg, { x: M, y: y - lh, width: lw, height: lh }); }
+  else text(B0.sName, M, y - 20, 16, { bold: true });
+  right(B0.sName, W - M, y - 14, 10, { bold: true });
+  right(`${en ? "VAT" : "ЕИК"} ${en ? (seller.vat || seller.eik) : seller.eik}`, W - M, y - 27, 8.5, { color: grey });
+  y -= 52; page.drawLine({ start: { x: M, y }, end: { x: W - M, y }, thickness: 1.2, color: black });
+  y -= 24;
+  const title = en ? "STATEMENT OF OUTSTANDING INVOICES" : "ИЗВЛЕЧЕНИЕ ЗА НЕПЛАТЕНИ ФАКТУРИ";
+  text(title, (W - B.widthOfTextAtSize(title, 14)) / 2, y, 14, { bold: true });
+  y -= 22;
+  text(en ? "Customer: " : "Клиент: ", M, y, 10); text(B0.clientName, M + F.widthOfTextAtSize(en ? "Customer: " : "Клиент: ", 10), y, 10, { bold: true });
+  right(`${en ? "As of" : "Към дата"}: ${fmtDMY(B0.today)}`, W - M, y, 10);
+  y -= 20;
+  const cols = [
+    { h: en ? "Invoice No" : "Фактура №", w: 92, r: false }, { h: en ? "Date" : "Дата", w: 66, r: false }, { h: en ? "Due date" : "Падеж", w: 66, r: false },
+    { h: en ? "Days late" : "Дни закъснение", w: 76, r: true }, { h: en ? "Amount" : "Сума", w: 72, r: true }, { h: en ? "Paid" : "Платено", w: 68, r: true }, { h: en ? "Outstanding" : "Остатък", w: CW - 440, r: true },
+  ];
+  const newPage = () => { page = doc.addPage([W, H]); y = H - M; };
+  const row = (cells: string[], opt?: any) => {
+    if (y < 70) newPage();
+    let x = M;
+    cols.forEach((c, i) => { if (c.r) right(cells[i] || "", x + c.w - 4, y, opt?.size || 8.5, opt); else text(cells[i] || "", x + 4, y, opt?.size || 8.5, opt); x += c.w; });
+    y -= 13;
+  };
+  const section = (head: string, rows: any[], total: number, totalLabel: string, late: boolean) => {
+    if (y < 110) newPage();
+    text(head, M, y, 10, { bold: true, color: late ? red : black }); y -= 15;
+    row(cols.map((c) => c.h), { bold: true, size: 8 });
+    page.drawLine({ start: { x: M, y: y + 9 }, end: { x: W - M, y: y + 9 }, thickness: 0.8, color: lineC });
+    rows.forEach((r) => row([r.invoiceNo, fmtDMY(r.docDate) || "", fmtDMY(r.dueDate) || "—", late ? String(r.daysLate) : "", m2(r.amount), r.paid ? m2(r.paid) : "—", m2(r.left)]));
+    page.drawLine({ start: { x: M, y: y + 9 }, end: { x: W - M, y: y + 9 }, thickness: 0.8, color: lineC });
+    y -= 2;
+    right(`${totalLabel}: ${m2(total)} EUR`, W - M - 4, y, 10, { bold: true });
+    y -= 24;
+  };
+  section(en ? "Overdue invoices" : "Просрочени фактури", B0.overdue, B0.overdueTotal, en ? "Total overdue" : "Общо просрочено", true);
+  if (B0.notDue.length) section(en ? "Not yet due (for information)" : "Непадежирали (за информация)", B0.notDue, B0.notDueTotal, en ? "Total not yet due" : "Общо непадежирали", false);
+  if (B0.credits.length) section(en ? "Credit notes to be deducted" : "Кредитни известия за приспадане", B0.credits, B0.creditTotal, en ? "Total credit" : "Общо за приспадане", false);
+  if (y < 110) newPage();
+  const grand = r2(B0.overdueTotal + B0.notDueTotal + B0.creditTotal);
+  right(`${en ? "Total outstanding" : "Общо неплатено"}: ${m2(grand)} EUR`, W - M - 4, y, 11, { bold: true });
+  y -= 30;
+  page.drawRectangle({ x: M, y: y - 50, width: CW, height: 50, borderColor: lineC, borderWidth: 0.8 });
+  text("IBAN: ", M + 8, y - 16, 9); text(seller.iban || "", M + 8 + F.widthOfTextAtSize("IBAN: ", 9), y - 16, 9, { bold: true });
+  text("BIC: ", M + 8, y - 30, 9); text(seller.bic || "", M + 8 + F.widthOfTextAtSize("BIC: ", 9), y - 30, 9, { bold: true });
+  text(String((en ? (seller.bankEn || seller.bank) : seller.bank) || ""), M + 8, y - 43, 8.5, { color: grey });
+  return await doc.save();
+}
+async function orTokenMake(pl: any): Promise<string | null> {
+  const key = ENV("MCP_WRITE_KEY");
+  if (!key) return null;
+  const body = b64u(JSON.stringify({ k: "or", ...pl }));
+  return body + "." + await hmacHex(key, "or|" + body);
+}
+async function orTokenCheck(token: string): Promise<{ pl?: any; err?: any }> {
+  const key = ENV("MCP_WRITE_KEY");
+  const [body, sig] = String(token || "").split(".");
+  const bad = errOut("token_invalid", "Липсва или е грешен кодът за потвърждение — първо overdue_reminder_draft.");
+  if (!key || !body || !sig) return { err: bad };
+  if (!tokenEq(await hmacHex(key, "or|" + body), sig)) return { err: bad };
+  let pl: any = null;
+  try { pl = JSON.parse(unb64u(body)); } catch { /* долу */ }
+  if (!pl || pl.k !== "or") return { err: bad };
+  if (Date.now() > Number(pl.e || 0)) return { err: errOut("token_expired", "Кодът е изтекъл (важи 30 минути) — покажи писмото отново с overdue_reminder_draft.") };
+  return { pl };
+}
+const orRowsOut = (rows: any[]) => rows.map((r) => ({ invoiceNo: r.invoiceNo, date: r.docDate, dueDate: r.dueDate, daysLate: r.daysLate, amount: r.amount, paid: r.paid, left: r.left, ...(r.remindedAt ? { lastReminded: String(r.remindedAt).slice(0, 10) } : {}) }));
+// Историята на напомнянията (app_config recv_reminders {list}) — с условен запис.
+async function orLogMutate(fn: (list: any[]) => any[] | { error: any }): Promise<any> {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const cur = await poCfgRead("recv_reminders");
+    const next = fn(cur.list.slice());
+    if (!Array.isArray(next)) return next;
+    if (await poCfgWrite("recv_reminders", cur, next.slice(-500))) return null;
+  }
+  return errOut("conflict", "Историята на напомнянията се записва в момента — опитай пак след малко.");
+}
+
+WRITE_TOOLS.push({
+  name: "overdue_reminder_draft",
+  description: "ПРОСРОЧЕНИ ВЗЕМАНИЯ — справка + ЧЕРНОВА на напомнително писмо до клиента (нищо не се праща). Вход: client (име или част). По избор: to (друг получател — САМО ако Данко го е написал изрично), lang (bg|en; по подразбиране по държавата на клиента), attachInvoices: true (прикача и PDF копия на просрочените фактури), second: true/false (насила второ/първо напомняне), note (допълнителен абзац от Данко). Връща: таблица на просрочените (№, дата, падеж, дни закъснение, сума, платено, остатък), общо просрочено, непадежиралите (за информация), получателя и откъде е взет, копието, темата и целия текст, дали е второ напомняне (пращано е през последните 14 дни → по-настоятелен текст), прикачените файлове, reminderDraftId и confirmToken (30 мин). Без просрочени фактури връща само съобщение „нищо просрочено“ — без писмо. Покажи на Данко получателя, темата, целия текст и таблицата с бутони „Прати“ / „Поправи“ / „Не пращай“; send_overdue_reminder — САМО след „Прати“.",
+  inputSchema: { type: "object", required: ["client"], properties: {
+    client: { type: "string", description: "Име на клиента или част от него" },
+    to: { type: "string", description: "Друг получател — само ако Данко изрично го е написал" },
+    lang: { type: "string", description: "bg или en (по подразбиране по държавата на клиента)" },
+    attachInvoices: { type: "boolean", description: "Прикачи и PDF копия на просрочените фактури" },
+    second: { type: "boolean", description: "Насила второ (true) или първо (false) напомняне" },
+    note: { type: "string", description: "Допълнителен абзац в писмото, по думите на Данко" },
+  } },
+  run: async (a) => {
+    const b = await orBuild(a);
+    if (b.err) { await mcpAudit("overdue_reminder_draft", a, b.err, null, null, false); return b.err; }
+    if (b.nothing) return { nothingOverdue: true, client: b.client, today: b.today, message: b.message, notDue: orRowsOut(b.notDue || []), notDueTotalEur: b.notDueTotal || 0 };
+    const exp = Date.now() + 30 * 60000;
+    const token = await orTokenMake({
+      c: encodeURIComponent(b.clientName), h: b.hash, e: exp, lg: b.lang, s: b.second ? 1 : 0, ai: b.attachInvoices ? 1 : 0,
+      ...(a.to != null && String(a.to).trim() ? { to: b.to.join(",") } : {}), ...(String(a.note || "").trim() ? { n: encodeURIComponent(String(a.note).trim().slice(0, 1500)) } : {}),
+    });
+    let history: any[] = [];
+    try { history = (await poCfgRead("recv_reminders")).list.filter((x: any) => x && x.status !== "sending" && orKey(x.client) === b.ck).slice(-5).reverse().map((x: any) => ({ date: String(x.at || "").slice(0, 10), to: x.to, invoices: x.invoices, totalEur: x.total, second: !!x.second, ...(x.test ? { test: true } : {}) })); } catch (_e) { /* без история */ }
+    const out = {
+      reminderDraftId: b.hash, confirmToken: token, expiresAt: new Date(exp).toISOString(),
+      client: b.clientName, lang: b.lang, to: b.to, toSource: b.toSource, cc: b.cc || null, replyTo: b.replyTo || null,
+      subject: b.subject, text: b.text, second: b.second, lastReminded: b.lastRemDay,
+      overdue: orRowsOut(b.overdue), overdueTotalEur: b.overdueTotal, notDue: orRowsOut(b.notDue), notDueTotalEur: b.notDueTotal,
+      ...(b.credits.length ? { creditNotes: orRowsOut(b.credits), creditTotalEur: b.creditTotal } : {}),
+      attachments: [(b.en ? "Statement-" : "Izvlechenie-") + b.today + ".pdf", ...b.attInvoiceIds.map((_x: any, i: number) => `${b.en ? "Invoice" : "Faktura"} (${i + 1})`)],
+      history, warnings: b.warnings,
+      next: "Покажи на Данко получателя, темата, целия текст и таблицата с бутони „Прати“ / „Поправи“ / „Не пращай“. send_overdue_reminder — САМО след „Прати“.",
+    };
+    await mcpAudit("overdue_reminder_draft", { client: a.client, to: a.to || null }, { reminderDraftId: b.hash, to: b.to, overdueTotal: b.overdueTotal, invoices: b.overdue.length, second: b.second }, null, null, true);
+    return out;
+  },
+});
+
+WRITE_TOOLS.push({
+  name: "send_overdue_reminder",
+  description: "ЗАПИС: ПРАЩА напомнителното писмо за просрочени фактури от overdue_reminder_draft — САМО след бутон „Прати“ от Данко. Вход: reminderDraftId и confirmToken от черновата. Преди пращане всичко се преизчислява: ако междувременно е отбелязано плащане, сменен е имейл или е минал денят — отказ (draft_changed) и се прави нова чернова. Праща от адреса на Системата с копие до офиса, прикача извлечението (и фактурите, ако така е била черновата), отбелязва на вземанията кога и на кого е напомнено (личи във Вземания на бутона „✉ Напомни ✓“) и записва писмото в историята. Един код = едно писмо.",
+  inputSchema: { type: "object", required: ["reminderDraftId", "confirmToken"], properties: {
+    reminderDraftId: { type: "string", description: "От overdue_reminder_draft" },
+    confirmToken: { type: "string", description: "Кодът от overdue_reminder_draft (важи 30 минути)" },
+  } },
+  run: async (a) => {
+    const fail = async (r: any) => { await mcpAudit("send_overdue_reminder", { reminderDraftId: a.reminderDraftId }, r, null, null, false); return r; };
+    const tk = await orTokenCheck(a.confirmToken);
+    if (tk.err) return fail(tk.err);
+    const pl = tk.pl;
+    if (String(a.reminderDraftId || "") !== String(pl.h)) return fail(errOut("token_invalid", "Кодът не е за тази чернова — първо overdue_reminder_draft."));
+    let cName = "", note = "";
+    try { cName = decodeURIComponent(String(pl.c || "")); note = pl.n ? decodeURIComponent(String(pl.n)) : ""; } catch { return fail(errOut("token_invalid", "Грешен код за потвърждение.")); }
+    const b = await orBuild({ client: cName, lang: pl.lg, second: !!pl.s, attachInvoices: !!pl.ai, ...(pl.to ? { to: pl.to } : {}), ...(note ? { note } : {}) });
+    if (b.err) return fail(b.err);
+    if (b.nothing) return fail(errOut("draft_changed", `${b.client} вече няма просрочени фактури (отбелязано е плащане) — писмото НЕ е изпратено.`));
+    if (b.hash !== pl.h) return fail(errOut("draft_changed", "Данните са се променили след черновата (отбелязано плащане, друг имейл или нов ден) — писмото НЕ е изпратено. Направи нова чернова с overdue_reminder_draft и я покажи пак на Данко."));
+    // Един код = едно писмо: заемане в историята преди пращането.
+    const nowIso = new Date().toISOString();
+    const entryBase = { id: pl.h, client: b.clientName, to: b.to.join(", "), cc: b.cc || "", invoices: b.overdue.map((r: any) => r.invoiceNo), total: b.overdueTotal, second: !!b.second, lang: b.lang, via: "mcp", ...(b.testRecipient ? { test: true } : {}) };
+    const claim = await orLogMutate((list) => {
+      const prev = list.find((x: any) => x && x.id === pl.h);
+      if (prev && prev.status === "sent") return { error: errOut("token_used", "Това писмо вече е изпратено с този код — не се праща втори път.").error } as any;
+      if (prev && Date.now() - Date.parse(prev.at || "") < 2 * 60000) return { error: errOut("in_progress", "Писмото се праща в момента — изчакай малко.").error } as any;
+      return [...list.filter((x: any) => !(x && x.id === pl.h)), { ...entryBase, at: nowIso, status: "sending" }];
+    });
+    if (claim && claim.error) return fail(claim);
+    const dropClaim = async () => { try { await orLogMutate((list) => list.filter((x: any) => !(x && x.id === pl.h && x.status === "sending"))); } catch (_e) { /* изтича само след 2 мин */ } };
+    let atts: { name: string; content: string }[] = [];
+    try {
+      atts.push({ name: (b.en ? "Statement-" : "Izvlechenie-") + b.today + ".pdf", content: b64(await orStatementPdf(b)) });
+      for (const id of b.attInvoiceIds) {
+        const d = await loadDoc(id);
+        if (!d || !d.posted) continue;
+        atts.push({ name: (b.en ? "Invoice-" : "Faktura-") + String(d.docNo || id).replace(/[^\w.-]+/g, "_") + ".pdf", content: b64(await buildDocumentPdf(d, b.seller, false)) });
+      }
+    } catch (e: any) { await dropClaim(); return fail(errOut("pdf_failed", "Извлечението не можа да се направи: " + String((e && e.message) || e).slice(0, 200) + " — писмото НЕ е изпратено.")); }
+    const to = b.testRecipient ? [b.testRecipient] : b.to;
+    const cc = b.testRecipient ? [] : (b.cc ? [b.cc] : []);
+    const subject = (b.testRecipient ? `[ТЕСТ — за ${b.clientName} <${b.to.join(", ")}>] ` : "") + b.subject;
+    try { await brevoSendDoc(to, cc, subject, b.text, atts, b.replyTo || undefined); }
+    catch (e: any) { await dropClaim(); return fail(errOut("email_failed", "Писмото НЕ е изпратено: " + String((e && e.message) || e).slice(0, 240))); }
+    const warn: string[] = [];
+    // Историята + отметката по вземанията (тестовите писма не бележат вземанията).
+    try { const r = await orLogMutate((list) => [...list.filter((x: any) => !(x && x.id === pl.h)), { ...entryBase, at: nowIso, status: "sent" }]); if (r && r.error) warn.push("Писмото е изпратено, но не се записа в историята: " + r.error.message); }
+    catch (e: any) { warn.push("Писмото е изпратено, но не се записа в историята: " + String((e && e.message) || e).slice(0, 160)); }
+    if (!b.testRecipient) {
+      try {
+        const ids = new Set(b.overdue.map((r: any) => String(r.id)));
+        let done = false;
+        for (let attempt = 0; attempt < 6 && !done; attempt++) {
+          const cur = await poCfgRead("receivables");
+          const list = cur.list.map((p: any) => (p && ids.has(String(p.id)) && !p.paid) ? { ...p, remindedAt: nowIso, remindedTo: b.to.join(", ") } : p);
+          done = await poCfgWrite("receivables", cur, list);
+        }
+        if (!done) warn.push("Писмото е изпратено, но отметката „напомнено“ не се записа по вземанията (Системата пише в момента).");
+      } catch (e: any) { warn.push("Писмото е изпратено, но отметката „напомнено“ не се записа: " + String((e && e.message) || e).slice(0, 160)); }
+    }
+    const out = { ok: true, sent: true, client: b.clientName, to, cc, subject, invoices: b.overdue.map((r: any) => r.invoiceNo), overdueTotalEur: b.overdueTotal, second: !!b.second,
+      attachments: atts.map((x) => x.name), ...(b.testRecipient ? { testMode: `ТЕСТ: писмото отиде до ${b.testRecipient}, не до ${b.to.join(", ")}; вземанията не са отбелязани.` } : {}), warnings: warn };
+    await mcpAudit("send_overdue_reminder", { reminderDraftId: pl.h }, { client: b.clientName, to, cc, invoices: out.invoices, total: b.overdueTotal, second: !!b.second, attachments: out.attachments, ...(b.testRecipient ? { test: true } : {}) }, null, null, true);
+    return out;
+  },
+});
+
 /* ============ ЗАДАЧИ И НАПОМНЯНИЯ („📝 Какво имам да правя“) ============
    Същите списъци и същият формат като бележника на заглавната страница
    (danko-todo.js): app_config <cfg>.data.items[] = {id, t, done, at, from?,
@@ -5044,11 +5703,11 @@ export const _oaTest = { oaLetter, oaIsBg, oaNum };
 
 export const _coTest = { coTok, coScore, coNoShape, coWordEq };
 
-const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft", "create_order_draft", "confirm_order", "clone_product_draft", "confirm_product_clone", "order_confirmation_draft", "send_order_confirmation", "add_todo", "complete_todo", "delete_todo"]);
+const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "email_document", "discard_draft", "record_payment", "create_purchase_order_draft", "send_purchase_order", "cancel_purchase_order_draft", "create_order_draft", "confirm_order", "clone_product_draft", "confirm_product_clone", "order_confirmation_draft", "send_order_confirmation", "add_todo", "complete_todo", "delete_todo", "invoice_draft_from_sale", "overdue_reminder_draft", "send_overdue_reminder"]);
 
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.11.0" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.12.0" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }
@@ -5086,7 +5745,7 @@ async function handleRpc(msg: any, access: Access): Promise<any | null> {
       serverInfo: SERVER_INFO,
       instructions: "Справки от ERP-то на Данко Системс (металообработка, Пловдив). Суми: EUR без ДДС, освен където е казано друго. Отговаряй на български."
         + (writeOn
-          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft. Клиентски заявки: find_client → match_order_lines → изясняваш с Данко неясните изделия и цени (с бутони) → create_order_draft → показваш клиент, адрес, редове, цени, сума, срок и предупрежденията с бутони „Създай заявката“ / „Поправи“ / „Откажи“ → confirm_order САМО след „Създай заявката“; при „Откажи“ — discard_draft с orderDraftId. След създадена заявка предложи потвърждение към клиента („получена и планирана“): order_confirmation_draft → показваш получателя, темата и целия текст с бутони „Изпрати потвърждението“ / „Не пращай“ → send_order_confirmation САМО след „Изпрати потвърждението“. Никога не пускай заявка в производство и не променяй съществуващи заявки. Ново изделие по образец („като X, но с други …“): product_tree на образеца → изясняваш с Данко кои вложени детайли са различни и суфикса на варианта → clone_product_draft → показваш новото дърво (нови/общи), имената, себестойността преди/след и кои чакат чертеж с бутони „Създай изделието“ / „Поправи“ / „Откажи“ → confirm_product_clone САМО след „Създай изделието“; при „Откажи“ — discard_draft с cloneDraftId. Старото изделие и рецептата му никога не се променят; чертежите на новите детайли ги качва офисът. Задачи и напомняния (бележникът „Какво имам да правя“): add_todo записва веднага (без чернова) и показваш какво и при кого е записано; „какво имам да правя“ / „какво има Таня“ → list_todos; „готово е …“ → complete_todo; при неясен човек или ред — питаш с бутони; delete_todo само след бутон „Изтрий“."
+          ? " С този ключ може и ЗАПИС: проформи и фактури — винаги чернова → показваш на Данко номер, суми и PDF → издаваш САМО след изрично „ОК“ от него в чата. Никога не издавай и не пращай имейл без това „ОК“. Фактура за вече направена продажба: unbilled_sales („кои продажби не са фактурирани“) → invoice_draft_from_sale (по номерата на продажбите; няколко продажби на един клиент → една фактура само ако Данко каже така) → показваш номер, суми, предупрежденията и PDF → issue_document САМО след „ОК“. Плащания по СМС от банката: match_bank_payment → показваш фактура, клиент, сума и остатък → record_payment САМО след „Да“ от Данко (освен ако match върне autoConfirm: true). Поръчка на материали: suggest_material_supplier → create_purchase_order_draft (по един доставчик) → показваш доставчик, позиции, сума и писмото с бутони „Поръчай“ / „Друг доставчик“ / „Откажи“ → send_purchase_order САМО след „Поръчай“; при „Откажи“ — cancel_purchase_order_draft. Клиентски заявки: find_client → match_order_lines → изясняваш с Данко неясните изделия и цени (с бутони) → create_order_draft → показваш клиент, адрес, редове, цени, сума, срок и предупрежденията с бутони „Създай заявката“ / „Поправи“ / „Откажи“ → confirm_order САМО след „Създай заявката“; при „Откажи“ — discard_draft с orderDraftId. След създадена заявка предложи потвърждение към клиента („получена и планирана“): order_confirmation_draft → показваш получателя, темата и целия текст с бутони „Изпрати потвърждението“ / „Не пращай“ → send_order_confirmation САМО след „Изпрати потвърждението“. Никога не пускай заявка в производство и не променяй съществуващи заявки. Ново изделие по образец („като X, но с други …“): product_tree на образеца → изясняваш с Данко кои вложени детайли са различни и суфикса на варианта → clone_product_draft → показваш новото дърво (нови/общи), имената, себестойността преди/след и кои чакат чертеж с бутони „Създай изделието“ / „Поправи“ / „Откажи“ → confirm_product_clone САМО след „Създай изделието“; при „Откажи“ — discard_draft с cloneDraftId. Старото изделие и рецептата му никога не се променят; чертежите на новите детайли ги качва офисът. Просрочени вземания („направи справка на X за просрочените и им пиши“): overdue_reminder_draft → показваш получател, тема, целия текст и таблицата с бутони „Прати“ / „Поправи“ / „Не пращай“ → send_overdue_reminder САМО след „Прати“; без просрочени фактури казваш „нищо просрочено“ и не пращаш нищо; друг получател — само ако Данко изрично го е написал, с нова чернова. Задачи и напомняния (бележникът „Какво имам да правя“): add_todo записва веднага (без чернова) и показваш какво и при кого е записано; „какво имам да правя“ / „какво има Таня“ → list_todos; „готово е …“ → complete_todo; при неясен човек или ред — питаш с бутони; delete_todo само след бутон „Изтрий“."
           : " Само четене — никакъв запис."),
     });
   }
