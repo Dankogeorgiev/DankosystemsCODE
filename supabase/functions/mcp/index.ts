@@ -7202,6 +7202,8 @@ function tdRowOut(i: any, today: string) {
   return {
     id: String(i.id), text: String(i.t || ""), at: i.at || "", due: due || null, done: !!i.done, from: i.from || null,
     ...(i.sent ? { sentToOther: true } : {}),
+    // 📎 прикачените от заглавната страница файлове (danko-todo.js, v1249) — само име и връзка.
+    ...(Array.isArray(i.files) && i.files.length ? { files: i.files.slice(0, 10).map((x: any) => ({ name: String((x && x.name) || ""), url: String((x && x.url) || "") })) } : {}),
     ...(due && !i.done ? (due < today ? { overdue: true } : (due === today ? { today: true } : {})) : {}),
   };
 }
@@ -7214,7 +7216,7 @@ const tdLinkedCfg = (row: any, ownCfg: string): string => {
 
 TOOLS.push({
   name: "list_todos",
-  description: "Задачи и напомняния от бележника „📝 Какво имам да правя“ на заглавната страница. Вход: person (име: Таня, Миро, Григор, Деси; празно = Данко), includeDone (и свършените), limit (по подразбиране 30). Връща редовете {id, text, at, due, done, from}: първо просрочените, после за днес, после останалите (най-новите горе). from = кой е възложил; sentToOther = ред „→ Име: …“ (задача, която Данко е дал на друг).",
+  description: "Задачи и напомняния от бележника „📝 Какво имам да правя“ на заглавната страница. Вход: person (име: Таня, Миро, Григор, Деси; празно = Данко), includeDone (и свършените), limit (по подразбиране 30). Връща редовете {id, text, at, due, done, from, files — прикачените файлове с име и връзка, ако има}: първо просрочените, после за днес, после останалите (най-новите горе). from = кой е възложил; sentToOther = ред „→ Име: …“ (задача, която Данко е дал на друг).",
   sensitive: true,
   inputSchema: { type: "object", properties: {
     person: { type: "string", description: "Чий списък (празно = Данко)" },
@@ -7446,7 +7448,7 @@ const WRITE_TOOL_NAMES = new Set(["create_document_draft", "issue_document", "em
 
 /* ---------- MCP протоколът (Streamable HTTP, без сесии) ---------- */
 const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
-const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.14.1" };
+const SERVER_INFO = { name: "danko-systems-erp", title: "Данко Системс — СИСТЕМАТА", version: "1.14.2" };
 
 function rpcResult(id: any, result: any) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id: any, code: number, message: string) { return { jsonrpc: "2.0", id: id === undefined ? null : id, error: { code, message } }; }

@@ -2,7 +2,9 @@
    ВСЕКИ офис профил (isAdmin) има СВОЙ списък и вижда САМО него.
    Хранилище: app_config id = "todo_<имейл>" (исторически: Данко → danko_todo,
    Григор → todo_grigor). Формат: { items: [{id, t, done, at, from?, byCfg?, orig?, notified?,
-   sent?, link?, toCfg?, due?}] }. link връзва задачата при човека с реда „→ Име: …“ при
+   sent?, link?, toCfg?, due?, files?}] }. files = [{name, url, path, size, type}] —
+   прикачените файлове (📎, v1249; качват се в кофата „drawings", папка todo/<списък>/;
+   при възложена задача се огледват и в другия ѝ край). link връзва задачата при човека с реда „→ Име: …“ при
    възложителя (отметне ли я човекът, отмята се и при възложителя); due = ГГГГ-ММ-ДД
    (идва от Claude в чата: „напомни ми в петък…“). В СЪЩИТЕ списъци пише и Claude
    (MCP: add_todo / complete_todo / delete_todo) — форматът там е огледало на този файл.
@@ -105,6 +107,53 @@ function todoSorted(items) {
     String(b.at || "").localeCompare(String(a.at || "")));
 }
 
+/* ---------- 📎 Прикачени файлове ---------- */
+const TODO_FILE_MAX = 20 * 1024 * 1024;   // 20 MB на файл
+function todoPickFiles() {
+  return new Promise(resolve => {
+    const inp = document.createElement("input");
+    inp.type = "file"; inp.multiple = true; inp.style.display = "none";
+    let done = false;
+    const fin = list => { if (done) return; done = true; inp.remove(); resolve(list); };
+    inp.addEventListener("change", () => fin([...(inp.files || [])]));
+    inp.addEventListener("cancel", () => fin([]));
+    document.body.appendChild(inp);
+    inp.click();
+  });
+}
+async function todoUploadFiles(files) {
+  const me = todoMe();
+  if (!me || !files || !files.length) return [];
+  const big = files.filter(f => f.size > TODO_FILE_MAX);
+  if (big.length) { alert("Твърде голям файл (над 20 MB): " + big.map(f => f.name).join(", ")); return []; }
+  const bucket = (typeof BUCKET !== "undefined" && BUCKET) || "drawings";
+  const safe = n => (typeof safeName === "function") ? safeName(n) : String(n || "file").replace(/[^a-zA-Z0-9._-]/g, "_").slice(-60);
+  const out = [];
+  for (const file of files) {
+    const rnd = (window.crypto && crypto.randomUUID) ? crypto.randomUUID().replace(/-/g, "").slice(0, 16) : Math.random().toString(36).slice(2, 12);
+    const path = `todo/${me.cfg}/${Date.now()}-${rnd}-${safe(file.name)}`;
+    const up = await sb.storage.from(bucket).upload(path, file);
+    if (up.error) { alert(`Файлът „${file.name}“ не се качи: ${up.error.message}`); continue; }
+    const { data: pub } = sb.storage.from(bucket).getPublicUrl(path);
+    out.push({ name: file.name, url: (pub && pub.publicUrl) || "", path, size: file.size, type: file.type || "" });
+  }
+  return out;
+}
+/* Възложена задача: файловете на моя ред се огледват в другия ѝ край (по link). */
+async function todoMirrorFiles(it) {
+  const me = todoMe();
+  if (!it || !it.link || !me) return;
+  const other = it.sent ? it.toCfg : it.byCfg;
+  if (!todoIsCfg(other) || other === me.cfg) return;
+  try {
+    await todoMutate(other, items => {
+      const l = items.find(r => r && r.link === it.link && !!r.sent !== !!it.sent);
+      if (l) { if ((it.files || []).length) l.files = it.files.map(x => ({ ...x })); else delete l.files; }
+      return items;
+    });
+  } catch (e) { /* другият край остава без файла — не спира работата */ }
+}
+
 /* ---------- „Кажи на Юлия да …" ---------- */
 function todoParseAssign(text) {
   const me = todoMe();
@@ -145,9 +194,10 @@ function todoRenderInto(box) {
     return `
     <div class="todo-row ${i.done ? "done" : ""}${remind ? " remind" : ""}${i.sent ? " sent" : ""}${dueCls ? " due" + dueCls.trim() : ""}" data-id="${esc(i.id)}">
       <input type="checkbox" class="todo-chk" ${i.done ? "checked" : ""} title="Свършено" />
-      <span class="todo-text">${i.from ? `<b class="todo-from">от ${esc(i.from)}:</b> ` : ""}${remind ? "⏰ " : ""}${esc(i.t)}</span>
+      <span class="todo-text">${i.from ? `<b class="todo-from">от ${esc(i.from)}:</b> ` : ""}${remind ? "⏰ " : ""}${esc(i.t)}${(Array.isArray(i.files) && i.files.length) ? `<span class="todo-files">${i.files.map((f, n) => `<span class="todo-filechip"><a href="${esc(/^https?:\/\//i.test(String(f.url || "")) ? f.url : "#")}" target="_blank" rel="noopener" title="Отвори файла">📎 ${esc(f.name || "файл")}</a><button type="button" class="todo-file-x" data-n="${n}" title="Махни файла от бележката">×</button></span>`).join("")}</span>` : ""}</span>
       ${due ? `<span class="todo-due${dueCls}" title="${dueCls === " late" ? "Просрочено — срокът беше " : "Срок: "}${fmtD(due)}">📅 ${dueTxt}</span>` : ""}
       <span class="todo-date" title="Записана на">${fmtD(i.at)}</span>
+      <button class="todo-file" title="Прикачи файл към тази бележка">📎</button>
       <button class="todo-del" title="Изтрий">×</button>
     </div>`;
   }).join("") || `<p class="todo-empty">Списъкът е празен — запиши си първата задача.</p>`;
@@ -183,6 +233,49 @@ function todoRenderInto(box) {
           return items;
         });
       } catch (e) { /* свързаният ред не спира работата */ }
+    }
+    todoRender();
+  }));
+  // 📎 Прикачване на файл(ове) към реда.
+  box.querySelectorAll(".todo-file").forEach(b => b.addEventListener("click", async () => {
+    const id = b.closest(".todo-row").dataset.id;
+    const picked = await todoPickFiles();
+    if (!picked.length) return;
+    b.disabled = true; b.textContent = "⏳";
+    const up = await todoUploadFiles(picked);
+    if (up.length) {
+      let it = null;
+      const ok = await todoMine(items => {
+        const x = items.find(r => r && String(r.id) === id);
+        if (!x) return items;
+        x.files = [...(Array.isArray(x.files) ? x.files : []), ...up];
+        it = { ...x };
+        return items;
+      });
+      if (ok && !it) alert("Бележката вече я няма — файлът не е прикачен.");
+      if (ok && it) await todoMirrorFiles(it);
+    }
+    todoRender();
+  }));
+  // × до файла: маха го от бележката (и от другия край на възложена задача).
+  box.querySelectorAll(".todo-file-x").forEach(b => b.addEventListener("click", async () => {
+    const id = b.closest(".todo-row").dataset.id, n = Number(b.dataset.n);
+    const cur = (TODO_ITEMS || []).find(r => r && String(r.id) === id);
+    const f = cur && Array.isArray(cur.files) ? cur.files[n] : null;
+    if (!f || !confirm(`Да махна ли файла „${f.name || "файл"}“ от бележката?`)) return;
+    let it = null;
+    const ok = await todoMine(items => {
+      const x = items.find(r => r && String(r.id) === id);
+      if (!x || !Array.isArray(x.files)) return items;
+      x.files = x.files.filter(y => !(y && y.path === f.path && y.url === f.url));
+      if (!x.files.length) delete x.files;
+      it = { ...x };
+      return items;
+    });
+    if (ok && it) {
+      await todoMirrorFiles(it);
+      // Самият файл се трие от хранилището (без грешка, ако не стане).
+      try { if (f.path) await sb.storage.from((typeof BUCKET !== "undefined" && BUCKET) || "drawings").remove([f.path]); } catch (e) {}
     }
     todoRender();
   }));
@@ -257,23 +350,26 @@ async function todoLinkOld() {
 }
 
 /* ---------- Добавяне ---------- */
-async function todoAdd(inputId) {
+async function todoAdd(inputId, files) {
   const inp = document.getElementById(inputId || "todo-new");
   if (!inp) return;
-  const t = (inp.value || "").trim();
+  files = Array.isArray(files) && files.length ? files : null;
+  // Само файл, без текст → бележката носи името на файла.
+  const t = (inp.value || "").trim() || (files ? files.map(f => f.name).join(", ") : "");
   if (!t) return;
   const me = todoMe();
+  const withFiles = o => (files ? { ...o, files: files.map(f => ({ ...f })) } : o);
   // Възлагане: „Кажи на Юлия да …" → отива в НЕЙНИЯ списък.
   const asg = todoParseAssign(t);
   if (asg) {
     const link = "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    const ok = await todoPushTo(asg.target.cfg, {
+    const ok = await todoPushTo(asg.target.cfg, withFiles({
       id: String(Date.now()), t: asg.text, orig: asg.orig, done: 0,
       at: new Date().toISOString(), from: me.name, byCfg: me.cfg, link,
-    });
+    }));
     if (ok) {
       // Копие и при изпращача: „→ Юлия: …" — да се вижда какво е възложено (link го връзва със задачата).
-      await todoMine(items => [{ id: "s" + Date.now(), t: `→ ${asg.target.name}: ${asg.orig}`, done: 0, at: new Date().toISOString(), sent: 1, link, toCfg: asg.target.cfg }, ...items]);
+      await todoMine(items => [withFiles({ id: "s" + Date.now(), t: `→ ${asg.target.name}: ${asg.orig}`, done: 0, at: new Date().toISOString(), sent: 1, link, toCfg: asg.target.cfg }), ...items]);
       todoRender();
       inp.value = "";
       inp.placeholder = `✓ изпратено в To do на ${asg.target.name}`;
@@ -281,9 +377,20 @@ async function todoAdd(inputId) {
     }
     return;
   }
-  if (await todoMine(items => [{ id: String(Date.now()), t, done: 0, at: new Date().toISOString() }, ...items])) inp.value = "";
+  if (await todoMine(items => [withFiles({ id: String(Date.now()), t, done: 0, at: new Date().toISOString() }), ...items])) inp.value = "";
   todoRender();
   inp.focus();
+}
+/* 📎 до „Добави": нова бележка с прикачен файл (текстът от полето, ако има). */
+async function todoAddWithFiles(inputId, btn) {
+  const picked = await todoPickFiles();
+  if (!picked.length) return;
+  const old = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "⏳"; }
+  try {
+    const up = await todoUploadFiles(picked);
+    if (up.length) await todoAdd(inputId, up);
+  } finally { if (btn) { btn.disabled = false; btn.textContent = old; } }
 }
 function todoPlaceholder() {
   const me = todoMe();
@@ -331,6 +438,10 @@ async function todoApplyAccess() {
     if (wInp) wInp.addEventListener("keydown", e => {
       if (e.key === "Enter") { e.preventDefault(); todoAdd("todo-new-w"); }
     });
+    [["todo-attach", "todo-new"], ["todo-attach-w", "todo-new-w"]].forEach(([bid, iid]) => {
+      const b = document.getElementById(bid);
+      if (b) b.addEventListener("click", () => todoAddWithFiles(iid, b));
+    });
     ["todo-refresh", "todo-refresh-w"].forEach(id => {
       const b = document.getElementById(id);
       if (b) b.addEventListener("click", todoRefresh);
@@ -367,7 +478,7 @@ function todoPrint() {
   </style></head><body>
     <h1>📝 To do — ${esc(me.name)}</h1>
     <div class="sub">${today}${items.length ? ` · ${items.filter(i => !i.done).length} за правене` : ""}</div>
-    ${items.map(i => `<div class="row${i.done ? " done" : ""}"><div class="bx"></div><div class="tx">${i.from ? `<span class="from">от ${esc(i.from)}:</span> ` : ""}${esc(i.t)}${todoDueOk(i.due) ? ` <b>(срок ${fmtD(i.due)})</b>` : ""}</div><div class="dt">${fmtD(i.at)}</div></div>`).join("") || `<p style="font-size:16pt">Списъкът е празен.</p>`}
+    ${items.map(i => `<div class="row${i.done ? " done" : ""}"><div class="bx"></div><div class="tx">${i.from ? `<span class="from">от ${esc(i.from)}:</span> ` : ""}${esc(i.t)}${todoDueOk(i.due) ? ` <b>(срок ${fmtD(i.due)})</b>` : ""}${(Array.isArray(i.files) && i.files.length) ? ` <span style="color:#555">📎 ${i.files.map(f => esc(f.name || "файл")).join(", ")}</span>` : ""}</div><div class="dt">${fmtD(i.at)}</div></div>`).join("") || `<p style="font-size:16pt">Списъкът е празен.</p>`}
     <button class="noprint" onclick="window.print()">🖨 Печат</button>
   </body></html>`);
   w.document.close();

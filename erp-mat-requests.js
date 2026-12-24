@@ -627,9 +627,157 @@ function matreqDeliveredSince(code, name, mid, sinceIso) {
   });
   return { total: Math.round(total * 1000) / 1000, docs };
 }
+/* Двата изгледа на „🗓 Планувани за поръчка": 📋 списък (както досега) и
+   📦 кутии по доставчик (Данко, 24.12.2026). Изборът се помни на устройството. */
+let MATREQ_PL_MODE = null;
+function matreqPlMode() {
+  if (!MATREQ_PL_MODE) { try { MATREQ_PL_MODE = localStorage.getItem("matreq_pl_mode"); } catch (e) {} }
+  return MATREQ_PL_MODE === "boxes" ? "boxes" : "list";
+}
+function matreqPlModeBar(mode) {
+  const b = (k, label, tip) => `<button class="btn btn-small ${mode === k ? "btn-primary" : ""}" data-plmode="${k}" title="${tip}">${label}</button>`;
+  return `<div class="erp-toolbar" style="margin:0 0 8px">${b("list", "📋 Списък", "Всички планувани материали в един списък")}${b("boxes", "📦 Кутии по доставчик", "Всеки доставчик има своя кутия с материалите, които трябва да се поръчат от него")}</div>`;
+}
+function matreqPlModeWire(box) {
+  box.querySelectorAll("[data-plmode]").forEach(b => b.addEventListener("click", () => {
+    MATREQ_PL_MODE = b.dataset.plmode;
+    try { localStorage.setItem("matreq_pl_mode", MATREQ_PL_MODE); } catch (e) {}
+    matreqRenderPlanned(box);
+  }));
+}
+/* Отворените поръчки от Регистъра (запитване / поръчано, без тестовите) за
+   този материал — за да не се поръча втори път. */
+function matreqOpenOrdersFor(code, name) {
+  const c = String(code || "").trim().toLowerCase();
+  const nm = String(name || "").toLowerCase().replace(/\s+/g, " ").trim();
+  const out = [];
+  (MATREQ || []).forEach(r => {
+    if (!r || r.status === "доставено" || r.test) return;
+    (r.items || []).forEach(i => {
+      const ic = String(i.code || "").trim().toLowerCase(), inm = String(i.name || "").toLowerCase().replace(/\s+/g, " ").trim();
+      if ((c && ic === c) || (nm && inm === nm)) out.push({ supplier: r.supplier || "", date: r.date || "", expected: r.expected || "", status: r.status || "", qty: Number(i.qty) || 0, unit: i.unit || "" });
+    });
+  });
+  return out;
+}
+const MATREQ_NOSUP = "__без__";
+/* Чистото групиране (без DOM) — планираните редове → кутии по доставчик. */
+function matreqPlannedBoxes(list) {
+  const boxes = new Map();
+  (list || []).forEach(r => {
+    const supps = matreqSuppForMat(r.code, r.name, r.mid);
+    const want = String(r.supplier || "").trim();
+    const sup = want ? (matreqCanon(want) || want) : (supps[0] ? supps[0].name : "");
+    const key = sup ? matreqSupKey(sup) : MATREQ_NOSUP;
+    const hit = supps.find(x => matreqSupKey(x.name) === key);
+    const got = matreqDeliveredSince(r.code, r.name, r.mid, r.at);
+    const qty = Number(r.qty) || 0;
+    const left = Math.max(0, Math.round((qty - got.total) * 1000) / 1000);
+    const covered = qty > 0 && left <= 0;
+    const open = matreqOpenOrdersFor(r.code, r.name);
+    const price = (hit && hit.priceEur) || 0;
+    const b = boxes.get(key) || boxes.set(key, { key, name: sup || "Без доставчик", rows: [] }).get(key);
+    b.rows.push({ ...r, supps, sup, got, left, covered, open, price, lastBuy: (hit && hit.last) || "", todo: !covered && !open.length, value: covered ? 0 : left * price });
+  });
+  const out = [...boxes.values()];
+  out.forEach(b => {
+    b.todoN = b.rows.filter(r => r.todo).length;
+    b.value = b.rows.filter(r => r.todo).reduce((s2, r) => s2 + r.value, 0);
+    b.rows.sort((a, c) => (c.todo - a.todo) || String(a.name || "").localeCompare(String(c.name || ""), "bg", { numeric: true }));
+  });
+  out.sort((a, c) => ((a.key === MATREQ_NOSUP) - (c.key === MATREQ_NOSUP)) || (c.todoN - a.todoN) || a.name.localeCompare(c.name, "bg"));
+  return out;
+}
+function matreqRenderPlannedBoxes(box) {
+  const boxes = matreqPlannedBoxes(MATREQ_PLANNED || []);
+  const dmy = d => (typeof erpDMY === "function" ? erpDMY(d) : d);
+  const eur = n => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString("bg-BG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const allNames = [...new Set(boxes.filter(b => b.key !== MATREQ_NOSUP).map(b => b.name))];
+  const totalTodo = boxes.reduce((s2, b) => s2 + b.todoN, 0);
+  const openTxt = r => r.open.map(o => `${o.status === "поръчано" ? "поръчано" : "запитване"} ${erpNum(o.qty)} ${o.unit || ""} · ${o.supplier || "?"} · ${dmy(o.date)}${o.expected ? " · очаква се " + dmy(o.expected) : ""}`).join("\n");
+  const moveSel = (r, b) => {
+    const seen = new Set([b.key]);
+    const opts = [`<option value="" selected>${b.key === MATREQ_NOSUP ? "— избери доставчик —" : "премести в…"}</option>`];
+    r.supps.forEach(c => { const k = matreqSupKey(c.name); if (seen.has(k)) return; seen.add(k); opts.push(`<option value="${escapeAttr(c.name)}">${escapeHtml(c.name)}${c.priceEur ? ` · ${Math.round(c.priceEur * 100) / 100} €` : ""}${c.last ? ` · ${dmy(c.last)}` : ""}</option>`); });
+    allNames.forEach(n => { const k = matreqSupKey(n); if (seen.has(k)) return; seen.add(k); opts.push(`<option value="${escapeAttr(n)}">${escapeHtml(n)}</option>`); });
+    opts.push(`<option value="__other__">✏ друг доставчик…</option>`);
+    return `<select class="plb-move" data-id="${escapeAttr(String(r.id))}" style="max-width:190px" title="Премества материала в кутията на друг доставчик (запомня се)">${opts.join("")}</select>`;
+  };
+  const boxHtml = b => `<div class="pl-box" data-box="${escapeAttr(b.key)}">
+      <div class="pl-box-head">
+        <span class="pl-box-name">📦 ${escapeHtml(b.name)}</span>
+        <span class="pl-box-meta">${b.todoN} за поръчка${b.rows.length - b.todoN ? ` · ${b.rows.length - b.todoN} вече поръчани/дошли` : ""}${b.value > 0 ? ` · ≈ ${eur(b.value)} EUR` : ""}</span>
+        <span class="spacer"></span>
+        ${b.key === MATREQ_NOSUP
+          ? '<span class="erp-muted">Избери доставчик на всеки ред — материалът ще отиде в неговата кутия.</span>'
+          : `<label class="erp-inline"><input type="checkbox" class="plb-all" ${b.todoN ? "checked" : ""} /> всички</label>
+        <button class="btn btn-small btn-primary plb-order" title="Отваря готова заявка към ${escapeAttr(b.name)} с отметнатите материали от тази кутия">🛒 Поръчай от кутията</button>`}
+      </div>
+      <table class="report-table erp-table pl-box-table">
+        <thead><tr><th class="pay-chk"></th><th>Код</th><th>Материал</th><th class="num">За поръчка</th><th class="num" title="Плануваното минус доставеното след датата на плануване">Остава да дойде</th><th class="num" title="Последната цена на този доставчик от Покупките">Посл. цена (EUR)</th><th class="num">≈ Стойност (EUR)</th><th>За какво</th><th></th></tr></thead>
+        <tbody>${b.rows.map(r => `<tr class="${r.todo ? "" : "pl-box-done"}">
+          <td class="pay-chk">${b.key === MATREQ_NOSUP ? "" : `<input type="checkbox" class="plb-sel" data-id="${escapeAttr(String(r.id))}" ${r.todo ? "checked" : ""} />`}</td>
+          <td class="t-code" data-label="Код">${escapeHtml(r.code || "")}</td>
+          <td data-label="Материал"><div class="pj-c"><b>${escapeHtml(r.name || "")}</b>${r.open.length ? `<br><span class="erp-co-status" style="background:#dbeafe;color:#1e40af" title="${escapeAttr(openTxt(r))}">🚚 вече ${r.open.some(o => o.status === "поръчано") ? "поръчано" : "запитано"}</span>` : ""}</div></td>
+          <td class="num" data-label="За поръчка"><div class="pj-c"><input type="number" class="plb-qty" data-id="${escapeAttr(String(r.id))}" value="${escapeAttr(String(r.qty || ""))}" step="any" min="0" style="width:88px" title="Количество за поръчка — може да се коригира, запазва се само̀" /> ${escapeHtml(r.unit || "")}${matreqMetalGuessHtml(r.name, r.qty, r.unit, r.mid)}</div></td>
+          <td class="num" data-label="Остава да дойде" ${r.got.docs.length ? `title="${escapeAttr("Дошло след плануването:\n" + r.got.docs.slice(0, 6).join("\n"))}"` : ""}>${r.covered ? '<b style="color:#166534">✓ дошло</b>' : `<b>${erpNum(r.left)}</b>`}</td>
+          <td class="num" data-label="Посл. цена (EUR)"><div class="pj-c">${r.price ? matreqPrice(r.price) : '<span class="erp-muted">—</span>'}${r.lastBuy ? `<br><small class="erp-muted">${dmy(r.lastBuy)}</small>` : ""}</div></td>
+          <td class="num" data-label="≈ Стойност (EUR)">${r.value > 0 ? eur(r.value) : ""}</td>
+          <td data-label="За какво"><div class="pj-c"><small class="erp-muted">${escapeHtml(r.from || "—")}${r.at ? ` · планувано ${dmy(r.at)}` : ""}</small></div></td>
+          <td class="erp-row-actions">${moveSel(r, b)} <button class="btn btn-small btn-danger plb-del" data-id="${escapeAttr(String(r.id))}" title="Маха материала от плануваните">×</button></td>
+        </tr>`).join("")}</tbody>
+      </table>
+    </div>`;
+  box.innerHTML = matreqPlModeBar("boxes") + `
+    <p class="hint">Всеки доставчик има своя кутия с материалите, които чакат да се поръчат от него. В кутията материалът влиза по доставчика, избран при плануването; ако няма избран — по последния, от когото е купуван. Преместваш го в друга кутия от „премести в…“. <b>🛒 Поръчай от кутията</b> отваря готова заявка с отметнатите редове — нищо не се праща без теб. Материалите влизат тук от ⚠ Липсващи по заявки, 🔬 Симулацията и Подготовката на заявка („🗓 Планувай за поръчка“).</p>
+    <div class="pay-cards"><div class="pay-card pay-card-total"><div class="pay-card-l">Чакат поръчка</div><div class="pay-card-v">${totalTodo} материал${totalTodo === 1 ? "" : "а"}</div><div class="pay-card-n">в ${boxes.filter(b => b.todoN).length} кутии · ≈ ${eur(boxes.reduce((s2, b) => s2 + b.value, 0))} EUR по последни цени</div></div></div>
+    ${boxes.length ? boxes.map(boxHtml).join("") : `<p class="report-empty">Няма планувани материали. Пусни 🔬 Симулация на заявка или отвори ⚠ Липсващи по заявки и маркирай кое да се поръча.</p>`}`;
+  matreqPlModeWire(box);
+
+  // Запис на ЕДИН ред: чете плануваните наново, пипа само този ред и записва —
+  // отворен от по-рано екран не връща стари редове.
+  const mutate = async (id, fn) => {
+    await matreqPlannedLoad();
+    const i = (MATREQ_PLANNED || []).findIndex(x => String(x.id) === String(id));
+    if (i < 0) { alert("Този ред вече го няма в плануваните — обновявам списъка."); matreqRenderPlanned(box); return; }
+    if (fn(MATREQ_PLANNED[i], i) === false) return;
+    if (await matreqPlannedSave()) matreqRenderPlanned(box);
+  };
+  box.querySelectorAll(".plb-qty").forEach(inp => inp.addEventListener("change", () => mutate(inp.dataset.id, r => { r.qty = erpToNum(inp.value) || 0; })));
+  box.querySelectorAll(".plb-move").forEach(sel => sel.addEventListener("change", () => {
+    let to = sel.value;
+    if (!to) return;
+    if (to === "__other__") {
+      to = (prompt("Име на доставчика (както е в Покупки / Контакти):", "") || "").trim();
+      if (!to) { sel.value = ""; return; }
+    }
+    mutate(sel.dataset.id, r => { r.supplier = to; });
+  }));
+  box.querySelectorAll(".plb-del").forEach(b => b.addEventListener("click", () => {
+    const r = (MATREQ_PLANNED || []).find(x => String(x.id) === b.dataset.id);
+    if (!r || !confirm(`Да махна ли „${r.name || ""}“ от плануваните?`)) return;
+    mutate(b.dataset.id, (row, i) => { MATREQ_PLANNED.splice(i, 1); });
+  }));
+  box.querySelectorAll(".pl-box").forEach(el => {
+    const b = boxes.find(x => x.key === el.dataset.box); if (!b) return;
+    const all = el.querySelector(".plb-all");
+    if (all) all.addEventListener("change", () => el.querySelectorAll(".plb-sel").forEach(cb => cb.checked = all.checked));
+    const ord = el.querySelector(".plb-order");
+    if (ord) ord.addEventListener("click", () => {
+      const ids = new Set([...el.querySelectorAll(".plb-sel:checked")].map(cb => cb.dataset.id));
+      const sel = b.rows.filter(r => ids.has(String(r.id)));
+      if (!sel.length) { alert("Отметни какво да поръчам от тази кутия."); return; }
+      const again = sel.filter(r => r.open.length);
+      if (again.length && !confirm(`⚠ За ${again.length === 1 ? "този материал" : "тези материали"} вече има отворена поръчка/запитване в Регистъра:\n• ${again.map(r => r.name).slice(0, 8).join("\n• ")}\n\nДа ги включа ли пак?`)) return;
+      // Поръчва се ОСТАТЪКЪТ (плануваното минус вече дошлото); ако е дошло всичко — пълното количество.
+      erpMatReqCompose(sel.map(r => ({ code: r.code || "", name: r.name, qty: (r.covered ? Number(r.qty) : r.left) || 1, unit: r.unit || "бр." })), null, b.name);
+    });
+  });
+}
 async function matreqRenderPlanned(box) {
   box.innerHTML = `<p class="erp-loading">Зареждане…</p>`;
   await matreqPlannedLoad();
+  if (matreqPlMode() === "boxes") return matreqRenderPlannedBoxes(box);
   const list = (MATREQ_PLANNED || []).slice();
   // Избраният при планиране доставчик (напр. от Липсващи материали) излиза пръв.
   const suppsOf = r => {
@@ -641,7 +789,7 @@ async function matreqRenderPlanned(box) {
     return c;
   };
   const rows = list.map((r, i) => ({ ...r, i, supps: suppsOf(r), got: matreqDeliveredSince(r.code, r.name, r.mid, r.at) }));
-  box.innerHTML = `
+  box.innerHTML = matreqPlModeBar("list") + `
     <div class="erp-toolbar" style="margin:0 0 6px">
       <label class="erp-inline"><input type="checkbox" id="pl-all" /> всички</label>
       <button class="btn btn-small btn-primary" id="pl-order" title="Отваря заявка към избрания доставчик с маркираните материали. Ако са към различни доставчици — група по група.">🛒 Поръчай избраните</button>
@@ -673,6 +821,7 @@ async function matreqRenderPlanned(box) {
         <td class="erp-row-actions"><button type="button" class="btn btn-small btn-primary pl-buy" data-id="${escapeAttr(String(r.id))}" title="Поръчай ТОЗИ материал към избрания доставчик — отваря се попълнена заявка. За няколко материала към един доставчик: тикчетата + „🛒 Поръчай избраните" горе.">🛒</button></td>
       </tr>`).join("")}</tbody>
     </table>` : `<p class="report-empty">Няма планувани материали. Пусни 🔬 Симулация на заявка и маркирай с тикчетата кое да се поръча.</p>`}`;
+  matreqPlModeWire(box);
   const allCb = box.querySelector("#pl-all");
   if (allCb) allCb.addEventListener("change", () => box.querySelectorAll(".pl-sel").forEach(cb => cb.checked = allCb.checked));
   // 🛒 на реда: бърза поръчка на ЕДИНИЯ материал към избрания му доставчик.
@@ -1092,7 +1241,7 @@ let MATREQ_PU_AT = 0;       // кога този екран последно е 
 const MATREQ_PU_TTL = 4 * 60 * 60 * 1000;
 async function erpRenderMatRequests(keepCache) {
   const v = erpView();
-  const wantsPurch = MATREQ_NAV.view === "folders" || MATREQ_NAV.view === "bymat" || MATREQ_NAV.view === "journal";
+  const wantsPurch = MATREQ_NAV.view === "folders" || MATREQ_NAV.view === "bymat" || MATREQ_NAV.view === "journal" || MATREQ_NAV.view === "planned";
   const puStale = !keepCache && (!MATREQ_PU_AT || Date.now() - MATREQ_PU_AT > MATREQ_PU_TTL);
   const needPurch = wantsPurch && ((typeof erpPurchases === "undefined" || !erpPurchases) || puStale);
   if (!keepCache || !MATREQ || needPurch) v.innerHTML = `<p class="erp-loading">Зареждане…</p>`;

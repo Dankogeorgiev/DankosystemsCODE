@@ -92,6 +92,8 @@ body {
   padding: 0;
   border-left: none;
 }
+/* 🔑 и „Изход" — на един ред, центрирани под имейла */
+.user-btns { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 .header-center #user-email {
   font-size: 15px;
   font-weight: 700;
@@ -1269,7 +1271,19 @@ tr.times-click:hover td { background: #ecfdf5; }
 .mm-order.pj-wait { background: #fef3c7; border-color: #fcd34d; color: #92400e; }
 .mm-order.pj-other { background: #f1f5f9; border-color: #cbd5e1; color: #475569; }
 .pj-table .mm-order { white-space: normal; border-radius: 10px; }
-@media (max-width: 760px) { .pj-table .pj-c { text-align: right; min-width: 0; } }
+@media (max-width: 760px) { .pj-table .pj-c, .pl-box-table .pj-c { text-align: right; min-width: 0; } }
+/* 📦 Кутии по доставчик (Заявки за материали → Планувани за поръчка) */
+.pl-box { border: 1px solid #bfdbfe; border-radius: 12px; background: #fff; margin: 0 0 16px; overflow: hidden; box-shadow: 0 1px 2px rgba(15, 23, 42, .06); }
+.pl-box-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 14px; background: #eff6ff; border-bottom: 1px solid #bfdbfe; }
+.pl-box-head .spacer { flex: 1; }
+.pl-box-name { font-size: 16px; font-weight: 800; color: #1e3a8a; }
+.pl-box-meta { font-size: 13px; color: #475569; }
+.pl-box .pl-box-table { margin: 0; border: 0; box-shadow: none; }
+.pl-box-table tr.pl-box-done td { background: #f8fafc; color: #64748b; }
+.pl-box[data-box="__без__"] { border-color: #fcd34d; }
+.pl-box[data-box="__без__"] .pl-box-head { background: #fffbeb; border-bottom-color: #fcd34d; }
+.pl-box[data-box="__без__"] .pl-box-name { color: #92400e; }
+@media (max-width: 760px) { .pl-box-table input, .pl-box-table select { font-size: 16px; } }
 
 /* 🔧 ЦЕХ РОГОШ — дневен отчет (удобно и на телефон) */
 #rogosh-view .rog-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
@@ -1787,6 +1801,15 @@ tr.times-click:hover td { background: #ecfdf5; }
 .todo-row.done .todo-text { text-decoration: line-through; color: #94a3b8; }
 .todo-text { flex: 1; line-height: 1.35; }
 .todo-del { border: none; background: none; color: #b91c1c; cursor: pointer; font-size: 15px; padding: 0 4px; }
+/* 📎 Прикачени файлове към бележките */
+.todo-file { border: none; background: none; cursor: pointer; font-size: 15px; padding: 0 4px; opacity: .55; }
+.todo-file:hover, .todo-file:focus { opacity: 1; }
+.todo-files { display: block; margin-top: 4px; }
+.todo-filechip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; margin: 2px 6px 2px 0; padding: 1px 4px 1px 8px; border: 1px solid #c7d2fe; border-radius: 999px; background: #eef2ff; font-size: 12.5px; font-weight: 400; text-decoration: none; animation: none; }
+.todo-filechip a { color: #3730a3; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+.todo-filechip a:hover { text-decoration: underline; }
+.todo-file-x { border: none; background: none; color: #64748b; cursor: pointer; font-size: 14px; line-height: 1; padding: 2px 4px; }
+.todo-file-x:hover { color: #b91c1c; }
 .todo-empty { color: #94a3b8; font-size: 13px; margin: 4px 0; }
 .info-list { overflow: auto; padding: 12px 18px 18px; }
 .info-date { font-weight: 700; color: #0e7490; margin: 14px 0 4px; font-size: 14px; }

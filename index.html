@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>СИСТЕМАТА</title>
-  <link rel="stylesheet" href="styles.css?v=379" />
+  <link rel="stylesheet" href="styles.css?v=380" />
   <link rel="stylesheet" href="erp.css?v=366" />
   <link rel="stylesheet" href="crm.css?v=2" />
 </head>
@@ -30,7 +30,7 @@
       </label>
       <p id="login-error" class="login-error"></p>
       <button type="submit" id="login-submit" class="btn btn-primary btn-block">Вход</button>
-      <p class="login-version">версия 1248</p>
+      <p class="login-version">версия 1249</p>
     </form>
   </div>
 
@@ -58,8 +58,8 @@
 
     <div class="header-zone header-center">
       <span class="user-box"><span id="user-email"></span>
-        <button id="btn-passwd" class="btn btn-small" title="Смяна на паролата на акаунта, с който си влязъл">🔑</button>
-        <button id="btn-logout" class="btn btn-small">Изход</button></span>
+        <span class="user-btns"><button id="btn-passwd" class="btn btn-small" title="Смяна на паролата на акаунта, с който си влязъл">🔑</button>
+        <button id="btn-logout" class="btn btn-small">Изход</button></span></span>
       <div class="hz-plans">
         <button id="btn-loading" class="btn btn-plan" style="display:none" title="Планирането на производството по седмици: всяка заявка със срок се настанява сама, блокчетата се местят с мишката">🗓 Планиране</button>
         <button id="btn-matreq" class="btn btn-plan" title="Доставчици по групи материали (папки): какво сме купували от всеки, с бърза заявка + регистър на заявките — какво чакаме и кога ще дойде">📨 Заявки за материали</button>
@@ -142,6 +142,7 @@
           <div class="todo-addrow">
             <input id="todo-new-w" placeholder="Какво имаш да свършиш? Enter добавя" autocomplete="off" />
             <button id="todo-add-w" class="btn btn-small btn-primary">＋ Добави</button>
+            <button id="todo-attach-w" class="btn btn-small" title="Нова бележка с прикачен файл — ако в полето има текст, файлът се закача към него">📎</button>
             <button id="todo-refresh-w" class="btn btn-small" title="Провери за нови задачи (опреснява се и само на 5 мин)">↻</button>
             <button id="todo-print-w" class="btn btn-small" title="Принтирай списъка — с едри букви и квадратчета за отмятане">🖨</button>
           </div>
@@ -436,6 +437,7 @@
         <div class="todo-addrow">
           <input id="todo-new" placeholder="Какво имаш да свършиш? Enter добавя" autocomplete="off" />
           <button id="todo-add" class="btn btn-small btn-primary">＋ Добави</button>
+          <button id="todo-attach" class="btn btn-small" title="Нова бележка с прикачен файл — ако в полето има текст, файлът се закача към него">📎</button>
           <button id="todo-refresh" class="btn btn-small" title="Провери за нови задачи (опреснява се и само на 5 мин)">↻</button>
           <button id="todo-print" class="btn btn-small" title="Принтирай списъка — с едри букви и квадратчета за отмятане">🖨</button>
         </div>
@@ -774,7 +776,7 @@
   <script src="erp-recipe-test.js?v=5"></script>
   <script src="erp-requirements.js?v=160"></script>
   <script src="erp-missing-materials.js?v=18"></script>
-  <script src="erp-mat-requests.js?v=44"></script>
+  <script src="erp-mat-requests.js?v=45"></script>
   <script src="erp-purchase-journal.js?v=1"></script>
   <script src="erp-rfq.js?v=4"></script>
   <script src="erp-packaging.js?v=71"></script>
@@ -830,9 +832,9 @@
   <script src="assistant.js?v=184"></script>
   <script src="pulse.js?v=241"></script>
   <script src="office-calendar.js?v=3"></script>
-  <script src="info-news.js?v=115"></script>
+  <script src="info-news.js?v=116"></script>
   <script src="erp-qr.js?v=3"></script>
-  <script src="danko-todo.js?v=16"></script>
+  <script src="danko-todo.js?v=17"></script>
   <script src="crm-sales-data.js?v=1"></script>
   <script src="crm-sales-api.js?v=6"></script>
   <script src="crm-sales.js?v=10"></script>
