@@ -447,9 +447,21 @@ function erpRecalcCosts(force) {
   });
 }
 
+// Последното записано в базата (null при грешка — тогава се ползва кешът, както преди).
+async function erpCostCfgFresh(id) {
+  try {
+    const { data, error } = await sb.from("app_config").select("data").eq("id", id).maybeSingle();
+    if (error) return null;
+    return (data && data.data) || {};
+  } catch (e) { return null; }
+}
+
 // Записва/маха ръчна цена ЗА РЕД от рецептата (val=null → маха) и преизчислява.
 async function erpLineCostSave(lineId, val) {
-  ERP.lineCost = ERP.lineCost || {};
+  // Пресен прочит преди записа: ръчните цени ги пише и Claude в чата (нови
+  // изделия, промяна на рецепта) — запис от стар кеш би затрил неговите.
+  const fresh = await erpCostCfgFresh("line_costs");
+  ERP.lineCost = { ...(fresh || ERP.lineCost || {}) };
   if (val === null) delete ERP.lineCost[lineId];
   else ERP.lineCost[lineId] = Number(val);
   const { error } = await sb.from("app_config").upsert(
@@ -461,7 +473,8 @@ async function erpLineCostSave(lineId, val) {
 
 // Записва/маха ръчна цена (val=null → маха) и преизчислява всичко в кеша.
 async function erpManualCostSave(pid, val) {
-  ERP.manualCost = ERP.manualCost || {};
+  const fresh = await erpCostCfgFresh("manual_costs");
+  ERP.manualCost = { ...(fresh || ERP.manualCost || {}) };
   if (val === null) delete ERP.manualCost[pid];
   else ERP.manualCost[pid] = Number(val);
   const { error } = await sb.from("app_config").upsert(

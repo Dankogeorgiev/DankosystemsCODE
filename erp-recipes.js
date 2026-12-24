@@ -40,6 +40,7 @@ function erpRenderRecipe(productId) {
       <button class="btn btn-small btn-primary" id="erp-rl-add">+ Добави ред</button>
       ${typeof erpRecipeAutoMenu === "function" ? '<button class="btn btn-small" id="erp-rl-auto" title="Копирай от подобен · От чертеж (AI) · Шаблони">🪄 Бързо съставяне</button>' : ""}
       <button class="btn btn-small" id="erp-rl-fix" title="Материали/възли най-отпред, операциите в реда на добавяне">↕ Подреди правилно</button>
+      ${typeof erpRecipeHistoryView === "function" ? '<button class="btn btn-small" id="erp-rl-hist" title="Рецептата отпреди всяка промяна през Claude — кой, кога, какво и защо — с „Върни тази версия“">🕓 История</button>' : ""}
       ${readyBadge}
       <span class="spacer"></span>
       <span class="erp-count erp-total-cost">Обща себестойност:
@@ -84,6 +85,8 @@ function erpRenderRecipe(productId) {
   document.getElementById("erp-rl-add").addEventListener("click", () => erpAddRecipeLine(productId));
   const autoBtn = document.getElementById("erp-rl-auto");
   if (autoBtn) autoBtn.addEventListener("click", () => erpRecipeAutoMenu(productId));
+  const histBtn = document.getElementById("erp-rl-hist");
+  if (histBtn) histBtn.addEventListener("click", () => erpRecipeHistoryView(productId));
   const fixBtn = document.getElementById("erp-rl-fix");
   if (fixBtn) fixBtn.addEventListener("click", () => { if (typeof erpFixRecipeOrder === "function") erpFixRecipeOrder(productId); });
   const add2 = document.getElementById("erp-rl-add2");
