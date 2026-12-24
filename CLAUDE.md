@@ -55,12 +55,14 @@
 ## Бележникът „📝 Какво имам да правя“ (v1235)
 - Списъците (app_config danko_todo / todo_*) се пишат и от заглавната страница
   (danko-todo.js), и от Claude в чата (MCP: add_todo, list_todos,
-  complete_todo, delete_todo). Форматът на реда е ЕДИН и същ на двете места —
+  complete_todo, delete_todo, attach_todo_file). Форматът на реда е ЕДИН и същ на двете места —
   промяна в едното се огледва в другото.
-- Прикачени файлове (v1249, MCP 1.14.2): поле `files` на реда = [{name, url, path,
-  size, type}], кофа drawings, папка `todo/<списък>/`. Закачат се САМО от екрана
-  (📎); при възложена задача се огледват в другия ѝ край по `link`. Чатът ги
-  показва в `list_todos` (tdRowOut) и ги пази при запис (tdMutate копира реда).
+- Прикачени файлове (v1249–v1250, MCP 1.14.3): поле `files` на реда = [{name, url,
+  path, size, type}], кофа drawings, папка `todo/<списък>/`. От екрана — 📎
+  (danko-todo.js); от чата — `add_todo` с `files` и `attach_todo_file`
+  (`tdFilesIn`: contentBase64 → качва в кофата; само `url` → етикетче с връзка,
+  без path). При възложена задача файловете се огледват в другия край по
+  `link` — и на двете места. `list_todos` ги показва (tdRowOut).
 - Запис САМО ред по ред през todoMutate (условен запис по updated_at +
   повторен опит) — никога „целия списък от екрана“. Таня = todo_krisi.
 
