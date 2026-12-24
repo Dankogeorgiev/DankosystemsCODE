@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 140">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34d399"/><stop offset="1" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="shaft" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e2e8f0"/><stop offset="0.45" stop-color="#f8fafc"/><stop offset="1" stop-color="#64748b"/>
+    </linearGradient>
+  </defs>
+  <!-- леглото на струга -->
+  <rect x="8" y="104" width="184" height="16" rx="4" fill="#334155"/>
+  <rect x="8" y="118" width="184" height="8" rx="3" fill="#1e293b"/>
+  <!-- предното седло (кутията с патронника) -->
+  <rect x="14" y="22" width="56" height="86" rx="6" fill="url(#body)"/>
+  <rect x="20" y="30" width="44" height="18" rx="3" fill="#064e3b" opacity="0.5"/>
+  <text x="42" y="44" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" font-weight="bold" fill="#ecfdf5">CNC</text>
+  <!-- патронникът -->
+  <circle cx="70" cy="76" r="22" fill="#475569"/>
+  <circle cx="70" cy="76" r="17" fill="#94a3b8"/>
+  <g fill="#334155">
+    <rect x="66.5" y="59" width="7" height="10" rx="1.5"/>
+    <rect x="66.5" y="83" width="7" height="10" rx="1.5" transform="rotate(120 70 76)"/>
+    <rect x="66.5" y="83" width="7" height="10" rx="1.5" transform="rotate(-120 70 76)"/>
+  </g>
+  <circle cx="70" cy="76" r="4" fill="#1e293b"/>
+  <!-- детайлът, който се върти -->
+  <rect x="88" y="66" width="74" height="20" rx="3" fill="url(#shaft)"/>
+  <rect x="146" y="62" width="16" height="28" rx="3" fill="url(#shaft)"/>
+  <g stroke="#cbd5e1" stroke-width="1" opacity="0.7">
+    <line x1="96" y1="68" x2="96" y2="84"/><line x1="112" y1="68" x2="112" y2="84"/><line x1="128" y1="68" x2="128" y2="84"/>
+  </g>
+  <!-- ножът отдолу -->
+  <path d="M128 92 l10 -6 l6 6 l-4 10 h-12 z" fill="#f59e0b"/>
+  <rect x="124" y="98" width="18" height="10" rx="2" fill="#78716c"/>
+  <!-- стружките -->
+  <g fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round">
+    <path d="M136 84 q8 -10 2 -16"/>
+    <path d="M142 86 q10 -6 8 -14"/>
+    <path d="M131 82 q-2 -9 -8 -11"/>
+  </g>
+  <!-- задното седло -->
+  <rect x="166" y="70" width="22" height="34" rx="4" fill="#475569"/>
+  <rect x="158" y="72" width="10" height="8" rx="2" fill="#94a3b8"/>
+</svg>
